@@ -44,6 +44,8 @@ static VkImage g_watch_img;
 #include "../../env_cache.h"  // (last: cached getenv)
 
 static void fb_stats_flush(void);  // (T161, below)
+static bool stg_trace_on(void);    // [XCDE] Phase 0 diagnostics (below)
+static bool stg_trace_room(void);
 static void feedback_forget_image(VkImage image);
 static uint64_t stat_build_waits, stat_build_wait_ns;  // (T174)
 static void prewarm_pump(void);  // (T163, below)
@@ -5722,6 +5724,24 @@ static bool feedback_filtered_binding(Prog *program, int slot) {
     return sampled;
 }
 
+// [XCDE] Phase 0 diagnostics: does the fragment shader source actually reference texture slot N (not just declare it)?
+// Used to tell which of the attachments a feedback snapshot copies are really sampled by the draw.
+static bool feedback_binding_used(const Prog *program, int stage, int slot) {
+    if (stage != 1 || !program->fragment_translated || slot < 0 || slot >= 64) return false;
+    const char *source = program->fi->msl;
+    if (!source) return false;
+    char symbol[12];
+    snprintf(symbol, sizeof symbol, "t%d", slot);
+    size_t length = strlen(symbol);
+    for (const char *at = source; (at = strstr(at, symbol)); at += length) {
+        if ((at != source && feedback_identifier_char(at[-1])) || feedback_identifier_char(at[length])) continue;
+        if (at[length] == ';' && at - source >= 10 && !memcmp(at - 10, "sampler2D ", 10)) continue;
+        if (at - source >= 12 && !memcmp(at - 12, "textureSize(", 12) && at[length] == ',') continue;
+        return true;
+    }
+    return false;
+}
+
 static VkExtent2D feedback_extent(Prog *program, int stage, int slot, const NvnTexture *texture,
                                   const TexBackend *source, const Snap *existing, bool cached, uint64_t frame) {
     bool projected = cached && projected_feedback_binding(program, stage, slot, texture);
@@ -5908,6 +5928,32 @@ static bool resolve_feedback(Prog *pr, NvnTexture **out_tex) {
         if (general_color_src < 0) {
             const char *e = getenv("XCDE_FB_COLOR_SRC_GENERAL");
             general_color_src = e && atoi(e) != 0;
+        }
+        if (stg_trace_on() && stg_trace_room()) {  // [XCDE] Phase 0: what is copied vs. what the fragment shader samples
+            LOG("[fb] f%llu fs %llx vs %llx: %d copies, %d colour targets, depth %d;",
+                (unsigned long long)renderer_present_count(), (unsigned long long)pr->code[1],
+                (unsigned long long)pr->code[0], np, st.rt.ncolor, st.rt.depth ? 1 : 0);
+            for (int i = 0; i < st.rt.ncolor; i++) {
+                NvnTexture *t = st.rt.color[i];
+                if (!t) continue;
+                bool copy = false;
+                for (int k = 0; k < np; k++) copy |= pend[k].t == t;
+                LOG(" c%d%s sample[", i, copy ? "*" : "");
+                for (int j = 0; j < pr->fi->ntex && j < 64; j++)
+                    if (shader_texture_object(1, &pr->fi->tex[j]) == t && feedback_binding_used(pr, 1, j))
+                        LOG("%d,", j);
+                LOG("]");
+            }
+            if (st.rt.depth) {
+                bool copy = false;
+                for (int k = 0; k < np; k++) copy |= pend[k].t == st.rt.depth;
+                LOG(" d%s sample[", copy ? "*" : "");
+                for (int j = 0; j < pr->fi->ntex && j < 64; j++)
+                    if (shader_texture_object(1, &pr->fi->tex[j]) == st.rt.depth && feedback_binding_used(pr, 1, j))
+                        LOG("%d,", j);
+                LOG("]");
+            }
+            LOG("\n");
         }
         bool was_untracked = !in_pass && pass_untracked;
         uint64_t writes_before_flush = feedback_untracked_writes;
@@ -7133,6 +7179,25 @@ static Range grass_writer_range(const Prog *pr, bool indexed, uint32_t mode,
     return on ? linear_point_write_range(pr, indexed, mode, first, count, instances) : (Range){0};
 }
 
+// [XCDE] Phase 0 diagnostics (XCDE_STG_TRACE=1, or any LARECOMP_GPUPROF_AT / F12 frame): why a vertex-store "writer"
+// draw does or does not share the open writer pass, and which storage-buffer binding made a mirror relevant. This only
+// observes: no recorded command changes. Rate-limited per presented frame so a steady-state log stays readable.
+static bool stg_trace_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("XCDE_STG_TRACE");
+        on = e && atoi(e) != 0;
+    }
+    return on != 0 || g_gpuprof_frame;
+}
+static bool stg_trace_room(void) {
+    static uint64_t frame = ~0ull;
+    static unsigned n;
+    uint64_t f = renderer_present_count();
+    if (f != frame) { frame = f; n = 0; }
+    return ++n <= 400;
+}
+
 // [XCDE] T-STG-WRITERS: would xsh_stored(stage) act for the current storage-buffer bindings? Only when one of them
 // overlaps a mirror or holds an address noted as an in-place read of GPU-written data (otherwise it skips them all).
 static bool xsh_stage_relevant(int stage) {
@@ -7140,9 +7205,23 @@ static bool xsh_stage_relevant(int stage) {
     for (int i = 0; i < 16; i++) {
         uint64_t a = st.sbuf[stage][i].addr, sz = st.sbuf[stage][i].size;
         if (a < HEAP_BASE || !sz) continue;
-        for (int k = 0; k < nxsh; k++) if (xsh[k].base < a + sz && a < xsh[k].base + xsh[k].size) return true;
+        for (int k = 0; k < nxsh; k++)
+            if (xsh[k].base < a + sz && a < xsh[k].base + xsh[k].size) {
+                if (stg_trace_on() && stg_trace_room())
+                    LOG("[stg] f%llu xsh: stage %d slot %d %llx+%llu overlaps mirror %d %llx+%llu\n",
+                        (unsigned long long)renderer_present_count(), stage, i, (unsigned long long)a,
+                        (unsigned long long)sz, k, (unsigned long long)xsh[k].base, (unsigned long long)xsh[k].size);
+                return true;
+            }
         if (sz <= (1ull << 20))
-            for (int k = 0; k < nwant; k++) if (xsh_want[k] >= a && xsh_want[k] < a + sz) return true;
+            for (int k = 0; k < nwant; k++)
+                if (xsh_want[k] >= a && xsh_want[k] < a + sz) {
+                    if (stg_trace_on() && stg_trace_room())
+                        LOG("[stg] f%llu xsh: stage %d slot %d %llx+%llu holds noted in-place read %d at %llx\n",
+                            (unsigned long long)renderer_present_count(), stage, i, (unsigned long long)a,
+                            (unsigned long long)sz, k, (unsigned long long)xsh_want[k]);
+                    return true;
+                }
     }
     return false;
 }
@@ -9321,21 +9400,56 @@ static void draw_(CmdRec *r, bool indexed) {
     static uint64_t stg_tail_seq;
     static Range stg_wr_ranges[64];
     static int stg_n_wr;
-    stg_writer = stg_on && !xfb && wst == VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT && !xsh_stage_relevant(0);
+    // [XCDE] Phase 0: keep the four bail-out reasons apart in the trace instead of one generic "no follow".
+    bool stg_vs_store = !xfb && wst == VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+    bool stg_xsh = stg_vs_store && xsh_stage_relevant(0);
+    const char *stg_reason = NULL;
+    stg_writer = stg_on && stg_vs_store && !stg_xsh;
     int stg_cur_n = 0;
     if (stg_writer) {
         for (int i = 0; i < 16; i++) if (st.sbuf[0][i].addr && st.sbuf[0][i].size) stg_cur_n++;
-        if (!stg_cur_n) stg_writer = false;  // unknown write target (no bound sbuf): keep barrier
+        if (!stg_cur_n) { stg_writer = false; stg_reason = "no bound storage buffer"; }  // unknown write target: keep barrier
+    } else if (!stg_on) {
+        stg_reason = "XCDE_STG_WRITER_PASS=0";
+    } else if (stg_xsh) {
+        stg_reason = "mirror relevant (xsh_stage_relevant)";
+    } else if (xfb) {
+        stg_reason = "transform feedback";
+    } else if (stg_vs_store) {
+        stg_reason = "writer not enabled";
+    } else {
+        stg_reason = "not a vertex-only store";
     }
     bool stg_follow = stg_tail && in_pass && !st.rt_dirty && stg_tail_seq == pass_seq_no;
+    if (stg_writer && !stg_follow) {
+        stg_reason = !stg_tail ? "no open writer pass"
+                    : !in_pass ? "not in pass"
+                    : st.rt_dirty ? "rt_dirty"
+                    : "pass_seq changed";
+    }
     if (stg_writer && stg_follow) {
-        if (stg_n_wr + stg_cur_n > 64) stg_follow = false;
+        if (stg_n_wr + stg_cur_n > 64) { stg_follow = false; stg_reason = "stg_n_wr >= 64"; }
         for (int i = 0; stg_follow && i < 16; i++) {
             uint64_t a = st.sbuf[0][i].addr, sz = st.sbuf[0][i].size;
             if (!a || !sz) continue;
             for (int k = 0; k < stg_n_wr; k++)
-                if (stg_wr_ranges[k].addr < a + sz && a < stg_wr_ranges[k].addr + stg_wr_ranges[k].size) { stg_follow = false; break; }
+                if (stg_wr_ranges[k].addr < a + sz && a < stg_wr_ranges[k].addr + stg_wr_ranges[k].size) {
+                    stg_follow = false;
+                    stg_reason = "writer ranges overlap";
+                    break;
+                }
         }
+    }
+    if (stg_trace_on() && stg_trace_room() && (stg_vs_store || stg_writer)) {
+        LOG("[stg] f%llu vs %llx fs %llx count %llu mode %llu inst %llu: %s", (unsigned long long)renderer_present_count(),
+            (unsigned long long)st.program->stages[0].code_addr, (unsigned long long)g_cur_fs_hash,
+            (unsigned long long)r->x[2], (unsigned long long)r->x[0], (unsigned long long)(indexed ? r->x[6] : r->x[4]),
+            stg_writer && stg_follow ? "merged into open writer pass" : stg_reason);
+        for (int i = 0; i < 16; i++)
+            if (st.sbuf[0][i].addr && st.sbuf[0][i].size)
+                LOG(" s%d=%llx+%llu", i, (unsigned long long)st.sbuf[0][i].addr, (unsigned long long)st.sbuf[0][i].size);
+        LOG(" | tail %d in_pass %d rt_dirty %d seq %llu/%llu nwr %d\n", stg_tail, in_pass, st.rt_dirty,
+            (unsigned long long)stg_tail_seq, (unsigned long long)pass_seq_no, stg_n_wr);
     }
     stg_tail = false;
     if (stg_writer) {
