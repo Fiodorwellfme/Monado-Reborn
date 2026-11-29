@@ -14,6 +14,13 @@ Spanish on 2026-10-25) and `CONTRIBUTING.md` (the project rules, "constitution")
 
 ---
 
+## T283 — Enhanced bloom
+
+- [x] T283 Add live Off, Original and Enhanced bloom modes, half-resolution Enhanced bloom with overlapping
+  13-tap reductions, and uncapped quarter-resolution scaling by default. Req: Art. IV, V, VIII and X.
+  Done when: legacy settings migrate, shader cache inputs distinguish filter overrides, and the
+  deterministic field route verifies the bloom target sizes. See [development changelog](CHANGELOG.md#2026-11-29--t283-enhanced-bloom).
+
 ## M0 — Foundations
 
 - [x] T001 [M0] Initialise git; pin `upstream/lasrecomp` (`136f679`) and `upstream/ssbu-recomp` (`938e66b`) as

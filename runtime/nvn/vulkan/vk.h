@@ -122,6 +122,7 @@ typedef struct TexBackend {
     uint64_t first_up_frame;  // [XCDE] glitch watch: the frame of the first upload
     bool first_up_zero;       // that upload's data was all zero bytes
     uint32_t wgen;  // page write tracking generation at the last upload check (textures.c)
+    bool bloom_target;  // [XCDE] T283: tracked bloom pyramid attachment
     uint8_t scalable;  // 0 fixed size, 1 the 16:9 scene targets (sx, sy), 2 [XCDE] T182 portrait targets (uniform), 3 sub-full-res 16:9 post-process targets (capped scale)
     bool presented;
     uint64_t touched_frame, frame_cleared;
@@ -168,6 +169,8 @@ bool vk_amd_rdna3(void);
 // compiler (amdvlk64.dll on Windows); RADV (SteamOS, Linux) has its own compiler, fast-linking pipeline libraries, and
 // needs them to avoid shader stutter. GPU-cost workarounds (occlusion counters, heavy volume effects) don't use this.
 bool vk_amd_igpu_vendor_driver(void);
+bool vk_bloom_half_res(void);
+void vk_tag_bloom_target(NvnTexture *t);
 bool vk_tex_add_storage(NvnTexture *t, VkCommandBuffer cb);  // [XCDE] T192 (textures.c)
 bool vk_tex_add_feedback(NvnTexture *t, VkCommandBuffer cb);  // [XCDE] lazy feedback-loop usage (textures.c)
 VkFormat vk_format(uint32_t nvn_format);
