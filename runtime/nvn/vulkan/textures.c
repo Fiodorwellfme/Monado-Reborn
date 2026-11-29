@@ -305,8 +305,8 @@ static uint8_t tex_scalable(const NvnTexture *t) {
 }
 // [XCDE] Cap scaling on sub-full-res 16:9 post-process targets (<= 640x360: bloom, SSAO/TSSAO, godrays, SSR, DoF blur).
 // At 4K (3x) these low-frequency passes otherwise run at 9x pixel count (~30% of total GPU time on RADV). Default cap
-// 1.25x for half-res (<=640x360) and 1.0x for quarter-res (<=320x180) keeps full-res 1280x720 scene/G-buffer/lighting/UI
-// at native 4K while cutting heavy volumetric/blur fillrate. XCDE_SUBRES_SCALE_CAP=0 / XCDE_QRES_SCALE_CAP=0 restore uncapped.
+// [XCDE] T283: Half-res (<=640x360) defaults to a 1.25x cap. Quarter-res follows the render scale by default.
+// XCDE_SUBRES_SCALE_CAP and XCDE_QRES_SCALE_CAP override these defaults; 0 means uncapped.
 static float subres_scale_cap(void) {
     static float cap = -1.0f;
     if (cap < 0.0f) {
@@ -321,14 +321,29 @@ static float qres_scale_cap(void) {
     static float cap = -1.0f;
     if (cap < 0.0f) {
         const char *e = getenv("XCDE_QRES_SCALE_CAP");
-        cap = e ? strtof(e, NULL) : 1.0f;
+        cap = e ? strtof(e, NULL) : 0.0f;
         if (cap < 0.0f) cap = 0.0f;
         LOG("[vk] quarter-res post-process scale cap: %.2fx%s\n", cap, cap == 0.0f ? " (uncapped)" : "");
     }
     return cap;
 }
 // the scale a scalable target is allocated at (now)
+// [XCDE] T283: Known bloom targets follow the live Enhanced choice.
+bool vk_bloom_half_res(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *option = getenv("XCDE_BLOOM_HALF_RES");
+        enabled = !getenv("LARECOMP_NO_SCALE") && (!option || atoi(option) != 0);
+    }
+    return enabled && xcde_graphics_bloom_enhanced();
+}
+
 static void target_scale(const TexBackend *b, float *sx, float *sy) {
+    if (b->bloom_target && vk_bloom_half_res()) {
+        *sx = 2.0f * g_rs_x;
+        *sy = 2.0f * g_rs_y;
+        return;
+    }
     if (b->scalable == 2) { *sx = *sy = fminf(g_rs_x, g_rs_y); return; }
     if (b->scalable == 3 || b->scalable == 4) {
         float cap = b->scalable == 4 ? qres_scale_cap() : subres_scale_cap();
@@ -391,7 +406,7 @@ bool renderer_texture_presented(NvnTexture *t) {
 
 void renderer_texture_scale(NvnTexture *t, float *sx, float *sy) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
-    if (b && b->scalable) { *sx = b->sx; *sy = b->sy; }
+    if (b && (b->scalable || b->bloom_target)) { *sx = b->sx; *sy = b->sy; }
     else { *sx = 1; *sy = 1; }
 }
 
@@ -535,7 +550,7 @@ static void create_image(NvnTexture *t, TexBackend *b, bool for_render) {
     VkFmt mf = fmt_of(t->format);
     target_scale(b, &b->sx, &b->sy);
     uint32_t tw = t->width ? t->width : 1, th = t->height ? t->height : 1;
-    if (b->scalable) {
+    if (b->scalable || b->bloom_target) {
         tw = (uint32_t)lroundf(tw * b->sx); th = (uint32_t)lroundf(th * b->sy);
         if (tw < 1) tw = 1;
         if (th < 1) th = 1;
@@ -756,7 +771,7 @@ static TexBackend *shared_backend(NvnTexture *t) { return xcde_texture_index_fin
 static void resize_backend_if_needed(NvnTexture *t, TexBackend *b, bool for_render) {
     float wx, wy;
     target_scale(b, &wx, &wy);
-    if (!b->scalable || (b->sx == wx && b->sy == wy)) return;
+    if (b->sx == wx && b->sy == wy) return;
     TexBackend old = *b;
     views_forget(b);
     tex_bytes_add(b, -1);
@@ -837,6 +852,11 @@ static TexBackend *tex_backend(NvnTexture *t, bool for_render) {
     t->backend = b;
     live_add(t, b);
     return b;
+}
+
+void vk_tag_bloom_target(NvnTexture *t) {
+    TexBackend *b = tex_backend(t, true);
+    b->bloom_target = true;
 }
 
 void backend_texture_destroyed(NvnTexture *t) {

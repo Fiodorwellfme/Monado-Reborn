@@ -2652,6 +2652,8 @@ typedef struct {
     // compile ended (ns), the SPIR-V the disk cache didn't have, whether prewarm asked for it
     uint64_t t_new, t_x0, t_xl, t_x1, t_c1;
     uint8_t spv_new, prewarmed;
+    uint64_t fs_code_hash;
+    bool bloom_seed, bloom_prefilter, bloom_pyramid, bloom_downsample;
     bool cliff_candidate;  // [XCDE] T-CLIFF-BATCH: one of the content-identified cliff programs
 } Prog;
 
@@ -2704,11 +2706,13 @@ static void save_glsl(const char *src, uint64_t addr, const char *suffix) {
 
 // [XCDE] T-BLOOM-PREFILTER (bloom_prefilter.h): matched by the guest program's code (the draw-time fragment
 // hash), so every translated variant of it is replaced; the replacement source has its own SPIR-V cache identity.
-static const char *bloom_prefilter_src(uint64_t code) {
+static const char *bloom_prefilter_src(uint64_t code_hash, uint64_t code, uint64_t code_size) {
     static int mode = -1;
     if (mode < 0) { const char *e = getenv("XCDE_BLOOM_PREFILTER"); mode = e ? atoi(e) : 2; }
     if (!mode || !code) return NULL;
-    if (hmix(1469598103934665603ull, (const void *)(uintptr_t)(code + 0x30), 0x200) != 0x2aa23b65117ab1a5ull) return NULL;
+    if (code_hash != 0x1f401816221a2d5aull &&
+        (code_size < 0x230 || hmix(1469598103934665603ull, (const void *)(uintptr_t)(code + 0x30), 0x200) != 0x2aa23b65117ab1a5ull))
+        return NULL;
     static int reported;
     if (!__atomic_exchange_n(&reported, 1, __ATOMIC_RELAXED))
         LOG("[bloom] full-footprint prefilter enabled%s\n", mode == 1 ? " (no firefly weighting)" : " (firefly weighting)");
@@ -2884,11 +2888,39 @@ static char *read_glsl_override(const char *dir, unsigned long long addr, const 
     return buf;
 }
 
+// [XCDE] T283: The bloom pyramid uses this five-tap guest shader for both reductions and
+// same-size blurs. Insert the wider filter behind a per-draw uniform flag.
+static char *bloom_downsample_src(const char *src) {
+    const char *e = getenv("XCDE_BLOOM_DOWNSAMPLE");
+    if (e && atoi(e) == 0) return NULL;
+    const char *array_size = strstr(src, "rscale[129]");
+    const char *main = strstr(src, "void main() {");
+    if (!main || (array_size && array_size >= main) || !strstr(src, "sampler2D t0;") ||
+        !strstr(src, "out vec4 c0;"))
+        return NULL;
+    static const char scale_block[] =
+        "layout(std140, set=1, binding=18) uniform RScale { vec4 rscale[130]; };\n";
+    const char *body = main + strlen("void main() {");
+    char *patched = malloc(strlen(src) + sizeof scale_block + sizeof monado_bloom_downsample_glsl + 1);
+    if (!patched) return NULL;
+    if (array_size) {
+        const char *after_size = array_size + strlen("rscale[129]");
+        sprintf(patched, "%.*srscale[130]%.*s\n%s%s", (int)(array_size - src), src,
+                (int)(body - after_size), after_size, monado_bloom_downsample_glsl, body);
+    } else {
+        // Unscaled translations omit the renderer's scale block.
+        sprintf(patched, "%.*s%svoid main() {\n%s%s", (int)(main - src), src,
+                scale_block, monado_bloom_downsample_glsl, body);
+    }
+    return patched;
+}
+
 static void compile_program(void *arg) {
     Prog *p = arg;
     size_t nv = 0, nf = 0;
     const char *fs_src = p->fi->msl;
-    { const char *b = bloom_prefilter_src(p->src[1]); if (b) fs_src = b; }
+    const char *prefilter = bloom_prefilter_src(p->fs_code_hash, p->src[1], p->cmax[1]);
+    if (prefilter) fs_src = prefilter;
     { const char *b = bloom_tent_src(p->src[1]); if (b) fs_src = b; }
     { const char *b = gtao_src(p->src[1]); if (b) fs_src = b; }
     char *fs_char = NULL;
@@ -2910,7 +2942,18 @@ static void compile_program(void *arg) {
     }
     unsigned miss0 = vk_spirv_tl_misses;
     uint32_t *sv = vk_glsl_to_spirv(vs_src, STAGE_VERTEX, "vs", &nv);
-    uint32_t *sf = sv ? vk_glsl_to_spirv(fs_src, STAGE_FRAGMENT, "fs", &nf) : NULL;
+    uint64_t fs_hash = p->src[1] && p->cmax[1] >= 0x230 ?
+        hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->src[1] + 0x30), 0x200) : 0;
+    p->bloom_pyramid = p->fs_code_hash == 0xa7ffb4f517ca37f8ull || fs_hash == 0x8d49cdaa5b92418aull;
+    char *fs_bloom = !fs_over && p->bloom_pyramid ? bloom_downsample_src(fs_src) : NULL;
+    uint32_t *sf = sv ? vk_glsl_to_spirv(fs_bloom ? fs_bloom : fs_src, STAGE_FRAGMENT, "fs", &nf) : NULL;
+    p->bloom_prefilter = prefilter && !fs_over && sf;
+    // The alternate seed samples a scene buffer already reduced to half resolution.
+    p->bloom_seed = p->bloom_prefilter || p->fs_code_hash == 0x1658aa1a7e3e6a20ull;
+    p->bloom_downsample = fs_bloom && sf;
+    if (sv && fs_bloom && !sf)
+        sf = vk_glsl_to_spirv(fs_src, STAGE_FRAGMENT, "fs", &nf);
+    free(fs_bloom);
     free(fs_over); free(vs_over); free(fs_char); free(fs_tmaa);
     if (!sv || !sf) { free(sv); free(sf); atomic_store(&p->state, 2); return; }
     p->nbinds = vk_reflect(sv, nv, p->binds, MAX_BIND);
@@ -3203,6 +3246,7 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     slot->val = p;
     prog_tab.n++;
     p->cliff_candidate = cliff_program_known(np);
+    p->fs_code_hash = np->stages[1].code_hash;
     for (int i = 0; i < 2; i++) {
         p->code[i] = np->stages[i].code_addr;
         p->src[i] = nvn_stage_code(&np->stages[i]);
@@ -4692,6 +4736,7 @@ void vk_prewarm_hold(uint64_t frame_draws) {
 int vk_precompile_program(const NvnProgram *np, const ShaderKey *vkey, const ShaderKey *fkey, uint32_t *vs_attr) {
     Prog *p = calloc(1, sizeof *p);
     p->cliff_candidate = cliff_program_known(np);
+    p->fs_code_hash = np->stages[1].code_hash;
     for (int i = 0; i < 2; i++) {
         p->code[i] = np->stages[i].code_addr;
         p->src[i] = nvn_stage_code(&np->stages[i]);
@@ -4738,6 +4783,7 @@ int vk_precompile_variant(const NvnProgram *np, const void *rec, size_t rec_size
     if (v.has_gs) return 0;
     Prog *p = calloc(1, sizeof *p);
     p->cliff_candidate = cliff_program_known(np);
+    p->fs_code_hash = np->stages[1].code_hash;
     for (int i = 0; i < 2; i++) {
         p->code[i] = np->stages[i].code_addr;
         p->src[i] = nvn_stage_code(&np->stages[i]);
@@ -6826,8 +6872,8 @@ static VkDescriptorSet stage_set_ex(Prog *p, VkDescriptorSetLayout layout, uint3
     VkDescriptorType b_type[MAX_BIND];
     int n = 0;
     int sg = stage == 1 ? 1 : 0;
-    float rs[129][4];  // ([65 + unit]: per-unit 16:9 box map, [XCDE] frost fix; rows 1..64 keep (sc, d16); filled only for a binding 18)
-                       // (129 * 16 = 2064 B: < 0x1000 of copy_dedupe — do not grow past 256 rows without raising that buffer)
+    float rs[130][4];  // [65 + unit]: 16:9 box map; [129]: bloom reduction flag.
+                       // Keep below 0x1000 bytes for copy_dedupe.
     const bool do_push = (push_cb != VK_NULL_HANDLE && p->push_set == (int)set);
     uint64_t lid = (uint64_t)(uintptr_t)layout;
     uint64_t h1 = lid ^ 1469598103934665603ull;
@@ -6904,8 +6950,20 @@ static VkDescriptorSet stage_set_ex(Prog *p, VkDescriptorSetLayout layout, uint3
         } else if (b->binding == 18) {
             int ntex = si->ntex < 64 ? si->ntex : 64;
             bool need_wide = (stage == 1 && g_draw_wide_remap) || g_mirror_w != 0.0f;
-            uint64_t active_sz = need_wide ? sizeof rs : (uint64_t)(1 + ntex) * 16;
-            if (need_wide) memset(rs, 0, sizeof rs);
+            bool bloom = stage == 1 && (p->bloom_downsample || p->bloom_prefilter);
+            uint64_t layout_sz = bloom ? sizeof rs : 129 * sizeof rs[0];
+            uint64_t active_sz = (need_wide || bloom) ? layout_sz : (uint64_t)(1 + ntex) * sizeof rs[0];
+            if (need_wide || bloom) memset(rs, 0, active_sz);
+            if (bloom && p->bloom_prefilter)
+                rs[129][0] = vk_bloom_half_res() && st.rt.ncolor == 1 && st.rt.color[0] &&
+                             st.rt.color[0]->backend && ((TexBackend *)st.rt.color[0]->backend)->bloom_target;
+            if (bloom && p->bloom_downsample && xcde_graphics_bloom_enhanced() && st.rt.ncolor == 1 && st.rt.color[0]) {
+                // Compare guest sizes: render scaling caps can differ across the pyramid.
+                uint32_t mip = st.rt.has_cview[0] && (st.rt.cview[0].setmask & 1) ? st.rt.cview[0].base_level : 0;
+                uint32_t dw = level_extent(st.rt.color[0]->width, mip);
+                uint32_t dh = level_extent(st.rt.color[0]->height, mip);
+                rs[129][0] = tex_wh[sg][0][0] > dw && tex_wh[sg][0][1] > dh;
+            }
             if (rscale_row0) memcpy(rs[0], rscale_row0, 16);
             else { rs[0][0] = 1.0f; rs[0][1] = 1.0f; rs[0][2] = 0.0f; rs[0][3] = 0.0f; }
             for (int t = 0; t < ntex; t++) {
@@ -6927,7 +6985,7 @@ static VkDescriptorSet stage_set_ex(Prog *p, VkDescriptorSetLayout layout, uint3
             }
             if (g_mirror_w && !(stage == 1 && g_draw_wide_remap && tex_presented[sg][0] && tex_sc[sg][0][0] != tex_sc[sg][0][1]))
                 rs[65][0] = g_mirror_w;
-            bi[n] = ubo_span(copy_dedupe_prefix(sg ? DEDUPE_RSCALE_F : DEDUPE_RSCALE_V, rs, active_sz, sizeof rs, 256), sizeof rs);
+            bi[n] = ubo_span(copy_dedupe_prefix(sg ? DEDUPE_RSCALE_F : DEDUPE_RSCALE_V, rs, active_sz, layout_sz, 256), layout_sz);
         } else {
             float zero[8] = {0};
             bi[n] = ubo_span(copy_dedupe(DEDUPE_TINT, tint ? tint : zero, 32, 256), 32);
@@ -7841,6 +7899,24 @@ static void draw_(CmdRec *r, bool indexed) {
     if (watch_fs == (const char *)1) watch_fs = getenv("XCDE_WATCH_FS");
     if (watch_fs && g_cur_fs_hash == strtoull(watch_fs, NULL, 16) && st.rt.depth && st.rt.depth->backend)
         g_watch_img = ((TexBackend *)st.rt.depth->backend)->image;
+    // Follow the prefilter's output through the bloom-only blur and reduction
+    // draws. The combine pass writes back into the already tagged first level.
+    if ((pr->bloom_seed || pr->bloom_pyramid) && vk_bloom_half_res() &&
+        st.rt.ncolor == 1 && !st.rt.depth && st.rt.color[0]) {
+        NvnTexture *dst = st.rt.color[0];
+        TexBackend *backend = dst->backend;
+        if ((!backend || !backend->bloom_target) && dst->target == 1 &&
+            dst->format == 0x3f && dst->samples <= 1 && dst->levels == 1 &&
+            dst->width <= 320 && dst->height <= 180) {
+            NvnTexture *src = pr->fi->ntex ? shader_texture_object(1, &pr->fi->tex[0]) : NULL;
+            TexBackend *input = src ? src->backend : NULL;
+            if (pr->bloom_seed || (input && input->bloom_target)) {
+                vk_end_pass();
+                st.rt_dirty = true;
+                vk_tag_bloom_target(dst);
+            }
+        }
+    }
     if (g_debug_frame) debug_draw(pr, r, indexed);
     if (ct_on()) ct_draw(pr, "draw");
     alias_draw_check();
@@ -8098,7 +8174,9 @@ static void draw_(CmdRec *r, bool indexed) {
     if (__builtin_expect(ui_stretch < 0, 0)) ui_stretch = getenv("XCDE_UI_STRETCH") != NULL;
     bool ui_classify = !ui_stretch && (fabsf(pass_sx - pass_sy) > 0.01f * pass_sy || ui_s != 1.0f || g_settings.hide_hud) &&
                        st.rt.ncolor && renderer_texture_presented(st.rt.color[0]);
-    bool need_pre_fii = ui_classify || (ui_s != 1.0f && st.rt.ncolor && st.rt.color[0]);
+    // Bloom needs source dimensions even if reflection lists the uniform before the sampler.
+    bool need_pre_fii = pr->bloom_downsample || pr->bloom_prefilter || ui_classify || (ui_s != 1.0f && st.rt.ncolor && st.rt.color[0]);
+
     if (__builtin_expect(need_pre_fii, 0)) {
         uint64_t prof_tx_ = prof ? SDL_GetTicksNS() : 0;
         for (int i = 0; i < pr->fi->ntex && i < 64; i++) {

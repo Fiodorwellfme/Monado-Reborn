@@ -27,6 +27,21 @@ int main(void) {
     assert(dest[0x17c]==0 && dest[0x19c]==1); // #125: Classic = temporal AO off, per-frame SSAO on
     memset(&o,0,sizeof o);memcpy(dest,source,sizeof source);gfx_overlay(dest,gfx_pack(&o));
     assert(!memcmp(dest,source,sizeof source)); // next authored copy restores all fields
+    assert(gfx_load_key(&o, "bloom", "on"));
+    assert(o.value[GFX_BLOOM] == GFX_BLOOM_ENHANCED);
+    assert(!strcmp(gfx_choice(GFX_BLOOM, o.value[GFX_BLOOM]), "enhanced"));
+    xcde_graphics_publish(&o);
+    assert(xcde_graphics_bloom_enhanced());
+    gfx_overlay(dest, gfx_pack(&o));
+    assert(dest[0x3c] == 1);
+    assert(gfx_load_key(&o, "bloom", "off"));
+    xcde_graphics_publish(&o);
+    assert(!xcde_graphics_bloom_enhanced());
+    gfx_overlay(dest, gfx_pack(&o));
+    assert(dest[0x3c] == 0);
+    assert(gfx_load_key(&o, "bloom", "original"));
+    xcde_graphics_publish(&o);
+    assert(!xcde_graphics_bloom_enhanced());
     o.value[GFX_BLOOM]=999;assert(gfx_value(gfx_pack(&o),GFX_BLOOM)==0);
     for(unsigned i=0;i<sizeof source;i++)assert(source[i]==0x55);
     xcde_graphics_copy(0);xcde_graphics_copy(UINT64_MAX);xcde_graphics_copy(0x7100000001ull);
