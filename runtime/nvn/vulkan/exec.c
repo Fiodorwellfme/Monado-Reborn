@@ -7627,6 +7627,20 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
         : ui_draw_quad_box(r, indexed, box) ||
           ui_scale_box(m, 0, 0, 0, 0, st.viewport[0], box);
     bool sprite = vs == 0x667acba11fccef3full && fs == 0x2f27feadc02db328ull && ntex == 1;
+    // The loading logo is a stack of sprites around the animated emblem.
+    // Use the large backdrop to identify the shared 80 and 144 px layers.
+    static uint64_t loading_logo_frame = UINT64_MAX;
+    unsigned logo_w = tex_wh[1][0][0], logo_h = tex_wh[1][0][1];
+    bool logo_backdrop = sprite && count == 6 && logo_w == 584 && logo_h == 584;
+    if (logo_backdrop) loading_logo_frame = frame;
+    bool logo_layer = sprite && count == 6 && loading_logo_frame == frame &&
+                      logo_w == logo_h && (logo_w == 80 || logo_w == 144);
+    bool emblem_texture = logo_w == 248 && logo_h == 504;
+    bool static_emblem = sprite && count == 6 && emblem_texture;
+    bool animated_emblem = vs == 0x81502cc47d5be13eull && fs == 0x22d2d0ca8e135fe4ull &&
+                           count == 4 && ntex == 2 && emblem_texture &&
+                           tex_wh[1][1][0] == 248 && tex_wh[1][1][1] == 504;
+    if (logo_backdrop || logo_layer || static_emblem || animated_emblem) return false;
     if (have_box && sprite && tex_wh[1][0][0] == 80 && tex_wh[1][0][1] == 80 &&
         ui_scale_arts_indicator_anchor(box, fw, fh, ax, ay)) return true;
     bool warning_glow = sprite &&
