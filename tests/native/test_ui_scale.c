@@ -323,6 +323,17 @@ int main(void) {
     frame(field + 8, 2, bx, by);
     assert(all_(0, 2, true));
 
+    // F9 frame 8272: the pages, arrow and controls share the corner anchor.
+    const float memo[][4] = {
+        {666, 506, 1278, 688}, {650, 514, 1262, 696},
+        {1229, 573, 1293, 637}, {1219.4f, 683.5f, 1254.7f, 718.7f},
+    };
+    for (int i = 0; i < 4; i++) assert(ui_scale_story_memo_piece(memo[i], W, H));
+    assert(!ui_scale_story_memo_piece(field[0], W, H));
+    float msx = 3, msy = 3, mox = 0, moy = 0;
+    ui_scale_fold(0.6f, W * msx, H * msy, &msx, &msy, &mox, &moy);
+    assert(near_(W * msx + mox, 3840) && near_(H * msy + moy, 2160));
+
     // F9 frame 5461: the two layers that immediately follow the marker
     // belong to the reticle even when the marker is far above its centre.
     unsigned expected = 40;

@@ -7666,6 +7666,19 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
         tex_wh[1][0][0] == 2560 && tex_wh[1][0][1] == 2080 &&
         box[1] >= 0.71f * fh && box[3] <= 1.02f * fh)
         uf.arts = true;
+    // The Story Memo background and cards identify the panel before its controls.
+    static uint64_t story_memo_frame = UINT64_MAX;
+    bool memo_sprite = sprite && inst == 1 && count == 6;
+    bool memo_backdrop = memo_sprite && tex_wh[1][0][0] == 536 && tex_wh[1][0][1] == 56 &&
+                         box[2] >= 0.98f * fw && box[3] >= 0.99f * fh;
+    bool memo_card = memo_sprite && tex_wh[1][0][0] == 616 && tex_wh[1][0][1] == 184 &&
+                     ui_scale_story_memo_piece(box, fw, fh);
+    if (memo_backdrop || memo_card) story_memo_frame = frame;
+    if (story_memo_frame == frame && (memo_backdrop || ui_scale_story_memo_piece(box, fw, fh))) {
+        *ax = fw;
+        *ay = fh;
+        return true;
+    }
     bool bubble_panel = vs == 0xf39db69c7fec4b72ull && fs == 0xe3e86ad310e794eaull &&
                         ntex == 1 && count == 6 && tex_wh[1][0][0] == 88 &&
                         (tex_wh[1][0][1] == 56 || tex_wh[1][0][1] == 72);

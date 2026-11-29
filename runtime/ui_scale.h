@@ -53,6 +53,12 @@ static inline bool ui_scale_warning_viewport_anchor(const float vp[4], float w, 
     return true;
 }
 
+// The Story Memo pages, arrows, and controls are all within the lower-right panel.
+static inline bool ui_scale_story_memo_piece(const float box[4], float w, float h) {
+    return box[0] >= 0.49f * w && box[2] <= 1.03f * w &&
+           box[1] >= 0.69f * h && box[3] <= 1.02f * h;
+}
+
 // The reticle centre follows its marker as a 40 px dot and a 56 px layer.
 static inline bool ui_scale_target_center(unsigned *expected, unsigned tw, unsigned th, float bw, float bh) {
     bool match = *expected && tw == *expected && th == tw &&
