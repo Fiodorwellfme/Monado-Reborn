@@ -323,12 +323,15 @@ int main(void) {
     frame(field + 8, 2, bx, by);
     assert(all_(0, 2, true));
 
-    // F9 frame 5021: the reticle centre and enemy marker use different world points.
-    const float target_mark[4] = {1222.7f, 190.3f, 1238.7f, 206.3f};
-    const float target_dot[4] = {1260, 174.9f, 1300, 214.9f};
-    const float other_dot[4] = {1090, 174.9f, 1130, 214.9f};
-    assert(ui_scale_target_center(target_dot, target_mark));
-    assert(!ui_scale_target_center(other_dot, target_mark));
+    // F9 frame 5461: the two layers that immediately follow the marker
+    // belong to the reticle even when the marker is far above its centre.
+    unsigned expected = 40;
+    assert(ui_scale_target_center(&expected, 40, 40, 40, 40));
+    assert(ui_scale_target_center(&expected, 56, 56, 56, 56));
+    assert(!ui_scale_target_center(&expected, 56, 56, 56, 56));
+    expected = 40;
+    assert(!ui_scale_target_center(&expected, 32, 32, 32, 32));
+    assert(!ui_scale_target_center(&expected, 40, 40, 40, 40));
 
     const float stripes_left[4] = {0, 680, 232, 40};
     const float stripes_right[4] = {1048, 680, 232, 40};

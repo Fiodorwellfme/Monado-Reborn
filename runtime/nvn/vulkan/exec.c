@@ -7679,15 +7679,14 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
                         ntex == 1 && inst == 1 && count == 4 &&
                         tex_wh[1][0][0] == 672 && tex_wh[1][0][1] == 384;
     // The target reticle uses native-size world sprites, including rotated arms.
-    // The square centre layers share texture sizes with other UI, so match
-    // them to the world marker drawn just above the reticle.
-    static float target_marker[4];
+    // The centre layers follow the world marker in draw order.
+    static unsigned target_center_size;
     static uint64_t target_marker_frame = UINT64_MAX;
     float bw = box[2] - box[0], bh = box[3] - box[1];
     if (vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
         ntex == 1 && count == 4 && tex_wh[1][0][0] == 160 && tex_wh[1][0][1] == 40 &&
         fabsf(bw - 16) < 0.5f && fabsf(bh - 16) < 0.5f) {
-        memcpy(target_marker, box, sizeof target_marker);
+        target_center_size = 40;
         target_marker_frame = frame;
         field_marker = true;
     }
@@ -7697,12 +7696,13 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
                    (fabsf(bw - 80) < 0.5f && fabsf(bh - 48) < 0.5f);
     bool enemy_marker = tw == 56 && th == 56 &&
                         fabsf(bw - 44.8f) < 0.5f && fabsf(bh - 44.8f) < 0.5f;
-    bool target_center = target_marker_frame == frame && (tw == 40 || tw == 56) && tw == th &&
-                         fabsf(bw - tw) < 0.5f && fabsf(bh - th) < 0.5f &&
-                         ui_scale_target_center(box, target_marker);
-    bool target_reticle = sprite && inst == 1 && count == 6 &&
-                          ((arm_texture && arm_box) || target_center || enemy_marker);
-    if (sprite && arm_texture && arm_box) target_marker_frame = UINT64_MAX;
+    bool reticle_sprite = sprite && inst == 1 && count == 6;
+    bool target_center = false;
+    if (target_marker_frame == frame && !field_marker && target_center_size) {
+        target_center = ui_scale_target_center(&target_center_size,
+                                               reticle_sprite ? tw : 0, th, bw, bh);
+    }
+    bool target_reticle = reticle_sprite && ((arm_texture && arm_box) || target_center || enemy_marker);
     bool ok = !world_panel && !action_dot && !field_marker && !target_reticle &&
               ui_scale_frame_anchor(&uf, box, fw, fh, ax, ay);
     // XCDE_UI_SCALE_TRACE=<frame>[,<n>]: the anchors of n frames (default 120) from that frame, without the debug dumps
