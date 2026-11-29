@@ -53,6 +53,18 @@ static inline bool ui_scale_warning_viewport_anchor(const float vp[4], float w, 
     return true;
 }
 
+// The Party Gauge also uses 32 px sprites, as do the world action selectors.
+static inline bool ui_scale_party_gauge_icon(const float box[4], float w, float h) {
+    return box[0] >= 0 && box[1] >= 0 && box[2] <= 0.045f * w && box[3] <= 0.085f * h &&
+           fabsf(box[2] - box[0] - 32) < 0.5f && fabsf(box[3] - box[1] - 32) < 0.5f;
+}
+
+// Chance's plate and additive sprites belong to the same bottom-centred prompt.
+static inline bool ui_scale_chance_texture(unsigned w, unsigned h) {
+    return (w == 400 && h == 56) || (w == 376 && (h == 72 || h == 24)) ||
+           ((w == 160 || w == 168) && h == 184) || (w == 120 && h == 16);
+}
+
 // The Story Memo pages, arrows, and controls are all within the lower-right panel.
 static inline bool ui_scale_story_memo_piece(const float box[4], float w, float h) {
     // The left page arrow extends past the card to x=619 on a 1280-wide frame.

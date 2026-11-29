@@ -335,6 +335,16 @@ int main(void) {
     ui_scale_fold(0.6f, W * msx, H * msy, &msx, &msy, &mox, &moy);
     assert(near_(W * msx + mox, 3840) && near_(H * msy + moy, 2160));
 
+    // F9 frame 4799: Chance's plate and both flares use the same anchor.
+    assert(ui_scale_chance_texture(400, 56) && ui_scale_chance_texture(376, 72));
+    assert(ui_scale_chance_texture(160, 184) && ui_scale_chance_texture(168, 184));
+    assert(ui_scale_chance_texture(376, 24) && ui_scale_chance_texture(120, 16));
+    assert(!ui_scale_chance_texture(32, 32));
+    const float gauge_icon[4] = {17, 17, 49, 49};
+    const float action_dot[4] = {708, 384, 740, 416};
+    assert(ui_scale_party_gauge_icon(gauge_icon, W, H));
+    assert(!ui_scale_party_gauge_icon(action_dot, W, H));
+
     // F9 frame 7985: distant enemy indicators keep their game-authored size.
     assert(ui_scale_enemy_icon_size(36.1f, 36.1f, 44.8f));
     assert(ui_scale_enemy_icon_size(12.9f, 12.9f, 16));
