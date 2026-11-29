@@ -7664,7 +7664,30 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
     bool field_marker = vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
                         ntex == 1 && inst == 1 && count == 4 &&
                         tex_wh[1][0][0] == 672 && tex_wh[1][0][1] == 384;
-    bool ok = !world_panel && !action_dot && !field_marker &&
+    // The target reticle uses native-size world sprites, including rotated arms.
+    // The square centre layers share texture sizes with other UI, so match
+    // them to the world marker drawn just above the reticle.
+    static float target_marker[4];
+    static uint64_t target_marker_frame = UINT64_MAX;
+    float bw = box[2] - box[0], bh = box[3] - box[1];
+    if (vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
+        ntex == 1 && count == 4 && tex_wh[1][0][0] == 160 && tex_wh[1][0][1] == 40 &&
+        fabsf(bw - 16) < 0.5f && fabsf(bh - 16) < 0.5f) {
+        memcpy(target_marker, box, sizeof target_marker);
+        target_marker_frame = frame;
+        field_marker = true;
+    }
+    unsigned tw = tex_wh[1][0][0], th = tex_wh[1][0][1];
+    bool arm_texture = (tw == 48 && th == 80) || (tw == 80 && th == 48);
+    bool arm_box = (fabsf(bw - 48) < 0.5f && fabsf(bh - 80) < 0.5f) ||
+                   (fabsf(bw - 80) < 0.5f && fabsf(bh - 48) < 0.5f);
+    float dy = (box[1] + box[3] - target_marker[1] - target_marker[3]) * 0.5f;
+    bool target_center = target_marker_frame == frame && (tw == 40 || tw == 56) && tw == th &&
+                         fabsf(bw - tw) < 0.5f && fabsf(bh - th) < 0.5f &&
+                         fabsf(box[0] + box[2] - target_marker[0] - target_marker[2]) < 12 &&
+                         dy >= 20 && dy <= 64;
+    bool target_reticle = sprite && count == 6 && ((arm_texture && arm_box) || target_center);
+    bool ok = !world_panel && !action_dot && !field_marker && !target_reticle &&
               ui_scale_frame_anchor(&uf, box, fw, fh, ax, ay);
     // XCDE_UI_SCALE_TRACE=<frame>[,<n>]: the anchors of n frames (default 120) from that frame, without the debug dumps
     static long tr_at = -1, tr_n = 120;
