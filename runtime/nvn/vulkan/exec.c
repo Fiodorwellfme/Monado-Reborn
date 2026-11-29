@@ -7627,6 +7627,21 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
         : ui_draw_quad_box(r, indexed, box) ||
           ui_scale_box(m, 0, 0, 0, 0, st.viewport[0], box);
     bool sprite = vs == 0x667acba11fccef3full && fs == 0x2f27feadc02db328ull && ntex == 1;
+    // The enemy banner uses the same 64x24 indicator strip as world markers.
+    static uint64_t enemy_plate_frame = UINT64_MAX;
+    static float enemy_plate[4];
+    if (have_box && sprite && inst == 1 && count == 6) {
+        if (tex_wh[1][0][0] == 544 && tex_wh[1][0][1] == 88 && box[3] <= 0.15f * fh) {
+            enemy_plate_frame = frame;
+            memcpy(enemy_plate, box, sizeof enemy_plate);
+        }
+        if (tex_wh[1][0][0] == 64 && tex_wh[1][0][1] == 24 &&
+            enemy_plate_frame == frame && ui_scale_in_plate(box, enemy_plate)) {
+            *ax = 0.5f * fw;
+            *ay = 0;
+            return true;
+        }
+    }
     // The loading logo is a stack of sprites around the animated emblem.
     // Use the large backdrop to identify the shared 80 and 144 px layers.
     static uint64_t loading_logo_frame = UINT64_MAX;
@@ -7661,7 +7676,7 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
     }
     // Match the label to its plate before the generic HUD grouping.
     if (have_box && glyph_text && layout_text && fs == 0x8cb487e7c14cf9bbull &&
-        chance_plate_frame == frame && ui_scale_chance_label(box, chance_plate)) {
+        chance_plate_frame == frame && ui_scale_in_plate(box, chance_plate)) {
         *ax = 0.5f * fw;
         *ay = fh;
         return true;

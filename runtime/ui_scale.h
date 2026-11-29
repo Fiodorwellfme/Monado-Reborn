@@ -66,7 +66,7 @@ static inline bool ui_scale_chance_texture(unsigned w, unsigned h) {
 }
 
 // Glyph bounds can extend slightly beyond the visible plate during animation.
-static inline bool ui_scale_chance_label(const float box[4], const float plate[4]) {
+static inline bool ui_scale_in_plate(const float box[4], const float plate[4]) {
     return box[0] >= plate[0] - 2 && box[2] <= plate[2] + 2 &&
            box[1] >= plate[1] - 2 && box[3] <= plate[3] + 2;
 }

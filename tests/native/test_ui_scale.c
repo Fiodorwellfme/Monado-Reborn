@@ -344,8 +344,14 @@ int main(void) {
     const float chance_plate[4] = {442, 462, 838, 512};
     const float chance_text[4] = {576.9f, 464.6f, 707.2f, 509.5f};
     const float arts_help[4] = {510, 677, 740, 709};
-    assert(ui_scale_chance_label(chance_text, chance_plate));
-    assert(!ui_scale_chance_label(arts_help, chance_plate));
+    assert(ui_scale_in_plate(chance_text, chance_plate));
+    assert(!ui_scale_in_plate(arts_help, chance_plate));
+    // Frame 6039: the atlas strip inside the enemy banner scales with the banner.
+    const float enemy_plate[4] = {368, 16, 912, 98};
+    const float upa_strip[4] = {816, 42, 880, 64};
+    const float field_strip[4] = {133.7f, 262.3f, 183, 279.2f};
+    assert(ui_scale_in_plate(upa_strip, enemy_plate));
+    assert(!ui_scale_in_plate(field_strip, enemy_plate));
     const float gauge_icon[4] = {17, 17, 49, 49};
     const float action_dot[4] = {708, 384, 740, 416};
     assert(ui_scale_party_gauge_icon(gauge_icon, W, H));
