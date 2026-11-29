@@ -7695,12 +7695,14 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
     bool arm_texture = (tw == 48 && th == 80) || (tw == 80 && th == 48);
     bool arm_box = (fabsf(bw - 48) < 0.5f && fabsf(bh - 80) < 0.5f) ||
                    (fabsf(bw - 80) < 0.5f && fabsf(bh - 48) < 0.5f);
-    float dy = (box[1] + box[3] - target_marker[1] - target_marker[3]) * 0.5f;
+    bool enemy_marker = tw == 56 && th == 56 &&
+                        fabsf(bw - 44.8f) < 0.5f && fabsf(bh - 44.8f) < 0.5f;
     bool target_center = target_marker_frame == frame && (tw == 40 || tw == 56) && tw == th &&
                          fabsf(bw - tw) < 0.5f && fabsf(bh - th) < 0.5f &&
-                         fabsf(box[0] + box[2] - target_marker[0] - target_marker[2]) < 12 &&
-                         dy >= 20 && dy <= 64;
-    bool target_reticle = sprite && count == 6 && ((arm_texture && arm_box) || target_center);
+                         ui_scale_target_center(box, target_marker);
+    bool target_reticle = sprite && inst == 1 && count == 6 &&
+                          ((arm_texture && arm_box) || target_center || enemy_marker);
+    if (sprite && arm_texture && arm_box) target_marker_frame = UINT64_MAX;
     bool ok = !world_panel && !action_dot && !field_marker && !target_reticle &&
               ui_scale_frame_anchor(&uf, box, fw, fh, ax, ay);
     // XCDE_UI_SCALE_TRACE=<frame>[,<n>]: the anchors of n frames (default 120) from that frame, without the debug dumps

@@ -53,6 +53,13 @@ static inline bool ui_scale_warning_viewport_anchor(const float vp[4], float w, 
     return true;
 }
 
+// Enemy markers and the reticle use different world attachment points.
+static inline bool ui_scale_target_center(const float box[4], const float marker[4]) {
+    float dx = (box[0] + box[2] - marker[0] - marker[2]) * 0.5f;
+    float dy = (box[1] + box[3] - marker[1] - marker[3]) * 0.5f;
+    return fabsf(dx) <= 64 && dy >= -16 && dy <= 64;
+}
+
 static inline bool ui_scale_arts_indicator_anchor(const float box[4], float w, float h, float *ax, float *ay) {
     float cx = (box[0] + box[2]) * 0.5f;
     float cy = (box[1] + box[3]) * 0.5f;
