@@ -340,6 +340,12 @@ int main(void) {
     assert(ui_scale_chance_texture(160, 184) && ui_scale_chance_texture(168, 184));
     assert(ui_scale_chance_texture(376, 24) && ui_scale_chance_texture(120, 16));
     assert(!ui_scale_chance_texture(32, 32));
+    // Frame 3155: the glyph draw stays with the plate even without a flare.
+    const float chance_plate[4] = {442, 462, 838, 512};
+    const float chance_text[4] = {576.9f, 464.6f, 707.2f, 509.5f};
+    const float arts_help[4] = {510, 677, 740, 709};
+    assert(ui_scale_chance_label(chance_text, chance_plate));
+    assert(!ui_scale_chance_label(arts_help, chance_plate));
     const float gauge_icon[4] = {17, 17, 49, 49};
     const float action_dot[4] = {708, 384, 740, 416};
     assert(ui_scale_party_gauge_icon(gauge_icon, W, H));

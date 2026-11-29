@@ -65,6 +65,12 @@ static inline bool ui_scale_chance_texture(unsigned w, unsigned h) {
            ((w == 160 || w == 168) && h == 184) || (w == 120 && h == 16);
 }
 
+// Glyph bounds can extend slightly beyond the visible plate during animation.
+static inline bool ui_scale_chance_label(const float box[4], const float plate[4]) {
+    return box[0] >= plate[0] - 2 && box[2] <= plate[2] + 2 &&
+           box[1] >= plate[1] - 2 && box[3] <= plate[3] + 2;
+}
+
 // The Story Memo pages, arrows, and controls are all within the lower-right panel.
 static inline bool ui_scale_story_memo_piece(const float box[4], float w, float h) {
     // The left page arrow extends past the card to x=619 on a 1280-wide frame.

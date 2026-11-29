@@ -7641,6 +7641,8 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
                            count == 4 && ntex == 2 && emblem_texture &&
                            tex_wh[1][1][0] == 248 && tex_wh[1][1][1] == 504;
     if (logo_backdrop || logo_layer || static_emblem || animated_emblem) return false;
+    static uint64_t chance_plate_frame = UINT64_MAX;
+    static float chance_plate[4];
     if (have_box && sprite && inst == 1 && count == 6) {
         if (sprite_w == 32 && sprite_h == 32 && ui_scale_party_gauge_icon(box, fw, fh)) {
             *ax = 0;
@@ -7648,10 +7650,21 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
             return true;
         }
         if (ui_scale_chance_texture(sprite_w, sprite_h)) {
+            if (sprite_w == 400 && sprite_h == 56) {
+                chance_plate_frame = frame;
+                memcpy(chance_plate, box, sizeof chance_plate);
+            }
             *ax = 0.5f * fw;
             *ay = fh;
             return true;
         }
+    }
+    // Match the label to its plate before the generic HUD grouping.
+    if (have_box && glyph_text && layout_text && fs == 0x8cb487e7c14cf9bbull &&
+        chance_plate_frame == frame && ui_scale_chance_label(box, chance_plate)) {
+        *ax = 0.5f * fw;
+        *ay = fh;
+        return true;
     }
     if (have_box && sprite && tex_wh[1][0][0] == 80 && tex_wh[1][0][1] == 80 &&
         ui_scale_arts_indicator_anchor(box, fw, fh, ax, ay)) return true;
