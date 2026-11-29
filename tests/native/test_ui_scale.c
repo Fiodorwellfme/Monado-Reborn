@@ -326,9 +326,10 @@ int main(void) {
     // F9 frame 8272: the pages, arrow and controls share the corner anchor.
     const float memo[][4] = {
         {666, 506, 1278, 688}, {650, 514, 1262, 696},
-        {1229, 573, 1293, 637}, {1219.4f, 683.5f, 1254.7f, 718.7f},
+        {619, 573, 683, 637}, {1229, 573, 1293, 637},
+        {1219.4f, 683.5f, 1254.7f, 718.7f},
     };
-    for (int i = 0; i < 4; i++) assert(ui_scale_story_memo_piece(memo[i], W, H));
+    for (int i = 0; i < (int)(sizeof memo / sizeof memo[0]); i++) assert(ui_scale_story_memo_piece(memo[i], W, H));
     assert(!ui_scale_story_memo_piece(field[0], W, H));
     float msx = 3, msy = 3, mox = 0, moy = 0;
     ui_scale_fold(0.6f, W * msx, H * msy, &msx, &msy, &mox, &moy);

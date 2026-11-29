@@ -55,7 +55,8 @@ static inline bool ui_scale_warning_viewport_anchor(const float vp[4], float w, 
 
 // The Story Memo pages, arrows, and controls are all within the lower-right panel.
 static inline bool ui_scale_story_memo_piece(const float box[4], float w, float h) {
-    return box[0] >= 0.49f * w && box[2] <= 1.03f * w &&
+    // The left page arrow extends past the card to x=619 on a 1280-wide frame.
+    return box[0] >= 0.48f * w && box[2] <= 1.03f * w &&
            box[1] >= 0.69f * h && box[3] <= 1.02f * h;
 }
 
