@@ -32,6 +32,36 @@ static inline float ui_scale_anchor_axis_(float lo, float hi, float size, bool c
 }
 static inline float ui_scale_anchor_x(float lo, float hi, float w) { return ui_scale_anchor_axis_(lo, hi, w, true); }
 static inline float ui_scale_anchor_y(float lo, float hi, float h) { return ui_scale_anchor_axis_(lo, hi, h, false); }
+// The Warning panels and their label/glow use separate draws at each bottom corner.
+static inline bool ui_scale_warning_anchor(const float box[4], float w, float h, float *ax, float *ay) {
+    float cx = (box[0] + box[2]) * 0.5f;
+    if ((box[1] + box[3]) * 0.5f < 0.92f * h || (cx > 0.19f * w && cx < 0.81f * w)) return false;
+    *ax = cx < w * 0.5f ? 0 : w;
+    *ay = h;
+    return true;
+}
+
+// The Warning shader draws both stripes in side viewports that touch the bottom.
+static inline bool ui_scale_warning_viewport_anchor(const float vp[4], float w, float h, float *ax, float *ay) {
+    float right = vp[0] + vp[2];
+    if (vp[2] < 0.15f * w || vp[2] > 0.20f * w ||
+        vp[3] < 0.04f * h || vp[3] > 0.07f * h ||
+        fabsf(vp[1] + vp[3] - h) > 1.0f ||
+        (fabsf(vp[0]) > 1.0f && fabsf(right - w) > 1.0f)) return false;
+    *ax = vp[0] < w * 0.5f ? 0 : w;
+    *ay = h;
+    return true;
+}
+
+static inline bool ui_scale_arts_indicator_anchor(const float box[4], float w, float h, float *ax, float *ay) {
+    float cx = (box[0] + box[2]) * 0.5f;
+    float cy = (box[1] + box[3]) * 0.5f;
+    if (fabsf(cx - w * 0.5f) > 0.035f * w || cy < 0.69f * h || cy > 0.82f * h) return false;
+    *ax = w * 0.5f;
+    *ay = h;
+    return true;
+}
+
 // both axes of a HUD box. Over the middle of the width and at the top or bottom edge (a banner, the arts palette, a
 // subtitle): centred across. A box on the left or right edge goes to a corner: down the height it hugs the top or the
 // bottom edge it is near, else the half its top is in - the hints under the minimap, the party list, the "Location"
@@ -78,6 +108,14 @@ static inline bool ui_scale_box(const float m[8], float lx0, float ly0, float lx
     box[1] = vp[1] + (1 - cy1) * 0.5f * vp[3];
     box[3] = vp[1] + (1 - cy0) * 0.5f * vp[3];
     return true;
+}
+
+// The layout text shaders transform their unit quad before applying each glyph rectangle.
+static inline void ui_scale_glyph_quad(const float *m, float x[2], float y[2]) {
+    x[0] = m[2] + m[3] + fminf(0, m[0]) + fminf(0, m[1]);
+    x[1] = m[2] + m[3] + fmaxf(0, m[0]) + fmaxf(0, m[1]);
+    y[0] = m[6] + m[7] + fminf(0, m[4]) + fminf(0, m[5]);
+    y[1] = m[6] + m[7] + fmaxf(0, m[4]) + fmaxf(0, m[5]);
 }
 
 // Pieces of one HUD component (the minimap and its icons, a hint list, a dialogue box and its text) must share one
@@ -170,9 +208,13 @@ typedef struct {
     UiScalePrev prev[UI_SCALE_MAX_ITEMS]; // the last frame's
     int nprev;
     UiScaleGroup chain;
+    bool world_panel;
+    float world_panel_box[4];
     bool bubble;     // the draws since a speech bubble's panel (ui_scale_frame_anchor) are the bubble's
     float bx, by;    // that panel's point
     bool dlg;        // GitHub #241: a non-cutscene bottom dialogue speaker bar was seen this frame
+    bool footer, footer_prev; // A full-width bottom footer was drawn this frame or last frame.
+    bool arts, arts_prev; // The Arts palette was identified this frame or last frame.
     bool dlg_prev;   // ...or last frame (the "A" icon and dialogue text draw before the bar)
 } UiScaleFrame;
 
@@ -288,14 +330,44 @@ static inline void ui_scale_frame_begin(UiScaleFrame *f, float w, float h) {
     f->nprev = n;
     f->ncur = 0;
     f->chain.valid = false;
+    f->world_panel = false;
     f->bubble = false;
+    f->footer_prev = f->footer;
+    f->footer = false;
+    f->arts_prev = f->arts;
+    f->arts = false;
     f->dlg_prev = f->dlg;
     f->dlg = false;
+}
+
+// Speech panels and action prompts draw their background before the label
+// and icons. Keep those pieces together until the sequence leaves the panel.
+static inline bool ui_scale_world_panel(UiScaleFrame *f, const float box[4], float h, bool begins) {
+    if (begins) {
+        f->world_panel = true;
+        for (int i = 0; i < 4; i++) f->world_panel_box[i] = box[i];
+        return true;
+    }
+    if (!f->world_panel) return false;
+    const float *p = f->world_panel_box;
+    float x = 0.08f * h, y = 0.065f * h;
+    f->world_panel = box[0] >= p[0] - x && box[2] <= p[2] + x &&
+                     box[1] >= p[1] - y && box[3] <= p[3] + y;
+    return f->world_panel;
 }
 
 // this draw's anchor; false: not scaled (away from the frame's edges, a marker, a window, or it covers the frame)
 static inline bool ui_scale_frame_anchor(UiScaleFrame *f, const float box[4], float w, float h, float *ax, float *ay) {
     if (ui_scale_is_full_frame(box, w, h)) return false;
+    // The cutscene pause footer spans both sides of the frame. Preserve its
+    // background, border and button prompts at the game's layout size.
+    if (box[0] <= 0.01f * w && box[2] >= 0.99f * w &&
+        box[1] >= 0.93f * h && box[1] <= 0.96f * h && box[3] <= 1.02f * h) {
+        if (box[3] >= 0.99f * h) f->footer = true;
+        return false;
+    }
+    if ((f->footer || f->footer_prev) && box[0] >= 0.70f * w && box[2] <= 1.01f * w &&
+        box[1] >= 0.93f * h && box[3] <= 1.02f * h) return false;
     // a box of no size: the draw's shape does not come from the positions read (an NPC's speech bubble panel, built
     // from its constants) - its extent is unknown, it is left as drawn
     if (box[2] - box[0] < 0.5f && box[3] - box[1] < 0.5f) {
@@ -308,6 +380,13 @@ static inline bool ui_scale_frame_anchor(UiScaleFrame *f, const float box[4], fl
     if (f->bubble) {
         if (ui_scale_in_bubble_(box, f->bx, f->by, w, h)) return false;
         f->bubble = false;
+    }
+    // The party gauge, rows and reward text share the upper-left anchor.
+    // Reward glyphs and their effects can sit outside the narrow edge band.
+    if (box[0] >= -0.025f * w && box[2] <= 0.18f * w &&
+        box[1] >= -0.025f * h && box[3] <= 0.59f * h) {
+        *ax = 0; *ay = 0;
+        return true;
     }
     // GitHub #241: non-cutscene bottom dialogue (speaker bar + speaker name + Line 1/2 text + "A" icon) scales
     // immediately around bottom-center (w/2, h) from frame 1 instead of staying at 100% until Line 2 wraps.
@@ -442,6 +521,19 @@ static inline bool ui_scale_frame_anchor(UiScaleFrame *f, const float box[4], fl
                 }
             }
         }
+    }
+    // The Arts palette uses the same transform with or without the bottom strip.
+    // Keep its geometry in the frame groups for the neighbouring HUD pieces.
+    float bw = box[2] - box[0], bh = box[3] - box[1];
+    if (fabsf(cx - w * 0.5f) <= 0.01f * w &&
+        bw >= 0.08f * w && bw <= 0.095f * w &&
+        bh >= 0.14f * h && bh <= 0.19f * h &&
+        box[1] >= 0.71f * h && box[1] <= 0.79f * h &&
+        box[3] >= 0.90f * h) f->arts = true;
+    if ((f->arts || f->arts_prev) && box[0] >= 0.18f * w && box[2] <= 0.82f * w &&
+        box[1] >= 0.71f * h && box[3] <= 1.02f * h) {
+        *ax = w * 0.5f; *ay = h;
+        res = true;
     }
     if (cur_idx >= 0) {
         f->cur[cur_idx].scaled = res;
