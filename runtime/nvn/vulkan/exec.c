@@ -7698,7 +7698,7 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
     float bw = box[2] - box[0], bh = box[3] - box[1];
     if (vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
         ntex == 1 && count == 4 && tex_wh[1][0][0] == 160 && tex_wh[1][0][1] == 40 &&
-        fabsf(bw - 16) < 0.5f && fabsf(bh - 16) < 0.5f) {
+        ui_scale_enemy_icon_size(bw, bh, 16)) {
         target_center_size = 40;
         target_marker_frame = frame;
         field_marker = true;
@@ -7707,8 +7707,9 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
     bool arm_texture = (tw == 48 && th == 80) || (tw == 80 && th == 48);
     bool arm_box = (fabsf(bw - 48) < 0.5f && fabsf(bh - 80) < 0.5f) ||
                    (fabsf(bw - 80) < 0.5f && fabsf(bh - 48) < 0.5f);
-    bool enemy_marker = tw == 56 && th == 56 &&
-                        fabsf(bw - 44.8f) < 0.5f && fabsf(bh - 44.8f) < 0.5f;
+    bool enemy_marker = (tw == 56 && th == 56 && ui_scale_enemy_icon_size(bw, bh, 44.8f)) ||
+                        (tw == 64 && th == 24 && bw > bh && bh > 0 &&
+                         bw <= 64.5f && bh <= 24.5f);
     bool reticle_sprite = sprite && inst == 1 && count == 6;
     bool target_center = false;
     if (target_marker_frame == frame && !field_marker && target_center_size) {

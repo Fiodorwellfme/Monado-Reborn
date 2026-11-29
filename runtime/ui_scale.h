@@ -60,6 +60,12 @@ static inline bool ui_scale_story_memo_piece(const float box[4], float w, float 
            box[1] >= 0.69f * h && box[3] <= 1.02f * h;
 }
 
+// The game shrinks square world indicators as the enemy gets farther away.
+static inline bool ui_scale_enemy_icon_size(float width, float height, float max) {
+    return width > 0 && height > 0 && fabsf(width - height) < 0.5f &&
+           fmaxf(width, height) <= max + 0.5f;
+}
+
 // The reticle centre follows its marker as a 40 px dot and a 56 px layer.
 static inline bool ui_scale_target_center(unsigned *expected, unsigned tw, unsigned th, float bw, float bh) {
     bool match = *expected && tw == *expected && th == tw &&

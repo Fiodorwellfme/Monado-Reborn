@@ -335,6 +335,13 @@ int main(void) {
     ui_scale_fold(0.6f, W * msx, H * msy, &msx, &msy, &mox, &moy);
     assert(near_(W * msx + mox, 3840) && near_(H * msy + moy, 2160));
 
+    // F9 frame 7985: distant enemy indicators keep their game-authored size.
+    assert(ui_scale_enemy_icon_size(36.1f, 36.1f, 44.8f));
+    assert(ui_scale_enemy_icon_size(12.9f, 12.9f, 16));
+    assert(ui_scale_enemy_icon_size(13.7f, 13.7f, 16));
+    assert(!ui_scale_enemy_icon_size(20, 20, 16)); // Screen-space enemy banner icon.
+    assert(!ui_scale_enemy_icon_size(56, 56, 44.8f)); // Shared Arts sprite size.
+
     // F9 frame 5461: the two layers that immediately follow the marker
     // belong to the reticle even when the marker is far above its centre.
     unsigned expected = 40;
