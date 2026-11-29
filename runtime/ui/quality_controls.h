@@ -98,6 +98,8 @@ static inline const char *monado_gfx_tooltip(int i, bool en) {
     case GFX_CLOUD: return en ? "Shadows Off takes priority over this setting." : "Sombras Desactivado tiene prioridad sobre este ajuste.";
     case GFX_PROP_LOD: return en ? "Intermediate mesh-LOD transitions of recognized trees, ivy and rocks only; final distances stay."
                                  : "Solo las transiciones intermedias de LOD de árboles, hiedra y rocas reconocidos; las distancias finales no cambian.";
+    case GFX_BLOOM: return en ? "Enhanced uses a wider bloom filter to reduce shimmer in motion."
+                               : "Mejorado usa un filtro de bloom más amplio para reducir el parpadeo en movimiento.";
     case GFX_AO: return en ? "Original / Off / On: the game's temporal SSAO. Classic: its per-frame SSAO, without the faint trail\n"
                              "behind thin objects (ropes, railings) while the camera moves."
                            : "Original / Desactivado / Activado: el SSAO temporal del juego. Clásica: su SSAO por frame, sin la estela\n"
@@ -110,9 +112,20 @@ static inline bool monado_gfx_group(GraphicsOptions *o, const int *ids, int n, b
     for (int k = 0; k < n; k++) {
         int i = ids[k];
         const char *items[5];
-        for (int v = 0; v < gfx_count(i); v++) items[v] = gfx_display_lang(i, v, en);
+        // [XCDE] T283: display Off first without changing persisted values.
+        const int bloom_order[] = {GFX_BLOOM_OFF, GFX_BLOOM_ORIGINAL, GFX_BLOOM_ENHANCED};
+        int current = gfx_normalize(i, o->value[i]);
+        int selected = current;
+        for (int v = 0; v < gfx_count(i); v++) {
+            int value = i == GFX_BLOOM ? bloom_order[v] : v;
+            items[v] = gfx_display_lang(i, value, en);
+            if (value == current) selected = v;
+        }
         if (width > 0) ImGui::SetNextItemWidth(width);
-        changed |= monado_combo(gfx_label(i, en), &o->value[i], items, gfx_count(i));
+        if (monado_combo(gfx_label(i, en), &selected, items, gfx_count(i))) {
+            o->value[i] = i == GFX_BLOOM ? bloom_order[selected] : selected;
+            changed = true;
+        }
         if (const char *tip = monado_gfx_tooltip(i, en)) ImGui::SetItemTooltip("%s", tip);
     }
     return changed;
