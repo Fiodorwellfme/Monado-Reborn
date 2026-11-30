@@ -8849,8 +8849,10 @@ static void draw_(CmdRec *r, bool indexed) {
                 st.program->stages[0].code_hash == 0x1683e251045be13eull) {
                 NvnTexture *dot = shader_texture_object(1, &pr->fi->tex[0]);
                 NvnTexture *mask = shader_texture_object(1, &pr->fi->tex[1]);
+                // The expanded minimap draws the same dots through a larger mask.
                 hdr_map_route = dot && dot->width == 16 && dot->height == 16 && dot->format == 0x4d &&
-                                mask && mask->width == 144 && mask->height == 144 && mask->format == 0x4d;
+                                mask && mask->format == 0x4d && mask->width == mask->height &&
+                                (mask->width == 144 || mask->width == 696);
             }
             // The camera cone is drawn after the map tiles with the sprite vertex
             // shader and a 160x160 mask. Keep it on the map's HUD attachment.
