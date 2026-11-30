@@ -7756,22 +7756,22 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
         target_center = ui_scale_target_center(&target_center_size,
                                                reticle_sprite ? tw : 0, th, bw, bh);
     }
-    // The outer square and its smaller overlay share a centre. The 144 px
-    // texture size is also used by other UI, so match it to the outer square.
+    // The 144 px texture also draws both diamond layers without the outer
+    // square. Match them to the reticle centre or the outer square.
     static uint64_t target_square_frame = UINT64_MAX;
     static float target_square_cx, target_square_cy;
     bool target_outer_square = reticle_sprite && tw == 304 && th == 304;
     float cx = 0.5f * (box[0] + box[2]), cy = 0.5f * (box[1] + box[3]);
-    if (target_outer_square) {
+    if (target_outer_square || target_center) {
         target_square_frame = frame;
         target_square_cx = cx;
         target_square_cy = cy;
     }
-    bool target_inner_square = tw == 144 && th == 144 && target_square_frame == frame &&
+    bool target_diamond = tw == 144 && th == 144 && target_square_frame == frame &&
                                fabsf(cx - target_square_cx) < 1 && fabsf(cy - target_square_cy) < 1;
     bool target_arrows = tw == 128 && th == 176;
     bool target_reticle = reticle_sprite && ((arm_texture && arm_box) || target_center || enemy_marker ||
-                                           target_outer_square || target_inner_square || target_arrows);
+                                           target_outer_square || target_diamond || target_arrows);
     bool ok = !world_panel && !action_dot && !field_marker && !target_reticle &&
               ui_scale_frame_anchor(&uf, box, fw, fh, ax, ay);
     // XCDE_UI_SCALE_TRACE=<frame>[,<n>]: the anchors of n frames (default 120) from that frame, without the debug dumps
