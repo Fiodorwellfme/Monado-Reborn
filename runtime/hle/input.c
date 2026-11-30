@@ -333,6 +333,7 @@ void input_reset(void) {
 }
 
 volatile int g_debug_frame_request;  // F9: dump the next frame's passes (build/pass_*.png) + draw log
+volatile int g_hdr_raw_frame_request; // F9: one-shot HDR source/output .bin capture (when XCDE_DUMP_HDR_RAW=1)
 
 // Events a test pushes (LARECOMP_HOST_INPUT type: / sdlkey: / sdlpad:) carry this device id: they go the whole way, menu first.
 #define TEST_DEVICE 0x7E57u
@@ -445,7 +446,10 @@ void input_handle_event(const SDL_Event *e) {
     }
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
-        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F9 && !e->key.repeat) g_debug_frame_request = 1;
+        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F9 && !e->key.repeat) {
+            g_debug_frame_request = 1;
+            g_hdr_raw_frame_request = 1;
+        }
         if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) {  // [HUNT] modo caceria de shaders (exec.c): F5 parar, F6 / F7 anterior / siguiente (Shift: 10), F8 guardar
             extern volatile int g_hunt_step, g_hunt_save, g_hunt_reset;
             int hs = (e->key.mod & SDL_KMOD_SHIFT) ? 10 : 1;
