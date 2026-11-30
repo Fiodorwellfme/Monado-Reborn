@@ -171,6 +171,8 @@ bool vk_amd_rdna3(void);
 bool vk_amd_igpu_vendor_driver(void);
 bool vk_bloom_half_res(void);
 void vk_tag_bloom_target(NvnTexture *t);
+// [XCDE] T284: Original bloom extent for Enhanced filter sampling.
+void vk_bloom_reference_extent(const NvnTexture *t, float extent[2]);
 bool vk_tex_add_storage(NvnTexture *t, VkCommandBuffer cb);  // [XCDE] T192 (textures.c)
 bool vk_tex_add_feedback(NvnTexture *t, VkCommandBuffer cb);  // [XCDE] lazy feedback-loop usage (textures.c)
 VkFormat vk_format(uint32_t nvn_format);

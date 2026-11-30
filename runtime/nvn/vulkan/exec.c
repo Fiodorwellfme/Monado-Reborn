@@ -2653,7 +2653,7 @@ typedef struct {
     uint64_t t_new, t_x0, t_xl, t_x1, t_c1;
     uint8_t spv_new, prewarmed;
     uint64_t fs_code_hash;
-    bool bloom_seed, bloom_prefilter, bloom_pyramid, bloom_downsample;
+    bool bloom_seed, bloom_prefilter, bloom_pyramid, bloom_downsample, bloom_tent, bloom_combine;
     bool cliff_candidate;  // [XCDE] T-CLIFF-BATCH: one of the content-identified cliff programs
 } Prog;
 
@@ -2888,11 +2888,8 @@ static char *read_glsl_override(const char *dir, unsigned long long addr, const 
     return buf;
 }
 
-// [XCDE] T283: The bloom pyramid uses this five-tap guest shader for both reductions and
-// same-size blurs. Insert the wider filter behind a per-draw uniform flag.
-static char *bloom_downsample_src(const char *src) {
-    const char *e = getenv("XCDE_BLOOM_DOWNSAMPLE");
-    if (e && atoi(e) == 0) return NULL;
+// Keep the translated guest path available for the draws using the original filter.
+static char *bloom_inject_filter(const char *src, const char *filter) {
     const char *array_size = strstr(src, "rscale[129]");
     const char *main = strstr(src, "void main() {");
     if (!main || (array_size && array_size >= main) || !strstr(src, "sampler2D t0;") ||
@@ -2901,18 +2898,63 @@ static char *bloom_downsample_src(const char *src) {
     static const char scale_block[] =
         "layout(std140, set=1, binding=18) uniform RScale { vec4 rscale[130]; };\n";
     const char *body = main + strlen("void main() {");
-    char *patched = malloc(strlen(src) + sizeof scale_block + sizeof monado_bloom_downsample_glsl + 1);
+    char *patched = malloc(strlen(src) + sizeof scale_block + strlen(filter) + 2);
     if (!patched) return NULL;
     if (array_size) {
         const char *after_size = array_size + strlen("rscale[129]");
         sprintf(patched, "%.*srscale[130]%.*s\n%s%s", (int)(array_size - src), src,
-                (int)(body - after_size), after_size, monado_bloom_downsample_glsl, body);
+                (int)(body - after_size), after_size, filter, body);
     } else {
         // Unscaled translations omit the renderer's scale block.
         sprintf(patched, "%.*s%svoid main() {\n%s%s", (int)(main - src), src,
-                scale_block, monado_bloom_downsample_glsl, body);
+                scale_block, filter, body);
     }
     return patched;
+}
+
+// Replace each quartet by one normalized filter while keeping the guest's
+// per-level weights and nonlinear color processing. Original follows the
+// translated texture calls verbatim.
+static char *bloom_combine_src(const char *src) {
+    char *patched = bloom_inject_filter(src, monado_bloom_combine_setup_glsl);
+    if (!patched) return NULL;
+    const char *main = strstr(patched, "void main() {");
+    const char *first = strstr(main, "texture(t0,");
+    // Only replace the sixteen samples belonging to the expected translated program.
+    unsigned samples[4] = {0};
+    for (const char *p = first; p && *p; p = strstr(p + 1, "texture(t")) {
+        if (p[9] >= '0' && p[9] <= '3' && p[10] == ',') samples[p[9] - '0']++;
+    }
+    for (unsigned i = 0; i < 4; i++) {
+        if (samples[i] != 4) { free(patched); return NULL; }
+    }
+    static const char prefix[] = "(rscale[129].z != 0.0 ? bloom_levels[0] : ";
+    size_t capacity = strlen(patched) + sizeof monado_bloom_combine_function_glsl + 16 * sizeof prefix;
+    char *result = malloc(capacity);
+    if (!result) { free(patched); return NULL; }
+    char *out = result;
+    out += sprintf(out, "%.*s%s%.*s", (int)(main - patched), patched, monado_bloom_combine_function_glsl,
+                   (int)(first - main), main);
+    const char *p = first;
+    for (const char *sample; (sample = strstr(p, "texture(t")); ) {
+        out += sprintf(out, "%.*s", (int)(sample - p), p);
+        if (sample[9] < '0' || sample[9] > '3' || sample[10] != ',') {
+            *out++ = *sample;
+            p = sample + 1;
+            continue;
+        }
+        const char *end = sample + strlen("texture(");
+        for (unsigned depth = 1; depth && *end; end++) {
+            if (*end == '(') depth++;
+            if (*end == ')') depth--;
+        }
+        out += sprintf(out, "(rscale[129].z != 0.0 ? bloom_levels[%c] : %.*s)",
+                       sample[9], (int)(end - sample), sample);
+        p = end;
+    }
+    strcpy(out, p);
+    free(patched);
+    return result;
 }
 
 static void compile_program(void *arg) {
@@ -2921,7 +2963,8 @@ static void compile_program(void *arg) {
     const char *fs_src = p->fi->msl;
     const char *prefilter = bloom_prefilter_src(p->fs_code_hash, p->src[1], p->cmax[1]);
     if (prefilter) fs_src = prefilter;
-    { const char *b = bloom_tent_src(p->src[1]); if (b) fs_src = b; }
+    const char *tent = bloom_tent_src(p->src[1]);
+    if (tent) fs_src = tent;
     { const char *b = gtao_src(p->src[1]); if (b) fs_src = b; }
     char *fs_char = NULL;
     { const char *b = char_light_src(p->src[1], fs_src, &fs_char); if (b) fs_src = b; }
@@ -2945,12 +2988,24 @@ static void compile_program(void *arg) {
     uint64_t fs_hash = p->src[1] && p->cmax[1] >= 0x230 ?
         hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->src[1] + 0x30), 0x200) : 0;
     p->bloom_pyramid = p->fs_code_hash == 0xa7ffb4f517ca37f8ull || fs_hash == 0x8d49cdaa5b92418aull;
-    char *fs_bloom = !fs_over && p->bloom_pyramid ? bloom_downsample_src(fs_src) : NULL;
+    const char *downsample = getenv("XCDE_BLOOM_DOWNSAMPLE");
+    bool patch_reduction = p->bloom_pyramid && (!downsample || atoi(downsample) != 0);
+    bool patch_radius = !tent && p->fs_code_hash == 0x8362c9b8f36eb2b0ull;
+    const char *filter = patch_reduction ? monado_bloom_downsample_glsl
+                                        : patch_radius ? monado_bloom_guest_radius_glsl : NULL;
+    bool patch_combine = p->fs_code_hash == 0x003121d00214bcf8ull;
+    char *fs_bloom = NULL;
+    if (!fs_over) {
+        if (patch_combine) fs_bloom = bloom_combine_src(fs_src);
+        else if (filter) fs_bloom = bloom_inject_filter(fs_src, filter);
+    }
     uint32_t *sf = sv ? vk_glsl_to_spirv(fs_bloom ? fs_bloom : fs_src, STAGE_FRAGMENT, "fs", &nf) : NULL;
     p->bloom_prefilter = prefilter && !fs_over && sf;
+    p->bloom_tent = !fs_over && sf && (tent || ((patch_radius || patch_combine) && fs_bloom));
     // The alternate seed samples a scene buffer already reduced to half resolution.
     p->bloom_seed = p->bloom_prefilter || p->fs_code_hash == 0x1658aa1a7e3e6a20ull;
-    p->bloom_downsample = fs_bloom && sf;
+    p->bloom_combine = patch_combine && fs_bloom && sf;
+    p->bloom_downsample = patch_reduction && fs_bloom && sf;
     if (sv && fs_bloom && !sf)
         sf = vk_glsl_to_spirv(fs_src, STAGE_FRAGMENT, "fs", &nf);
     free(fs_bloom);
@@ -6950,19 +7005,41 @@ static VkDescriptorSet stage_set_ex(Prog *p, VkDescriptorSetLayout layout, uint3
         } else if (b->binding == 18) {
             int ntex = si->ntex < 64 ? si->ntex : 64;
             bool need_wide = (stage == 1 && g_draw_wide_remap) || g_mirror_w != 0.0f;
-            bool bloom = stage == 1 && (p->bloom_downsample || p->bloom_prefilter);
+            bool bloom = stage == 1 && (p->bloom_downsample || p->bloom_prefilter || p->bloom_tent);
             uint64_t layout_sz = bloom ? sizeof rs : 129 * sizeof rs[0];
             uint64_t active_sz = (need_wide || bloom) ? layout_sz : (uint64_t)(1 + ntex) * sizeof rs[0];
             if (need_wide || bloom) memset(rs, 0, active_sz);
+            bool enhanced_bloom = bloom && xcde_graphics_bloom_enhanced();
+            if (bloom && p->bloom_tent) {
+                // [XCDE] T284: Apply the fixed tuning only to Enhanced Bloom.
+                rs[129][0] = enhanced_bloom ? enhanced_bloom_horizontal_spread : 1.0f;
+                rs[129][1] = enhanced_bloom ? enhanced_bloom_blur_radius : 1.0f;
+                if (enhanced_bloom)
+                    rs[129][2] = p->bloom_combine ? enhanced_bloom_combine_spread : 1.0f;
+                rs[129][3] = enhanced_bloom ? enhanced_bloom_vertical_spread : 1.0f;
+            }
             if (bloom && p->bloom_prefilter)
                 rs[129][0] = vk_bloom_half_res() && st.rt.ncolor == 1 && st.rt.color[0] &&
                              st.rt.color[0]->backend && ((TexBackend *)st.rt.color[0]->backend)->bloom_target;
-            if (bloom && p->bloom_downsample && xcde_graphics_bloom_enhanced() && st.rt.ncolor == 1 && st.rt.color[0]) {
+            if (enhanced_bloom && p->bloom_downsample && st.rt.ncolor == 1 && st.rt.color[0]) {
                 // Compare guest sizes: render scaling caps can differ across the pyramid.
                 uint32_t mip = st.rt.has_cview[0] && (st.rt.cview[0].setmask & 1) ? st.rt.cview[0].base_level : 0;
                 uint32_t dw = level_extent(st.rt.color[0]->width, mip);
                 uint32_t dh = level_extent(st.rt.color[0]->height, mip);
-                rs[129][0] = tex_wh[sg][0][0] > dw && tex_wh[sg][0][1] > dh;
+                uint32_t sw = tex_wh[sg][0][0], sh = tex_wh[sg][0][1];
+                rs[129][0] = sw > dw && sh > dh;
+                if (rs[129][0] && si->ntex) {
+                    NvnTexture *src = shader_texture_object(1, &si->tex[0]);
+                    float reference[2] = {0};
+                    if (src) vk_bloom_reference_extent(src, reference);
+                    rs[129][1] = reference[0];
+                    rs[129][3] = reference[1];
+                }
+                // This shader also performs the same-size blurs between reductions.
+                if (sw == dw && sh == dh) {
+                    rs[129][1] = enhanced_bloom_horizontal_spread;
+                    rs[129][3] = enhanced_bloom_vertical_spread;
+                }
             }
             if (rscale_row0) memcpy(rs[0], rscale_row0, 16);
             else { rs[0][0] = 1.0f; rs[0][1] = 1.0f; rs[0][2] = 0.0f; rs[0][3] = 0.0f; }
@@ -8175,7 +8252,7 @@ static void draw_(CmdRec *r, bool indexed) {
     bool ui_classify = !ui_stretch && (fabsf(pass_sx - pass_sy) > 0.01f * pass_sy || ui_s != 1.0f || g_settings.hide_hud) &&
                        st.rt.ncolor && renderer_texture_presented(st.rt.color[0]);
     // Bloom needs source dimensions even if reflection lists the uniform before the sampler.
-    bool need_pre_fii = pr->bloom_downsample || pr->bloom_prefilter || ui_classify || (ui_s != 1.0f && st.rt.ncolor && st.rt.color[0]);
+    bool need_pre_fii = pr->bloom_downsample || pr->bloom_prefilter || pr->bloom_tent || ui_classify || (ui_s != 1.0f && st.rt.ncolor && st.rt.color[0]);
 
     if (__builtin_expect(need_pre_fii, 0)) {
         uint64_t prof_tx_ = prof ? SDL_GetTicksNS() : 0;

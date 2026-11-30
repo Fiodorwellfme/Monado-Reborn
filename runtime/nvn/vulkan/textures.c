@@ -338,12 +338,7 @@ bool vk_bloom_half_res(void) {
     return enabled && xcde_graphics_bloom_enhanced();
 }
 
-static void target_scale(const TexBackend *b, float *sx, float *sy) {
-    if (b->bloom_target && vk_bloom_half_res()) {
-        *sx = 2.0f * g_rs_x;
-        *sy = 2.0f * g_rs_y;
-        return;
-    }
+static void target_base_scale(const TexBackend *b, float *sx, float *sy) {
     if (b->scalable == 2) { *sx = *sy = fminf(g_rs_x, g_rs_y); return; }
     if (b->scalable == 3 || b->scalable == 4) {
         float cap = b->scalable == 4 ? qres_scale_cap() : subres_scale_cap();
@@ -356,6 +351,25 @@ static void target_scale(const TexBackend *b, float *sx, float *sy) {
     }
     *sx = b->scalable ? g_rs_x : 1;
     *sy = b->scalable ? g_rs_y : 1;
+}
+
+static void target_scale(const TexBackend *b, float *sx, float *sy) {
+    if (b->bloom_target && vk_bloom_half_res()) {
+        *sx = 2.0f * g_rs_x;
+        *sy = 2.0f * g_rs_y;
+        return;
+    }
+    target_base_scale(b, sx, sy);
+}
+
+// [XCDE] T284: Derive the filter grid from the Original target scale.
+void vk_bloom_reference_extent(const NvnTexture *t, float extent[2]) {
+    const TexBackend *b = t->backend;
+    if (!b || !b->bloom_target || !vk_bloom_half_res()) return;
+    float sx, sy;
+    target_base_scale(b, &sx, &sy);
+    extent[0] = fmaxf(1.0f, roundf(t->width * sx));
+    extent[1] = fmaxf(1.0f, roundf(t->height * sy));
 }
 
 bool renderer_texture_first_write(NvnTexture *t) {
