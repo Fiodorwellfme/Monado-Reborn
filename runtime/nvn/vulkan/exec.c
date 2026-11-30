@@ -7905,6 +7905,26 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
     // Use the large backdrop to identify the shared 80 and 144 px layers.
     static uint64_t loading_logo_frame = UINT64_MAX;
     unsigned sprite_w = tex_wh[1][0][0], sprite_h = tex_wh[1][0][1];
+    // The opening animation draws a masked line before the illustration.
+    static uint64_t area_title_frame = UINT64_MAX;
+    bool title_art = sprite && inst == 1 && count == 6 && sprite_w == 1024 && sprite_h == 296;
+    bool title_line = vs == 0x81502cc47d5be13eull && fs == 0x22d2d0ca8e135fe4ull && ntex == 2 &&
+        inst == 1 && count == 4 && sprite_w == 1024 && sprite_h == 296 &&
+        tex_wh[1][1][0] == 1280 && tex_wh[1][1][1] == 8;
+    if (title_art || title_line) {
+        area_title_frame = frame;
+        return false;
+    }
+    if (area_title_frame == frame) {
+        bool title_effect = sprite && inst == 1 && count == 6 &&
+            ((sprite_h == 16 && (sprite_w == 24 || sprite_w == 120 || sprite_w == 176)) ||
+             (sprite_w == 872 && sprite_h == 56) || (sprite_w == 584 && sprite_h == 104) ||
+             (sprite_w == 40 && sprite_h == 296) || (sprite_w == 288 && sprite_h == 288) ||
+             (sprite_w == sprite_h && (sprite_w == 48 || sprite_w == 88 || sprite_w == 96)));
+        bool title_text = have_box && glyph_text && layout_text && fs == 0x8cb487e7c14cf9bbull &&
+                          box[1] >= 0.42f * fh && box[3] <= 0.60f * fh;
+        if (title_effect || title_text) return false;
+    }
     bool logo_backdrop = sprite && count == 6 && sprite_w == 584 && sprite_h == 584;
     if (logo_backdrop) loading_logo_frame = frame;
     bool logo_layer = sprite && count == 6 && loading_logo_frame == frame &&
