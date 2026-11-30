@@ -344,12 +344,13 @@ static void log_to_file_without_terminal(void) {
 }
 
 #if defined(__x86_64__)
+#include <cpuid.h>
 // [XCDE] T-LINUX: match the x86-64-v2 baseline used by both native build paths.
+// Direct CPUID leaf 1 check avoids libgcc/compiler-rt __cpu_model differences (e.g. zig cc).
 static void require_cpu(void) {
-    __builtin_cpu_init();
-    if (__builtin_cpu_supports("sse3") && __builtin_cpu_supports("ssse3") &&
-        __builtin_cpu_supports("sse4.1") && __builtin_cpu_supports("sse4.2") &&
-        __builtin_cpu_supports("popcnt") && __builtin_cpu_supports("cx16")) return;
+    unsigned eax = 0, ebx = 0, ecx = 0, edx = 0;
+    const unsigned need = (1u << 0) | (1u << 9) | (1u << 13) | (1u << 19) | (1u << 20) | (1u << 23);
+    if (__get_cpuid(1, &eax, &ebx, &ecx, &edx) && (ecx & need) == need) return;
     rt_logf("FATAL: this build needs an x86-64-v2 CPU (SSE4.2, POPCNT and CMPXCHG16B).\n");
     exit(1);
 }
