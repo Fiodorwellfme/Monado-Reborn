@@ -35,7 +35,7 @@ static VkPipeline present_pipeline(VkFormat fmt, bool hdr, bool scene_test) {
         VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &present_set_layout));
         VkPushConstantRange ranges[] = {
             {VK_SHADER_STAGE_VERTEX_BIT, 0, 32},
-            {VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof(float)},
+            {VK_SHADER_STAGE_FRAGMENT_BIT, 32, 2 * sizeof(float)},
         };
         VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                          .pSetLayouts = &present_set_layout, .pushConstantRangeCount = 2, .pPushConstantRanges = ranges};
@@ -93,12 +93,12 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
     for (size_t i = 0; i < count; i++)
         if (cache[i].p && cache[i].fmt == fmt && !strcmp(cache[i].fs, fs)) return cache[i].p;
     if (!post_layout) {
-        VkDescriptorSetLayoutBinding b[3];
-        for (uint32_t i = 0; i < 3; i++)
+        VkDescriptorSetLayoutBinding b[5];
+        for (uint32_t i = 0; i < 5; i++)
             b[i] = (VkDescriptorSetLayoutBinding){i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
         VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                               .flags = g_vk.cmd_push_descriptor_set ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0,
-                                              .bindingCount = 3, .pBindings = b};
+                                              .bindingCount = 5, .pBindings = b};
         VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &post_set_layout));
         VkPushConstantRange r = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32};
         VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
@@ -145,8 +145,8 @@ static VkPipeline post_pipeline(const char *fs, VkFormat fmt) {
 // 3, 4: FSR EASU / RCAS.
 static TexBackend *post_image_format(int i, uint32_t w, uint32_t h, VkFormat format) {
     // 7: guest PQ baseline, 8: HDR composite, 9: HUD, 10: additive glow,
-    // 11: float LUT output, 12: reconciled scene.
-    static TexBackend img[13];
+    // 11: float LUT output, 12: reconciled scene, 13: alternate field HUD, 14: faded field HUD.
+    static TexBackend img[15];
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h || d->format != format)) {
         vk_views_forget(d);
@@ -226,8 +226,8 @@ static void post_barrier(VkCommandBuffer cb) {
 
 static void post_bind_samplers(VkCommandBuffer cb, VkPipelineLayout layout, VkDescriptorSetLayout set_layout,
                                const VkImageView *srcs, int n) {
-    VkDescriptorImageInfo ii[3];
-    VkWriteDescriptorSet w[3];
+    VkDescriptorImageInfo ii[5];
+    VkWriteDescriptorSet w[5];
     for (int i = 0; i < n; i++) {
         ii[i] = (VkDescriptorImageInfo){vk_default_sampler(true), srcs[i], VK_IMAGE_LAYOUT_GENERAL};
         w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = (uint32_t)i,
@@ -271,7 +271,7 @@ static void post_pass(VkCommandBuffer cb, const char *fs, const VkImageView *src
 // Snapshot the PQ scene at the LUT pass boundary. The later game UI pass still draws into its usual target;
 // vk_hdr_ui_composite scales that late contribution before scanout using the independent UI-nits setting.
 static bool hdr_ui_base_valid;
-static uint64_t hdr_ui_base_frame;
+static uint64_t hdr_ui_base_frame = UINT64_MAX;
 static uint32_t hdr_ui_base_w, hdr_ui_base_h;
 static VkImage hdr_ui_base_source_image;
 void vk_hdr_ui_capture_scene(VkCommandBuffer cb, TexBackend *src) {
@@ -304,6 +304,21 @@ void vk_hdr_ui_capture_scene(VkCommandBuffer cb, TexBackend *src) {
 static TexBackend *hdr_precise_scene;
 static VkImage hdr_precise_guest_image;
 static uint64_t hdr_precise_frame = UINT64_MAX;
+
+// The menu can request the gameplay image just after the 3D draws stop.
+// The pre-UI snapshot survives the late-UI composite consuming its own flag.
+TexBackend *vk_hdr_menu_scene(const TexBackend *source, bool allow_previous) {
+    if (!g_vk.hdr_output || !source || !source->image ||
+        source->image != hdr_ui_base_source_image ||
+        source->width != hdr_ui_base_w || source->height != hdr_ui_base_h)
+        return NULL;
+    uint64_t frame = renderer_present_count();
+    if (hdr_ui_base_frame > frame || frame - hdr_ui_base_frame > (allow_previous ? 8u : 0u))
+        return NULL;
+    if (hdr_precise_frame == hdr_ui_base_frame && hdr_precise_guest_image == source->image)
+        return hdr_precise_scene;
+    return post_image(7, hdr_ui_base_w, hdr_ui_base_h);
+}
 
 bool vk_hdr_precision_supported(void) {
     static int supported = -1;
@@ -398,7 +413,7 @@ static TexBackend *hdr_ui_composite(VkCommandBuffer cb, TexBackend *final_image,
         hdr_ui_base_valid = false;
         return NULL;
     }
-    if (g_settings.hdr_ui_nits == 203) { hdr_ui_base_valid = false; return NULL; }
+    if (g_settings.hdr_ui_nits == 203 && g_settings.hdr_gamma_percent == 100) { hdr_ui_base_valid = false; return NULL; }
     // The swapchain rendering instance is active here. The compositor needs
     // its own rendering instance, just like the other offscreen post passes.
     extern void vk_frame_suspend(void);
@@ -410,7 +425,7 @@ static TexBackend *hdr_ui_composite(VkCommandBuffer cb, TexBackend *final_image,
     vk_tex_transition(cb, base, VK_IMAGE_LAYOUT_GENERAL);
     vk_tex_transition(cb, out, VK_IMAGE_LAYOUT_GENERAL);
     VkImageView srcs[3] = {post_view(base), post_view(final_image), post_view(scene)};
-    float pc[8] = {(float)g_settings.hdr_ui_nits};
+    float pc[8] = {(float)g_settings.hdr_ui_nits, g_settings.hdr_gamma_percent / 100.0f};
     post_pass(cb, "hdr_ui.frag", srcs, 3, out, pc, false);
     post_barrier(cb);  // scene_test presents this result directly, without post_process's trailing barrier
     vk_frame_resume();
@@ -429,8 +444,48 @@ static uint64_t hdr_lut_seen_frame = UINT64_MAX;
 
 static uint64_t hdr_frontend_backdrop_frame = UINT64_MAX;
 static VkImage hdr_frontend_backdrop_image;
+static bool hdr_frontend_portraits;
+static uint64_t hdr_menu_weight_frame = UINT64_MAX;
+static VkImage hdr_menu_weight_scene;
+static TexBackend *hdr_menu_weight_texture;
+static float hdr_menu_weight;
+static bool hdr_menu_weight_backdrop;
+static uint64_t hdr_menu_solid_frame = UINT64_MAX;
+static VkImage hdr_menu_solid_scene;
 
-void vk_hdr_note_frontend_backdrop(TexBackend *scene) {
+static uint64_t hdr_field_draw_frame = UINT64_MAX;
+
+static VkImage hdr_field_draw_scene;
+static VkImage hdr_field_draw_layer;
+
+TexBackend *vk_hdr_hud_layer(TexBackend *scene);
+
+void vk_hdr_note_field_draw(TexBackend *scene) {
+    TexBackend *layer = vk_hdr_hud_layer(scene);
+    if (!layer) return;
+    hdr_field_draw_frame = renderer_present_count();
+    hdr_field_draw_scene = scene->image;
+    hdr_field_draw_layer = layer->image;
+}
+
+static bool hdr_field_drawn(const TexBackend *scene, uint64_t frame) {
+    return hdr_field_draw_frame == frame && hdr_field_draw_scene == scene->image;
+}
+
+void vk_hdr_note_menu_weight(TexBackend *scene, TexBackend *mask, float blur_opacity, bool backdrop) {
+    hdr_menu_weight_frame = renderer_present_count();
+    hdr_menu_weight_scene = scene->image;
+    hdr_menu_weight_texture = mask;
+    hdr_menu_weight = blur_opacity;
+    hdr_menu_weight_backdrop = backdrop;
+    if (backdrop) {
+        hdr_menu_solid_frame = hdr_menu_weight_frame;
+        hdr_menu_solid_scene = scene->image;
+    }
+}
+
+void vk_hdr_note_frontend_backdrop(TexBackend *scene, bool portraits) {
+    hdr_frontend_portraits = portraits;
     hdr_frontend_backdrop_frame = renderer_present_count();
     hdr_frontend_backdrop_image = scene->image;
 }
@@ -452,6 +507,10 @@ static uint64_t hdr_hud_frame = UINT64_MAX;
 static VkImage hdr_hud_scene;
 static TexBackend *hdr_hud_layer;
 static bool hdr_hud_is_tip;
+static TexBackend *hdr_field_hud;
+static unsigned hdr_hud_slot;
+static unsigned hdr_field_hud_slot;
+static uint64_t hdr_field_hud_frame = UINT64_MAX;
 static uint64_t hdr_glow_frame = UINT64_MAX;
 static VkImage hdr_glow_scene;
 static TexBackend *hdr_glow_layer;
@@ -498,10 +557,21 @@ TexBackend *vk_hdr_chance_begin(VkCommandBuffer cb, TexBackend *scene) {
     return layer;
 }
 
+bool vk_hdr_float_hud_supported(void) {
+    if (!vk_hdr_precision_supported()) return false;
+    VkFormatProperties fp16;
+    vkGetPhysicalDeviceFormatProperties(g_vk.phys, VK_FORMAT_R16G16B16A16_SFLOAT, &fp16);
+    return (fp16.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0;
+}
+
 void vk_hdr_layer_begin(VkCommandBuffer cb, TexBackend *src, bool tip) {
     if (!vk_hdr_layer_ready(src) ||
         (vk_hdr_hud_layer(src) && (!tip || hdr_hud_is_tip))) return;
-    TexBackend *layer = post_image(9, src->width, src->height);
+    bool float_hud = vk_hdr_frontend_backdrop(src) && hdr_frontend_portraits &&
+                     vk_hdr_float_hud_supported();
+    // Keep the last presented field HUD available for the menu handoff.
+    hdr_hud_slot = hdr_field_hud && hdr_field_hud_slot == 9 ? 13 : 9;
+    TexBackend *layer = post_pq_image(hdr_hud_slot, src->width, src->height, float_hud);
     hdr_clear_layer(cb, layer);
     hdr_hud_layer = layer;
     hdr_hud_is_tip = tip;
@@ -509,19 +579,116 @@ void vk_hdr_layer_begin(VkCommandBuffer cb, TexBackend *src, bool tip) {
     hdr_hud_frame = renderer_present_count();
 }
 
+static uint64_t hdr_field_split_frame = UINT64_MAX;
+static VkImage hdr_field_split_scene;
+
+bool vk_hdr_field_split(const TexBackend *scene) {
+    return scene && hdr_field_split_frame == renderer_present_count() &&
+           hdr_field_split_scene == scene->image;
+}
+
+// A backdrop draw consumes the field layer. Keep subsequent menu draws on a
+// fresh layer so the guest backdrop weight only affects the outgoing HUD.
+void vk_hdr_split_menu_hud(VkCommandBuffer cb, TexBackend *scene, bool system_menu) {
+    TexBackend *field = vk_hdr_hud_layer(scene);
+    if (!field || (hdr_hud_is_tip && !system_menu) || !hdr_field_drawn(scene, renderer_present_count())) return;
+    hdr_hud_slot = hdr_hud_slot == 9 ? 13 : 9;
+    bool float_hud = hdr_frontend_portraits && vk_hdr_float_hud_supported();
+    hdr_hud_layer = post_pq_image(hdr_hud_slot, scene->width, scene->height, float_hud);
+    // This slot previously held the last gameplay image. The current field
+    // image is newer and remains available throughout the menu.
+    hdr_field_hud = field;
+    hdr_field_hud_slot = hdr_hud_slot == 9 ? 13 : 9;
+    hdr_field_hud_frame = renderer_present_count();
+    hdr_field_split_frame = hdr_field_hud_frame;
+    hdr_field_split_scene = scene->image;
+    hdr_clear_layer(cb, hdr_hud_layer);
+}
+
+static TexBackend *hdr_system_faded_field;
+static uint64_t hdr_system_faded_frame = UINT64_MAX;
+static VkImage hdr_system_faded_scene;
+static float hdr_system_faded_amount;
+
+// Resolve the outgoing HUD at the backdrop draw. The System Menu can issue
+// a second zero-opacity feedback draw on the same target later in the frame.
+void vk_hdr_resolve_system_field(VkCommandBuffer cb, TexBackend *scene,
+                                 TexBackend *mask, float blur_opacity) {
+    uint64_t frame = renderer_present_count();
+    if (!mask || !mask->image || !hdr_field_hud || hdr_field_hud == vk_hdr_hud_layer(scene) ||
+        hdr_field_hud->width != scene->width || hdr_field_hud->height != scene->height ||
+        hdr_field_hud_frame > frame || frame - hdr_field_hud_frame > 16)
+        return;
+    if (hdr_system_faded_frame == frame && hdr_system_faded_scene == scene->image &&
+        hdr_system_faded_amount >= blur_opacity)
+        return;
+    if (blur_opacity <= 0.0f && hdr_menu_solid_frame == frame && hdr_menu_solid_scene == scene->image) {
+        // The fullscreen replacement completed entry. A trailing no-op draw
+        // must not restore the outgoing field HUD over the blurred image.
+        hdr_system_faded_field = NULL;
+        hdr_system_faded_frame = frame;
+        hdr_system_faded_scene = scene->image;
+        hdr_system_faded_amount = 0.0f;
+        return;
+    }
+    TexBackend *faded = post_image_format(14, scene->width, scene->height, hdr_field_hud->format);
+    vk_tex_transition(cb, mask, VK_IMAGE_LAYOUT_GENERAL);
+    VkImageView sources[2] = {post_view(hdr_field_hud), post_view(mask)};
+    float pc[8] = {blur_opacity};
+    post_pass(cb, "hdr_field_fade.frag", sources, 2, faded, pc, false);
+    post_barrier(cb);
+    hdr_system_faded_field = faded;
+    hdr_system_faded_frame = frame;
+    hdr_system_faded_scene = scene->image;
+    hdr_system_faded_amount = blur_opacity;
+}
+
 static TexBackend *hdr_tip_composite(VkCommandBuffer cb, TexBackend *guest, TexBackend *scene, bool pq_background) {
     TexBackend *layer = vk_hdr_hud_layer(guest);
     if (!layer || !g_vk.hdr_output) return NULL;
+    uint64_t frame = renderer_present_count();
+    bool menu = vk_hdr_frontend_backdrop(guest);
+    TexBackend *field = NULL;
+    TexBackend *mask = NULL;
+    float field_weight = 0.0f;
+    // Field draws can follow the first blur. If the field batch is already
+    // on the HUD being presented, blending its retained copy would repeat it.
+    bool live_field = menu && hdr_field_drawn(guest, frame) &&
+                      hdr_field_draw_layer == layer->image;
+    bool resolved_field = menu && !live_field && hdr_system_faded_frame == frame &&
+                          hdr_system_faded_scene == guest->image;
+    bool field_available = hdr_field_hud && hdr_field_hud != layer &&
+        hdr_field_hud->width == layer->width && hdr_field_hud->height == layer->height &&
+        hdr_field_hud_frame <= frame && frame - hdr_field_hud_frame <= 16;
+    bool trailing_noop = hdr_menu_solid_frame == frame && hdr_menu_solid_scene == guest->image &&
+                         hdr_menu_weight <= 0.0f;
+    if (resolved_field) {
+        field = hdr_system_faded_field;
+    } else if (menu && !live_field && hdr_menu_weight_frame == frame && hdr_menu_weight_scene == guest->image &&
+               !hdr_menu_weight_backdrop && !trailing_noop && field_available) {
+        mask = hdr_menu_weight_texture;
+        if (mask && mask->image) {
+            field = hdr_field_hud;
+            field_weight = hdr_menu_weight;
+        }
+    } else if (!menu && pq_background && !hdr_hud_is_tip && hdr_field_drawn(guest, frame)) {
+        hdr_field_hud = layer;
+        hdr_field_hud_slot = hdr_hud_slot;
+        hdr_field_hud_frame = frame;
+    }
     extern void vk_frame_suspend(void);
     extern void vk_frame_resume(void);
     vk_frame_suspend();
     TexBackend *out = post_pq_image(8, scene->width, scene->height, vk_hdr_precision_supported());
     vk_tex_transition(cb, scene, VK_IMAGE_LAYOUT_GENERAL);
     TexBackend *glow = hdr_chance_layer(guest);
-    VkImageView srcs[3] = {post_view(scene), post_view(layer), post_view(glow ? glow : layer)};
+    if (field && mask) vk_tex_transition(cb, mask, VK_IMAGE_LAYOUT_GENERAL);
+    VkImageView srcs[5] = {post_view(scene), post_view(layer), post_view(glow ? glow : layer),
+                          post_view(field ? field : layer), post_view(field && mask ? mask : layer)};
     float pc[8] = {(float)g_settings.hdr_ui_nits, glow ? 1.0f : 0.0f,
-                   pq_background ? 0.0f : (float)g_settings.hdr_paper_white_nits};
-    post_pass(cb, "hdr_tip.frag", srcs, 3, out, pc, false);
+                   pq_background ? 0.0f : (float)g_settings.hdr_paper_white_nits,
+                   g_settings.hdr_gamma_percent / 100.0f, field_weight, field ? 1.0f : 0.0f, resolved_field ? 1.0f : 0.0f};
+    post_pass(cb, "hdr_tip.frag", srcs, 5, out, pc, false);
     post_barrier(cb);
     vk_frame_resume();
     return out;
@@ -682,7 +849,7 @@ void vk_hdr_note_frontend(TexBackend *target) {
 }
 
 static bool rp_scene_pq;
-static float rp_sdr_white;
+static float rp_sdr_map[2];
 static VkImageView rp_src;  // (vk_present_redraw) the last final image and its placement
 static VkViewport rp_vp;
 static float rp_pv[8];
@@ -709,7 +876,8 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
             frontend = false;
         }
     }
-    float sdr_white = frontend ? (float)g_settings.hdr_ui_nits : 203.0f;
+    float sdr_map[] = {frontend ? (float)g_settings.hdr_ui_nits : 203.0f,
+                       frontend ? g_settings.hdr_gamma_percent / 100.0f : 1.0f};
     if (g_vk.hdr_output) {
         static int last_mode = -1;
         static const char *const sources[] = {
@@ -753,7 +921,7 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
             vkCmdSetScissor(cb, 0, 1, &hsc);
             vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 32, pv);
             if (g_vk.hdr_output && !scene_test)
-                vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof sdr_white, &sdr_white);
+                vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof sdr_map, sdr_map);
             vkCmdDraw(cb, 3, 1, 0, 0);
             vkCmdEndRendering(cb);
             post_barrier(cb);
@@ -766,12 +934,12 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     vkCmdSetViewport(cb, 0, 1, &vp);
     vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 32, pv);
     if (g_vk.hdr_output && !scene_test)
-        vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof sdr_white, &sdr_white);
+        vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof sdr_map, sdr_map);
     vkCmdDraw(cb, 3, 1, 0, 0);
     VkViewport full = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
     vkCmdSetViewport(cb, 0, 1, &full);
     rp_scene_pq = scene_test;
-    rp_sdr_white = sdr_white;
+    memcpy(rp_sdr_map, sdr_map, sizeof rp_sdr_map);
     rp_src = src; rp_vp = vp; memcpy(rp_pv, pv, sizeof rp_pv);
 }
 
@@ -785,7 +953,7 @@ void vk_present_redraw(VkCommandBuffer cb) {
     vkCmdSetViewport(cb, 0, 1, &rp_vp);
     vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 32, rp_pv);
     if (g_vk.hdr_output && !rp_scene_pq)
-        vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof rp_sdr_white, &rp_sdr_white);
+        vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof rp_sdr_map, rp_sdr_map);
     vkCmdDraw(cb, 3, 1, 0, 0);
     VkViewport full = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
     vkCmdSetViewport(cb, 0, 1, &full);
