@@ -251,14 +251,16 @@ def print_launcher_progress(phase, done, total, text, fraction):
 # game directly, so its setup step runs the same precompile here, from the data root.
 
 def game_executable():
-    """The game program that precompiles: MONADO_GAME_EXE (AppRun sets it), else build/xcde.exe beside this builder in
-    the Windows package (build/gamebuild/). None when neither is there."""
+    """The game program that precompiles: MONADO_GAME_EXE (AppRun sets it), else the package's game beside this
+    builder's folder (build/gamebuild/ -> build/xcde.exe on Windows, build/linux/monado on Linux). None when neither
+    is there."""
     named = os.environ.get('MONADO_GAME_EXE')
     if named and Path(named).is_file():
         return Path(named)
     if not getattr(sys, 'frozen', False):
         return None
-    sibling = Path(sys.executable).resolve().parent.parent / 'xcde.exe'
+    build = Path(sys.executable).resolve().parent.parent
+    sibling = build / 'xcde.exe' if sys.platform == 'win32' else build / 'linux' / 'monado'
     return sibling if sibling.is_file() else None
 
 
@@ -747,7 +749,7 @@ def main(argv=None):
     parser.add_argument('--prepare', action='store_true', help='(ignored: the AppImage\'s setup-step switch)')
     # RecompLauncher's "Prepare the shaders now" tick (recomplauncher.json, prepare.options)
     parser.add_argument('--precompile', action='store_true',
-                        help='then precompile the shaders with the game executable (MONADO_GAME_EXE, or build/xcde.exe)')
+                        help='then precompile the shaders with the game executable (MONADO_GAME_EXE, or build/xcde.exe / build/linux/monado)')
     args = parser.parse_args(argv)
     if args.write_costs:
         write_compile_costs(*args.write_costs)

@@ -350,7 +350,7 @@ class SourceContracts(unittest.TestCase):
         probe = launcher[launcher.index('static int pc_status_now() {'):launcher.index('static bool pc_running();')]
         self.assertIn('code == 3 ? PC_STATUS_DISABLED : PC_STATUS_UNKNOWN', probe)
         self.assertEqual(probe.count('code == 3 ? PC_STATUS_DISABLED : PC_STATUS_UNKNOWN'), 2)  # (Windows and POSIX)
-        self.assertIn('if (!exists(GAME_EXE)) return PC_STATUS_UNKNOWN;', probe)
+        self.assertIn('if (!have_game_exe()) return PC_STATUS_UNKNOWN;', probe)
 
     def test_clearing_the_cache_drops_the_stamps_and_the_memoized_status(self):
         launcher = (ROOT / 'tools/launcher/launcher.cpp').read_text(encoding='utf-8')
