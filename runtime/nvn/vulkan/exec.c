@@ -8439,7 +8439,8 @@ static void draw_(CmdRec *r, bool indexed) {
             if (composite && h == 0xb46dac89bce794eaull) ui_scale_menu_frame = renderer_present_count();
         }
         bool menu_open = menu_frame != ~0ull && renderer_present_count() - menu_frame <= 4;
-        bool ui_menu = ui_scale_menu_frame != ~0ull && renderer_present_count() - ui_scale_menu_frame <= 4;
+        // The field HUD can return as soon as the menu backdrop stops drawing.
+        bool ui_menu = ui_scale_menu_frame == renderer_present_count();
         {   // [XCDE] #97 diagnostic (XCDE_WIDE_FS_TRACE=1): per frame, the window draws' fragment shaders (C composite,
             // U UI), logged when the frame's set changes - which draws exist only while a menu is open
             static int tr = -1;
