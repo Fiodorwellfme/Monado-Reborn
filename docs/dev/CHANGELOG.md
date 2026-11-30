@@ -550,3 +550,15 @@ Review follow-ups on the two commits above (the Windows runtime is still not exe
   capture. The local frame-2080 draw logs showed a first bloom target of 320×180 on the base with its
   default cap and 1920×1080 with Enhanced and the new default. Both reconstructed bloom at 1920×1080.
   Local logs and game-derived captures are excluded. Visual jitter reduction and GPU cost remain unmeasured.
+
+## 2026-11-30 — T284 Enhanced bloom falloff
+
+- Enhanced Bloom uses the Original target extent as a reference for its overlapping reductions.
+  Normalized tent sampling at combine and reconstruction retains the guest's level weights and
+  colour processing.
+- Fixed Enhanced tuning uses 300% blur radius, 50% horizontal spread, 50% vertical spread, and
+  200% combine spread. F1 and the launcher expose the existing bloom mode selector.
+- Replayed `tests/routes/load_walk.txt` from the same save in the Clang Release PR build and the
+  prior adjustable build at the fixed values. At frame 2083 (2560×1440, RX 7900 XTX, Mesa RADV
+  26.2.7), mean absolute RGB differences were below 0.005 per channel in 8-bit units. This
+  checks the fixed preset at one field frame. Camera-motion stability was not measured.

@@ -7,6 +7,21 @@ DEVICE = (ROOT / "runtime/nvn/vulkan/device.c").read_text(encoding="utf-8")
 
 
 class VulkanSourceContracts(unittest.TestCase):
+    def test_enhanced_bloom_uses_fixed_tuning_and_original_reference_extent(self):
+        # [XCDE] T284
+        vulkan = ROOT / "runtime/nvn/vulkan"
+        shader = (vulkan / "bloom.h").read_text(encoding="utf-8")
+        draw = (vulkan / "exec.c").read_text(encoding="utf-8")
+        for name, value in (
+            ("blur_radius", "3.0f"),
+            ("vertical_spread", "0.5f"),
+            ("horizontal_spread", "0.5f"),
+            ("combine_spread", "2.0f"),
+        ):
+            self.assertIn(f"enhanced_bloom_{name} = {value};", shader)
+            self.assertIn(f"? enhanced_bloom_{name} : 1.0f", draw)
+        self.assertIn("vk_bloom_reference_extent(src, reference)", draw)
+
     def test_validation_fallback_removes_debug_extension_by_name(self):
         self.assertIn("strcmp(ext[i], VK_EXT_DEBUG_UTILS_EXTENSION_NAME) != 0", DEVICE)
         self.assertNotIn("ci.enabledExtensionCount--;", DEVICE)
