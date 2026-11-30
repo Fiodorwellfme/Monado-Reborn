@@ -77,3 +77,11 @@ locally from AMD's public SDK. The full SDK licence, including the MIT exception
 covering its upscaler DLLs, is preserved at
 `third_party/fsr4_native/LICENSE-AMD-SDK.md` and in FSR-enabled packages.
 This native Linux port (ADR 0012) and its explicit Lite selection are unofficial.
+
+## HDR tone mapping
+
+Monado adapts the PsychoV35 tone mapper from [NX2navi](https://github.com/tangerineturtle1/NX2navi/blob/main/THIRD_PARTY_NOTICES.md), which credits the following upstream RenoDX work. The broader scene mapper description below refers to NX2navi's port.
+
+| Upstream adaptation | Source and copyright |
+|---|---|
+| RenoDX scene mapper for this game and its PsychoV35 tone mapper: the finite cone response in LMS with its mean, deficit and midpoint chroma, the highlights, shadows and purity grading, the exact fit to the target gamut, the mid grey anchor and tone slope of the game's curve, and the hue clip emulation, ported from HLSL and Slang to GLSL (the paths its scene mapper takes; without eye adaptation) | [https://github.com/clshortfuse/renodx](https://github.com/clshortfuse/renodx) @ `59bd6f606a5d105bc6de52627332703c840443be` (`src/shaders/tonemap/psychov/test35.hlsl`, `src/games/zelda-oot-oz/scene_tonemap.slangi`, `shared.h`; setting names, ranges and defaults of its `addon.cpp`), Copyright (C) 2026 Carlos Lopez |
