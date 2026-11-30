@@ -546,9 +546,22 @@ NVN(nvnCommandBufferDiscardColor) {
 }
 NVN(nvnCommandBufferDiscardDepthStencil) { (void)c; }
 
+// Direct draw calls carry their guest return address only during inventory runs.
+static CmdRec *record_draw(Cpu *c, uint32_t op, Snap *s) {
+    static _Thread_local int enabled = -1;
+    if (enabled < 0) {
+        const char *value = getenv("XCDE_UI_INVENTORY");
+        enabled = value && atoi(value) != 0;
+    }
+    uint64_t caller = c->x[30];
+    CmdRec *r = record(c, op, enabled ? sizeof caller : 0, s);
+    if (enabled) memcpy(r->extra, &caller, sizeof caller);
+    return r;
+}
+
 // ---- draws (all integer arguments fit in x1..x7)
-NVN(nvnCommandBufferDrawArrays) { Snap s = snap(c); CmdRec *r = record(c, CMD_DRAW_ARRAYS, 0, &s); r->x[3] = 0; r->x[4] = 1; }
-NVN(nvnCommandBufferDrawArraysInstanced) { Snap s = snap(c); record(c, CMD_DRAW_ARRAYS, 0, &s); }
+NVN(nvnCommandBufferDrawArrays) { Snap s = snap(c); CmdRec *r = record_draw(c, CMD_DRAW_ARRAYS, &s); r->x[3] = 0; r->x[4] = 1; }
+NVN(nvnCommandBufferDrawArraysInstanced) { Snap s = snap(c); record_draw(c, CMD_DRAW_ARRAYS, &s); }
 // Debug: LARECOMP_TRACE_COUNT=<n> logs the guest call chain of indexed draws with n indices.
 static void trace_draw(Cpu *c, uint64_t count) {
     static long want = -2;
@@ -570,16 +583,16 @@ static void trace_draw(Cpu *c, uint64_t count) {
 NVN(nvnCommandBufferDrawElements) {
     trace_draw(c, c->x[3]);
     Snap s = snap(c);
-    CmdRec *r = record(c, CMD_DRAW_ELEMENTS, 0, &s);
+    CmdRec *r = record_draw(c, CMD_DRAW_ELEMENTS, &s);
     r->x[4] = 0; r->x[5] = 0; r->x[6] = 1;  // base vertex, base instance, instances
 }
 NVN(nvnCommandBufferDrawElementsBaseVertex) {
     trace_draw(c, c->x[3]);
     Snap s = snap(c);
-    CmdRec *r = record(c, CMD_DRAW_ELEMENTS, 0, &s);
+    CmdRec *r = record_draw(c, CMD_DRAW_ELEMENTS, &s);
     r->x[5] = 0; r->x[6] = 1;
 }
-NVN(nvnCommandBufferDrawElementsInstanced) { trace_draw(c, c->x[3]); Snap s = snap(c); record(c, CMD_DRAW_ELEMENTS, 0, &s); }
+NVN(nvnCommandBufferDrawElementsInstanced) { trace_draw(c, c->x[3]); Snap s = snap(c); record_draw(c, CMD_DRAW_ELEMENTS, &s); }
 PLAIN(nvnCommandBufferDrawArraysIndirect, CMD_DRAW_ARRAYS_INDIRECT)
 PLAIN(nvnCommandBufferDrawElementsIndirect, CMD_DRAW_ELEMENTS_INDIRECT)
 NVN(nvnCommandBufferMultiDrawArraysIndirectCount) { (void)c; }
