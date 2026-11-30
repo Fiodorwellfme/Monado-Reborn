@@ -1896,3 +1896,10 @@ Detalle: `docs/PERFORMANCE_UI.md`. Evidencia: `docs/evidence/2026-11-04-performa
 - [x] T282 PR #247 final review: PLAY/precompile save pending settings before the runtime reads `xcde.ini`; clearing the
   cache removes loose `.spv` files and stale footer text and is disabled during a run; `XCDE_GLSL_DIR` is read as UTF-8
   and a file path there is treated as no override directory.
+
+## HDR10 output (T285)
+
+- [x] Add selectable HDR10 output, scene grading controls, and separate HUD luminance.
+- [x] Add launcher HDR toggle and preserve HDR settings when saving.
+- [ ] Verify HDR and temporal upscaling on additional HDR10 display and driver combinations.
+- [ ] Add HDR support to frame interpolation.
