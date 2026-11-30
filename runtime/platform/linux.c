@@ -135,6 +135,22 @@ int plat_gpu_heap_fd(uint64_t address, uint64_t size, uint64_t *allocation_size)
     return gpu_heap_fd;
 }
 
+bool plat_gpu_heap_prepare(unsigned render_major, unsigned render_minor) {
+    return guest_heap_reserved &&
+           linux_gpu_heap_map((void *)(uintptr_t)HEAP_BASE, HEAP_MAX, render_major, render_minor) >= 0;
+}
+
+void plat_gpu_heap_discard(void) {
+    void *base = (void *)gpu_heap_base;
+    if (mmap(base, gpu_heap_size, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != base)
+        FATAL("could not restore guest heap reservation\n");
+    close(gpu_heap_fd);
+    gpu_heap_fd = -1;
+    gpu_heap_base = 0;
+    gpu_heap_size = 0;
+}
+
 // Fresh zero pages over the whole window (the old ones are released at once).
 bool plat_reset_guest(uint64_t lo, uint64_t hi) {
     if (atomic_load_explicit(&ww_mode, memory_order_acquire) == 1 && lo <= HEAP_BASE && hi >= HEAP_BASE + HEAP_MAX) {
@@ -361,8 +377,6 @@ void plat_init(void) {
     log_to_file_without_terminal();
     pgo_start();  // (MONADO_PGO=gen builds only)
     require_cpu();
-    // [XCDE] T-LINUX-GTT: before any guest code runs or writes the heap (XCDE_GPU_BO=0: off)
-    if (guest_heap_reserved && gpu_heap_fd < 0) linux_gpu_heap_map((void *)(uintptr_t)HEAP_BASE, HEAP_MAX);
 }
 
 // (inside an AppImage: the binary in its mount, which stays mounted while this process lives - re-exec included)
