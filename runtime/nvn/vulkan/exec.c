@@ -8340,8 +8340,14 @@ static void draw_(CmdRec *r, bool indexed) {
     if (__builtin_expect(ui_stretch < 0, 0)) ui_stretch = getenv("XCDE_UI_STRETCH") != NULL;
     bool ui_classify = !ui_stretch && (fabsf(pass_sx - pass_sy) > 0.01f * pass_sy || ui_s != 1.0f || g_settings.hide_hud) &&
                        st.rt.ncolor && renderer_texture_presented(st.rt.color[0]);
+    // The Landmark panel samples the presented color attachment to composite its backdrop.
+    bool native_landmark_backdrop = ui_s == 1.0f && st.rt.ncolor && st.rt.color[0] &&
+        st.program->stages[0].code_hash == 0x81502cc47d5be13eull &&
+        st.program->stages[1].code_hash == 0x2ce1fef6d2fe4bd0ull && pr->fi->ntex == 3 &&
+        shader_texture_object(1, &pr->fi->tex[2]) == st.rt.color[0] &&
+        renderer_texture_presented(st.rt.color[0]);
     // Bloom needs source dimensions even if reflection lists the uniform before the sampler.
-    bool need_pre_fii = pr->bloom_downsample || pr->bloom_prefilter || ui_classify || (ui_s != 1.0f && st.rt.ncolor && st.rt.color[0]);
+    bool need_pre_fii = native_landmark_backdrop || pr->bloom_downsample || pr->bloom_prefilter || ui_classify || (ui_s != 1.0f && st.rt.ncolor && st.rt.color[0]);
 
     if (__builtin_expect(need_pre_fii, 0)) {
         uint64_t prof_tx_ = prof ? SDL_GetTicksNS() : 0;
@@ -8826,6 +8832,13 @@ static void draw_(CmdRec *r, bool indexed) {
             }
             VkImageView v = ui_backdrop_view(t, ui_s, wax, way);
             if (v) fii[i].imageView = v;
+        }
+    } else if (native_landmark_backdrop) {
+        // Snapshot the scene before drawing the panel, with an identity transform at 100%.
+        VkImageView v = ui_backdrop_view(st.rt.color[0], 1.0f, 0, 0);
+        if (v) {
+            fii[2].imageView = v;
+            fii[2].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         }
     } else if (ui_s != 1.0f && st.rt.ncolor && st.rt.color[0] && !renderer_texture_presented(st.rt.color[0])) {
         const UiBackdropUse *u = ui_backdrop_find(st.rt.color[0]);  // (a texture a shrunk HUD draw shows)
