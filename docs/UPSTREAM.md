@@ -333,3 +333,8 @@ and `audren:u` always downmixed to a 2-channel SDL stream.
   includes the shader override in the precompile signature.
 - `runtime/graphics_options.h`, `runtime/hle/graphics.c`, `runtime/ui/quality_controls.h`: preserve packed
   setting values and publish the live selection to the renderer.
+
+## T284 — Enhanced bloom falloff
+
+- `runtime/nvn/vulkan/bloom.h`, `exec.c`, `textures.c`, and `vk.h` implement the Original reference grid
+  and fixed tuning for Enhanced filtering. Original keeps the guest shader path.
