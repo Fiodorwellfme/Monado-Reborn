@@ -8019,6 +8019,14 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
     float fw = (float)st.rt.color[0]->width, fh = (float)st.rt.color[0]->height;
     uint64_t frame = renderer_present_count();
     uint64_t vs = st.program->stages[0].code_hash, fs = st.program->stages[1].code_hash;
+    // Route dots use the minimap viewport, with many small quads in one draw.
+    if (vs == 0x1683e251045be13eull && fs == 0x8b0e20708e135fe4ull && ntex == 2 &&
+        tex_wh[1][0][0] == 16 && tex_wh[1][0][1] == 16 &&
+        tex_wh[1][1][0] == 144 && tex_wh[1][1][1] == 144) {
+        *ax = fw;
+        *ay = 0;
+        return true;
+    }
     static uint64_t warning_frame = UINT64_MAX;
     // The animated stripes occupy their own viewport. The same shader also
     // draws the minimap, whose viewport does not match the Warning panels.
@@ -8076,25 +8084,42 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
         : ui_draw_quad_box(r, indexed, box) ||
           ui_scale_box(m, 0, 0, 0, 0, st.viewport[0], box);
     bool sprite = vs == 0x667acba11fccef3full && fs == 0x2f27feadc02db328ull && ntex == 1;
-    // The enemy banner uses the same 64x24 indicator strip as world markers.
+    // Match the enemy banner's backdrop and its foreground layers before
+    // the generic classifier can associate them with moving world markers.
     static uint64_t enemy_plate_frame = UINT64_MAX;
     static float enemy_plate[4];
-    if (have_box && sprite && inst == 1 && count == 6) {
-        if (tex_wh[1][0][0] == 544 && tex_wh[1][0][1] == 88 && box[3] <= 0.15f * fh) {
-            enemy_plate_frame = frame;
-            memcpy(enemy_plate, box, sizeof enemy_plate);
-        }
-        if (tex_wh[1][0][0] == 64 && tex_wh[1][0][1] == 24 &&
-            enemy_plate_frame == frame && ui_scale_in_plate(box, enemy_plate)) {
-            *ax = 0.5f * fw;
-            *ay = 0;
-            return true;
-        }
+    const unsigned sprite_w = tex_wh[1][0][0], sprite_h = tex_wh[1][0][1];
+    bool enemy_backdrop = vs == 0x81502cc47d5be13eull && fs == 0x2ce1fef6d2fe4bd0ull &&
+        ntex == 3 && count == 4 && inst == 1 && sprite_w == 544 && sprite_h == 80;
+    if (have_box && sprite && inst == 1 && count == 6 &&
+        sprite_w == 544 && sprite_h == 88 && box[3] <= 0.15f * fh) {
+        enemy_plate_frame = frame;
+        memcpy(enemy_plate, box, sizeof enemy_plate);
+    }
+    bool enemy_contents = have_box && enemy_plate_frame == frame &&
+        ui_scale_in_plate(box, enemy_plate) &&
+        ((layout_text && glyph_text) || (sprite && count == 6) ||
+         (vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
+          ntex == 1 && sprite_w == 160 && sprite_h == 40));
+    static uint64_t enemy_attack_frame = UINT64_MAX;
+    static float enemy_attack_box[4];
+    bool enemy_attack = have_box && sprite && count == 6 && inst == 1 &&
+        sprite_w == 568 && sprite_h == 80 && box[1] >= 0.08f * fh &&
+        box[3] <= 0.27f * fh && fabsf(box[0] + box[2] - fw) < 0.02f * fw;
+    if (enemy_attack) {
+        enemy_attack_frame = frame;
+        memcpy(enemy_attack_box, box, sizeof enemy_attack_box);
+    }
+    if (enemy_backdrop || enemy_contents || enemy_attack ||
+        (have_box && enemy_attack_frame == frame && layout_text && glyph_text &&
+         ui_scale_in_plate(box, enemy_attack_box))) {
+        *ax = 0.5f * fw;
+        *ay = 0;
+        return true;
     }
     // The loading logo is a stack of sprites around the animated emblem.
     // Use the large backdrop to identify the shared 80 and 144 px layers.
     static uint64_t loading_logo_frame = UINT64_MAX;
-    unsigned sprite_w = tex_wh[1][0][0], sprite_h = tex_wh[1][0][1];
     // The opening animation draws a masked line before the illustration.
     static uint64_t area_title_frame = UINT64_MAX;
     bool title_art = sprite && inst == 1 && count == 6 && sprite_w == 1024 && sprite_h == 296;
@@ -8175,6 +8200,51 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
         tex_wh[1][0][0] == 2560 && tex_wh[1][0][1] == 2080 &&
         box[1] >= 0.71f * fh && box[3] <= 1.02f * fh)
         uf.arts = true;
+    // The minimap frame identifies the following tiles, icons and clock.
+    static uint64_t minimap_frame = UINT64_MAX;
+    static float minimap_left, minimap_bottom;
+    if (sprite && inst == 1 && count == 6 &&
+        tex_wh[1][0][0] == 176 && tex_wh[1][0][1] == 176 &&
+        box[0] >= 0.80f * fw && box[1] <= 0.04f * fh && box[2] >= 0.97f * fw) {
+        minimap_frame = frame;
+        minimap_left = box[0];
+        minimap_bottom = box[3];
+    }
+    if (minimap_frame == frame) {
+        if (box[0] >= minimap_left - 0.015f * fw && box[2] <= fw + 0.025f * fw &&
+            box[1] >= -0.04f * fh && box[3] <= minimap_bottom + 0.045f * fh) {
+            *ax = fw;
+            *ay = 0;
+            return true;
+        }
+    }
+    // Vision cards replace the minimap and share its right-edge anchor.
+    static uint64_t vision_frame = UINT64_MAX;
+    if (sprite && inst == 1 && count == 6 &&
+        tex_wh[1][0][0] == 272 && tex_wh[1][0][1] == 72 &&
+        box[0] >= 0.75f * fw && box[1] <= 0.12f * fh && box[2] >= 0.97f * fw)
+        vision_frame = frame;
+    if (vision_frame == frame) {
+        float cx = 0.5f * (box[0] + box[2]);
+        bool card = box[1] >= -0.08f * fh && box[3] <= 0.38f * fh &&
+            cx >= 0.72f * fw && (sprite || (layout_text && glyph_text) ||
+            (vs == 0x4fc8fb32ce0e7f7eull && fs == 0xe306e8d82c797fe4ull));
+        if (card) {
+            *ax = fw;
+            *ay = 0;
+            return true;
+        }
+    }
+    // The command legend is screen-fixed even while the nearby HUD animates.
+    bool command_legend = box[0] >= 0.80f * fw && box[2] <= fw &&
+        box[1] >= 0.30f * fh && box[3] <= 0.48f * fh &&
+        ((layout_text && glyph_text) || (vs == 0x8035ea9b9af67e59ull &&
+         fs == 0xb46dac89bce794eaull && ntex == 1 && sprite_w == 384 && sprite_h == 192));
+    if (command_legend) {
+        *ax = fw;
+        *ay = 0;
+        return true;
+    }
     // The Story Memo background and cards identify the panel before its controls.
     static uint64_t story_memo_frame = UINT64_MAX;
     bool memo_sprite = sprite && inst == 1 && count == 6;
@@ -8191,7 +8261,28 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
     bool bubble_panel = vs == 0xf39db69c7fec4b72ull && fs == 0xe3e86ad310e794eaull &&
                         ntex == 1 && count == 6 && tex_wh[1][0][0] == 88 &&
                         (tex_wh[1][0][1] == 56 || tex_wh[1][0][1] == 72);
-    bool action_panel = sprite && count == 6 && tex_wh[1][0][0] == 224 && tex_wh[1][0][1] == 48;
+    bool action_panel = sprite && count == 6 &&
+        ((sprite_w == 224 && sprite_h == 48) || (sprite_w == 456 && sprite_h == 72));
+    // The white affinity ring follows its portrait and fills the portrait viewport.
+    static uint64_t affinity_portrait_frame = UINT64_MAX;
+    static float affinity_portrait_xy[2];
+    if (vs == 0x4fc8fb32ce0e7f7eull && fs == 0xe306e8d82c797fe4ull &&
+        ntex == 2 && inst == 1 && count == 4 &&
+        tex_wh[1][0][0] == 576 && tex_wh[1][0][1] == 192 &&
+        tex_wh[1][1][0] == 32 && tex_wh[1][1][1] == 32 &&
+        st.viewport[0][2] == 32 && st.viewport[0][3] == 32) {
+        affinity_portrait_frame = frame;
+        memcpy(affinity_portrait_xy, st.viewport[0], sizeof affinity_portrait_xy);
+    }
+    if (affinity_portrait_frame == frame && sprite && count == 6 && inst == 1 &&
+        tex_wh[1][0][0] == 32 && tex_wh[1][0][1] == 32 &&
+        fabsf(box[0] - affinity_portrait_xy[0]) < 0.5f &&
+        fabsf(box[1] - affinity_portrait_xy[1]) < 0.5f &&
+        fabsf(box[2] - box[0] - 32) < 0.5f && fabsf(box[3] - box[1] - 32) < 0.5f) {
+        *ax = fw;
+        *ay = fh;
+        return true;
+    }
     // The dimmed action selector dots can precede the action panel.
     bool action_dot = sprite && count == 6 && tex_wh[1][0][0] == 32 && tex_wh[1][0][1] == 32 &&
                       fabsf(box[2] - box[0] - 32) < 0.5f && fabsf(box[3] - box[1] - 32) < 0.5f;
@@ -9325,9 +9416,16 @@ static void draw_(CmdRec *r, bool indexed) {
             uint64_t h = st.program->stages[1].code_hash;
             if ((composite && h == 0xb46dac89bce794eaull) || (!composite && h == 0xccc3653e158b51c9ull))
                 menu_frame = renderer_present_count();
-            // [XCDE] GitHub #121: the HUD scale keys on the blurred backdrop alone - the "frame" shader is a styled-text
-            // shader the battle HUD draws too (arts names, the enemy bar): with it the battle HUD counted as a menu
-            if (composite && h == 0xb46dac89bce794eaull) ui_scale_menu_frame = renderer_present_count();
+            // Only the one-input menu backdrop hands off from the field HUD.
+            // The feedback fade can draw before the game redraws field widgets.
+            if (fullscreen_quad && h == 0xb46dac89bce794eaull &&
+                st.program->stages[0].code_hash == 0x667acba11fccef3full &&
+                indexed && r->x[0] == 7 && r->x[2] == 4 && draw_inst == 1 &&
+                !(st.color_state[0] & 1) && !st.ds[0] && !st.ds[3] && pr->fi->ntex == 1) {
+                NvnTexture *blur = shader_texture_object(1, &pr->fi->tex[0]);
+                if (blur && blur->width == 640 && blur->height == 360 && blur->format == 0x29)
+                    ui_scale_menu_frame = renderer_present_count();
+            }
         }
         bool menu_open = menu_frame != ~0ull && renderer_present_count() - menu_frame <= 4;
         // The field HUD can return as soon as the menu backdrop stops drawing.
@@ -10003,7 +10101,9 @@ fast_draw_vtx:;
         }
     }
     bool did_mdi = false;
-    if (indexed && cliff_batch_pending.draws == 1 && scan_src != NULL && native && scan_isz >= 2 &&
+    // The classifier runs per draw. A batch would reuse its first draw's
+    // viewport and anchor for later HUD draws with different geometry.
+    if (!ui_box && indexed && cliff_batch_pending.draws == 1 && scan_src != NULL && native && scan_isz >= 2 &&
         g_vk.multi_draw_indirect && !g_debug_frame && !g_gpuprof_frame && ck_q < 0 && !st.xfb_on &&
         !st.raster_discard && !draw_feedback_mask && !pr->has_images &&
         !pr->vi->uses_gmem_store && !pr->fi->uses_gmem_store && (!pr->gi || !pr->gi->uses_gmem_store) &&
