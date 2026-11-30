@@ -485,6 +485,10 @@ VkDescriptorSetLayout vk_set_layout(const VkBindingInfo *b, int n, uint32_t set,
 }
 
 // ================================================================== built-in shaders
+#define HDR_UI_GAMMA_GLSL \
+    "vec3 ui_gamma(vec3 l, float gamma) { float y=dot(l,vec3(0.2126,0.7152,0.0722)); " \
+    "return y>0.0 && y<1.0 ? l*pow(y,gamma-1.0) : l; }\n"
+
 #define HDR_PQ_DITHER_GLSL \
     "vec3 dither_pq(vec3 code) {\n" \
     "  const int bayer[16] = int[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);\n" \
@@ -518,16 +522,17 @@ static const char *builtin_src(const char *name, int *stage) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
                "layout(set = 0, binding = 0) uniform sampler2D t;\n"
-               "layout(push_constant) uniform PresentWhite { layout(offset = 32) float nits; } white;\n"
+               "layout(push_constant) uniform PresentWhite { layout(offset = 32) float nits; float gamma; } white;\n"
                "layout(location = 0) in vec2 uv;\n"
                "layout(location = 0) out vec4 o;\n"
                "vec3 srgb_to_linear(vec3 c) { return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045))); }\n"
                "vec3 pq(vec3 nits) { const float m1=0.1593017578125, m2=78.84375, c1=0.8359375, c2=18.8515625, c3=18.6875; vec3 p=pow(clamp(nits/10000.0,0.0,1.0),vec3(m1)); return pow((c1+c2*p)/(1.0+c3*p),vec3(m2)); }\n"
                HDR_PQ_DITHER_GLSL
                "const mat3 to2020=mat3(0.6274040,0.0690970,0.0163916, 0.3292820,0.9195400,0.0880132, 0.0433136,0.0113612,0.8955950);\n"
+               HDR_UI_GAMMA_GLSL
                "void main() {\n"
                "vec3 s=clamp(texture(t,uv).rgb,0.0,1.0); vec3 l=srgb_to_linear(s);\n"
-               "vec3 b=to2020*l;\n"
+               "vec3 b=to2020*ui_gamma(l,white.gamma);\n"
                "o=vec4(dither_pq(pq(max(b,vec3(0.0))*white.nits)),1.0); }\n";
     }
     if (!strcmp(name, "present_pq.frag")) {
@@ -567,7 +572,20 @@ static const char *builtin_src(const char *name, int *stage) {
                // UI is blended into the PQ-coded scene target by the game. Treat only positive luminance additions
                // as UI emission; keep negative deltas (dark translucent panels and shadows) at their original level.
                // Scaling both signs around the scene can drive broad dark overlays below zero and black out menus.
-               "void main() { ivec2 pixel=ivec2(gl_FragCoord.xy); vec3 s=texelFetch(scene_tex,pixel,0).rgb, f=texelFetch(ui_tex,pixel,0).rgb; if (all(equal(s,f))) { o=texelFetch(precise_tex,pixel,0); return; } float scale=max(pc.settings.x,0.0)/203.0; vec3 sn=vec3(pq_nits(s.r),pq_nits(s.g),pq_nits(s.b)); vec3 fn=vec3(pq_nits(f.r),pq_nits(f.g),pq_nits(f.b)); vec3 d=fn-sn; vec3 outn=fn+max(d,vec3(0.0))*(scale-1.0); o=vec4(pq(outn.r),pq(outn.g),pq(outn.b),1.0); }\n";
+               "void main() { ivec2 pixel=ivec2(gl_FragCoord.xy); vec3 s=texelFetch(scene_tex,pixel,0).rgb, f=texelFetch(ui_tex,pixel,0).rgb; if (all(equal(s,f))) { o=texelFetch(precise_tex,pixel,0); return; } float scale=max(pc.settings.x,0.0)/203.0; vec3 sn=vec3(pq_nits(s.r),pq_nits(s.g),pq_nits(s.b)); vec3 fn=vec3(pq_nits(f.r),pq_nits(f.g),pq_nits(f.b)); vec3 d=fn-sn; vec3 ui=max(d,vec3(0.0)); float y=dot(ui,vec3(0.2627,0.6780,0.0593))/203.0; if(y>0.0 && y<1.0) ui*=pow(y,pc.settings.y-1.0); vec3 outn=fn-max(d,vec3(0.0))+ui*scale; o=vec4(pq(outn.r),pq(outn.g),pq(outn.b),1.0); }\n";
+    }
+    if (!strcmp(name, "hdr_field_fade.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set=0,binding=0) uniform sampler2D field_tex;\n"
+               "layout(set=0,binding=1) uniform sampler2D blur_mask;\n"
+               "layout(push_constant) uniform P { vec4 settings; vec4 unused; } pc;\n"
+               "layout(location=0) out vec4 color;\n"
+               "void main() {\n"
+               "  vec2 uv=gl_FragCoord.xy/vec2(textureSize(field_tex,0));\n"
+               "  float sharp=1.0-clamp(texture(blur_mask,uv).a*pc.settings.x,0.0,1.0);\n"
+               "  color=texelFetch(field_tex,ivec2(gl_FragCoord.xy),0)*sharp;\n"
+               "}\n";
     }
     if (!strcmp(name, "hdr_tip.frag")) {
         *stage = STAGE_FRAGMENT;
@@ -576,19 +594,27 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(set = 0, binding = 0) uniform sampler2D scene_tex;\n"
                "layout(set = 0, binding = 1) uniform sampler2D ui_tex;\n"
                "layout(set = 0, binding = 2) uniform sampler2D glow_tex;\n"
-               "layout(push_constant) uniform P { vec4 settings; vec4 unused; } pc;\n"
+               "layout(set = 0, binding = 3) uniform sampler2D field_hud_tex;\n"
+               "layout(set = 0, binding = 4) uniform sampler2D field_fade_mask;\n"
+               "layout(push_constant) uniform P { vec4 settings; vec4 transition; } pc;\n"
                "layout(location = 0) out vec4 o;\n"
                "float pq_nits(float v) { const float m1=0.1593017578125, m2=78.84375, c1=0.8359375, c2=18.8515625, c3=18.6875; float p=pow(clamp(v,0.0,1.0),1.0/m2); float d=c2-c3*p; return d>0.0 ? 10000.0*pow(max(p-c1,0.0)/d,1.0/m1) : 10000.0; }\n"
                "float pq(float n) { const float m1=0.1593017578125, m2=78.84375, c1=0.8359375, c2=18.8515625, c3=18.6875; float p=pow(clamp(n/10000.0,0.0,1.0),m1); return pow((c1+c2*p)/(1.0+c3*p),m2); }\n"
-               "vec3 display_nits(vec3 c, float white) {\n"
-               "  c=mix(c/12.92,pow((c+0.055)/1.055,vec3(2.4)),greaterThan(c,vec3(0.04045)));\n"
-               "  return mat3(0.6274040,0.0690970,0.0163916,0.3292820,0.9195400,0.0880132,0.0433136,0.0113612,0.8955950)*c*white;\n"
+               HDR_UI_GAMMA_GLSL
+               "vec3 display_nits(vec3 c, float white, float gamma) {\n"
+               "  vec3 a=abs(c); vec3 l=sign(c)*mix(a/12.92,pow((a+0.055)/1.055,vec3(2.4)),greaterThan(a,vec3(0.04045)));\n"
+               "  return mat3(0.6274040,0.0690970,0.0163916,0.3292820,0.9195400,0.0880132,0.0433136,0.0113612,0.8955950)*ui_gamma(l,gamma)*white;\n"
                "}\n"
-               "vec3 ui_nits(vec3 c) { return display_nits(c,pc.settings.x); }\n"
+               "vec3 ui_nits(vec3 c) { return display_nits(c,pc.settings.x,pc.settings.w); }\n"
                "void main() { ivec2 p=ivec2(gl_FragCoord.xy); vec3 s=texelFetch(scene_tex,p,0).rgb; vec4 h=texelFetch(ui_tex,p,0);\n"
+               "  if(pc.transition.y>0.0 && h.a<1.0) {\n"
+               "    vec2 uv=gl_FragCoord.xy/vec2(textureSize(scene_tex,0));\n"
+               "    float weight=pc.transition.z>0.0 ? 1.0 : 1.0-clamp(texture(field_fade_mask,uv).a*pc.transition.x,0.0,1.0);\n"
+               "    h+=texelFetch(field_hud_tex,p,0)*(weight*pc.transition.y*(1.0-h.a));\n"
+               "  }\n"
                "  vec3 glow=pc.settings.y>0.0 ? texelFetch(glow_tex,p,0).rgb : vec3(0.0);\n"
                "  if (pc.settings.z <= 0.0 && h.a <= 0.0 && all(equal(glow,vec3(0.0)))) { o=vec4(s,1.0); return; }\n"
-               "  vec3 n=pc.settings.z > 0.0 ? display_nits(s,pc.settings.z) : vec3(pq_nits(s.r),pq_nits(s.g),pq_nits(s.b));\n"
+               "  vec3 n=pc.settings.z > 0.0 ? display_nits(s,pc.settings.z,1.0) : vec3(pq_nits(s.r),pq_nits(s.g),pq_nits(s.b));\n"
                "  if (h.a >= 1.0) n=ui_nits(h.rgb);\n"
                "  else if (h.a > 0.0) {\n"
                // The HUD attachment contains coverage-premultiplied sRGB. Blend
@@ -597,8 +623,9 @@ static const char *builtin_src(const char *name, int *stage) {
                "    vec3 backdrop = mat3(1.660491,-0.124550,-0.018151,-0.587641,1.132900,-0.100579,-0.072850,-0.008349,1.118730) * n;\n"
                "    vec3 base = clamp(backdrop/max(pc.settings.x,1.0),0.0,1.0);\n"
                "    vec3 encoded = mix(1.055*pow(base,vec3(1.0/2.4))-0.055,12.92*base,lessThanEqual(base,vec3(0.0031308)));\n"
-               "    vec3 residual = n-ui_nits(encoded);\n"
-               "    n=ui_nits(clamp(h.rgb+encoded*(1.0-h.a),0.0,1.0))+residual*(1.0-h.a);\n"
+               "    vec3 residual = n-display_nits(encoded,pc.settings.x,1.0);\n"
+               "    n=display_nits(h.rgb+encoded*(1.0-h.a),pc.settings.x,1.0)+residual*(1.0-h.a);\n"
+               "    vec3 straight=h.rgb/h.a; n+=(ui_nits(straight)-display_nits(straight,pc.settings.x,1.0))*h.a;\n"
                "  }\n"
                "  n+=ui_nits(glow);\n"
                "  o=vec4(pq(n.r),pq(n.g),pq(n.b),1.0); }\n";
