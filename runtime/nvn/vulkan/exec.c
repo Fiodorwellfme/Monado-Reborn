@@ -7634,22 +7634,37 @@ static bool ui_draw_quad_box(CmdRec *r, bool indexed, float box[4]) {
         else { lx0 = fminf(lx0, p[0]); lx1 = fmaxf(lx1, p[0]); ly0 = fminf(ly0, p[1]); ly1 = fmaxf(ly1, p[1]); }
     }
     if (!any) return false;
+    if (st.program && st.program->stages[0].code_hash == 0x667acba11fccef3full) {
+        const float xy[8] = {m[0], m[1], 0, m[3], m[4], m[5], 0, m[7]};
+        return ui_scale_box(xy, lx0, ly0, lx1, ly1, st.viewport[0], box);
+    }
     return ui_scale_box(m, lx0, ly0, lx1, ly1, st.viewport[0], box);
 }
-// The current UI draw's anchor (guest pixels) from its element box: the clip-space transform at the start of vertex
-// cbuf 3 applied to the vertex positions (attribute 0, two floats) of a small single-instance draw, or to its
-// origin alone (instanced text: the string's start). false: not a 2D UI element, or it covers the frame.
+// Classify a UI draw from its guest-pixel bounds. Text uses the per-instance glyph rectangles;
+// small meshes use their vertex positions. Layouts with unknown extents contribute only their origin.
 static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float *ay) {
-    if (!st.ubuf[0][0].addr || st.ubuf[0][0].size < 32 || !st.rt.color[0]) return false;
+    if (!st.rt.color[0]) return false;
+    float fw = (float)st.rt.color[0]->width, fh = (float)st.rt.color[0]->height;
+    uint64_t frame = renderer_present_count();
+    uint64_t vs = st.program->stages[0].code_hash, fs = st.program->stages[1].code_hash;
+    static uint64_t warning_frame = UINT64_MAX;
+    // The animated stripes occupy their own viewport. The same shader also
+    // draws the minimap, whose viewport does not match the Warning panels.
+    if (vs == 0x81502cc47d5be13eull && fs == 0x22d2d0ca8e135fe4ull &&
+        ui_scale_warning_viewport_anchor(st.viewport[0], fw, fh, ax, ay)) {
+        warning_frame = frame;
+        return true;
+    }
+    if (!st.ubuf[0][0].addr || st.ubuf[0][0].size < 32) return false;
     const float *m = (const float *)(uintptr_t)st.ubuf[0][0].addr;
     float lx0 = 0, ly0 = 0, lx1 = 0, ly1 = 0;
     uint32_t count = (uint32_t)r->x[2], inst = (uint32_t)(indexed ? r->x[6] : r->x[4]);
-    // GitHub #241: a 1-glyph instanced text draw (e.g. first character of typewriter dialogue) also carries its glyph
-    // rectangle in attribute 2 (format 0x2e, per-instance stream); check it before the single-quad attribute 0 path.
+    bool layout_text = vs == 0x1ab787fcb8842a77ull || vs == 0xebabf577426310baull ||
+                       vs == 0x6e9cb8abbdb6526aull;
     bool glyph_text = inst >= 1 && inst <= 4096 && st.nattrib > 2 && (st.attrib[2] & 0xFF) == 0x2e;
-    if (glyph_text && inst == 1) {
-        uint32_t s2 = (st.attrib[2] >> 8) & 0x1F;
-        glyph_text = s2 < (uint32_t)st.nstream && st.stream[s2][1] > 0;
+    if (glyph_text) {
+        uint32_t stream = (st.attrib[2] >> 8) & 0x1F;
+        glyph_text = stream < (uint32_t)st.nstream && st.stream[stream][1] == 1;
     }
     if (glyph_text) {
         // a text string: one instance per glyph, attribute 2 = its rectangle (width, height, x, y) in the string's
@@ -7658,6 +7673,11 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
         uint32_t stride = stream < (uint32_t)st.nstream ? st.stream[stream][0] : 0;
         uint64_t vb = stream < 16 ? st.vbuf[stream].addr : 0, vsz = stream < 16 ? st.vbuf[stream].size : 0;
         uint64_t base = (uint64_t)(indexed ? r->x[5] : r->x[3]);
+        float gx[2] = {0, 1}, gy[2] = {0, 1};
+        if (layout_text) {
+            if (st.ubuf[0][0].size < 28 * sizeof(float)) return false;
+            ui_scale_glyph_quad(m + 20, gx, gy);
+        }
         bool any = false;
         for (uint32_t i = 0; vb && stride && i < inst; i++) {
             uint64_t at = (base + i) * stride + off;
@@ -7666,34 +7686,88 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
             bool sane = true;
             for (int k = 0; k < 4; k++) sane &= isfinite(p[k]) && fabsf(p[k]) < 1e4f;
             if (!sane) continue;
-            float x0 = fminf(p[2], p[2] + p[0]), x1 = fmaxf(p[2], p[2] + p[0]);
-            float y0 = fminf(p[3], p[3] + p[1]), y1 = fmaxf(p[3], p[3] + p[1]);
+            float x0 = fmaf(gx[0], p[0], p[2]), x1 = fmaf(gx[1], p[0], p[2]);
+            float y0 = fmaf(gy[0], p[1], p[3]), y1 = fmaf(gy[1], p[1], p[3]);
+            if (!isfinite(x0) || !isfinite(x1) || !isfinite(y0) || !isfinite(y1)) continue;
+            if (x0 > x1) { float t = x0; x0 = x1; x1 = t; }
+            if (y0 > y1) { float t = y0; y0 = y1; y1 = t; }
             if (!any) { lx0 = x0; lx1 = x1; ly0 = y0; ly1 = y1; any = true; }
             else { lx0 = fminf(lx0, x0); lx1 = fmaxf(lx1, x1); ly0 = fminf(ly0, y0); ly1 = fmaxf(ly1, y1); }
         }
-    } else if (inst <= 1 && count && count <= 64 && st.nattrib > 0 && (st.attrib[0] & 0xFF) == 0x16) {
-        uint32_t a = st.attrib[0], stream = (a >> 8) & 0x1F, off = a >> 13;
-        uint32_t stride = stream < (uint32_t)st.nstream ? st.stream[stream][0] : 0;
-        uint64_t vb = stream < 16 ? st.vbuf[stream].addr : 0, vsz = stream < 16 ? st.vbuf[stream].size : 0;
-        bool any = false;
-        for (uint32_t i = 0; vb && stride && i < count; i++) {
-            int64_t v;
-            if (indexed) {
-                uint32_t it = (uint32_t)r->x[1];
-                const void *ip = (const void *)(uintptr_t)r->x[3];
-                if (!ip) break;
-                v = it == 1 ? ((const uint16_t *)ip)[i] : it == 2 ? ((const uint32_t *)ip)[i] : ((const uint8_t *)ip)[i];
-                v += (int32_t)r->x[4];
-            } else v = (int64_t)r->x[1] + i;
-            if (v < 0 || (uint64_t)v * stride + off + 8 > vsz) continue;
-            const float *p = (const float *)(uintptr_t)(vb + (uint64_t)v * stride + off);
-            if (!isfinite(p[0]) || !isfinite(p[1])) continue;
-            if (!any) { lx0 = lx1 = p[0]; ly0 = ly1 = p[1]; any = true; }
-            else { lx0 = fminf(lx0, p[0]); lx1 = fmaxf(lx1, p[0]); ly0 = fminf(ly0, p[1]); ly1 = fmaxf(ly1, p[1]); }
-        }
+        if (!any) return false;
     }
     float box[4];
-    if (!ui_scale_box(m, lx0, ly0, lx1, ly1, st.viewport[0], box)) {
+    // These text shaders use cb3[0].z for depth and evaluate clip XY at z = 0.
+    const float text_m[8] = {m[0], m[1], 0, m[3], m[4], m[5], 0, m[7]};
+    bool have_box = glyph_text
+        ? ui_scale_box(layout_text ? text_m : m, lx0, ly0, lx1, ly1, st.viewport[0], box)
+        : ui_draw_quad_box(r, indexed, box) ||
+          ui_scale_box(m, 0, 0, 0, 0, st.viewport[0], box);
+    bool sprite = vs == 0x667acba11fccef3full && fs == 0x2f27feadc02db328ull && ntex == 1;
+    // The enemy banner uses the same 64x24 indicator strip as world markers.
+    static uint64_t enemy_plate_frame = UINT64_MAX;
+    static float enemy_plate[4];
+    if (have_box && sprite && inst == 1 && count == 6) {
+        if (tex_wh[1][0][0] == 544 && tex_wh[1][0][1] == 88 && box[3] <= 0.15f * fh) {
+            enemy_plate_frame = frame;
+            memcpy(enemy_plate, box, sizeof enemy_plate);
+        }
+        if (tex_wh[1][0][0] == 64 && tex_wh[1][0][1] == 24 &&
+            enemy_plate_frame == frame && ui_scale_in_plate(box, enemy_plate)) {
+            *ax = 0.5f * fw;
+            *ay = 0;
+            return true;
+        }
+    }
+    // The loading logo is a stack of sprites around the animated emblem.
+    // Use the large backdrop to identify the shared 80 and 144 px layers.
+    static uint64_t loading_logo_frame = UINT64_MAX;
+    unsigned sprite_w = tex_wh[1][0][0], sprite_h = tex_wh[1][0][1];
+    bool logo_backdrop = sprite && count == 6 && sprite_w == 584 && sprite_h == 584;
+    if (logo_backdrop) loading_logo_frame = frame;
+    bool logo_layer = sprite && count == 6 && loading_logo_frame == frame &&
+                      sprite_w == sprite_h && (sprite_w == 80 || sprite_w == 144);
+    bool emblem_texture = sprite_w == 248 && sprite_h == 504;
+    bool static_emblem = sprite && count == 6 && emblem_texture;
+    bool animated_emblem = vs == 0x81502cc47d5be13eull && fs == 0x22d2d0ca8e135fe4ull &&
+                           count == 4 && ntex == 2 && emblem_texture &&
+                           tex_wh[1][1][0] == 248 && tex_wh[1][1][1] == 504;
+    if (logo_backdrop || logo_layer || static_emblem || animated_emblem) return false;
+    static uint64_t chance_plate_frame = UINT64_MAX;
+    static float chance_plate[4];
+    if (have_box && sprite && inst == 1 && count == 6) {
+        if (sprite_w == 32 && sprite_h == 32 && ui_scale_party_gauge_icon(box, fw, fh)) {
+            *ax = 0;
+            *ay = 0;
+            return true;
+        }
+        if (ui_scale_chance_texture(sprite_w, sprite_h)) {
+            if (sprite_w == 400 && sprite_h == 56) {
+                chance_plate_frame = frame;
+                memcpy(chance_plate, box, sizeof chance_plate);
+            }
+            *ax = 0.5f * fw;
+            *ay = fh;
+            return true;
+        }
+    }
+    // Match the label to its plate before the generic HUD grouping.
+    if (have_box && glyph_text && layout_text && fs == 0x8cb487e7c14cf9bbull &&
+        chance_plate_frame == frame && ui_scale_in_plate(box, chance_plate)) {
+        *ax = 0.5f * fw;
+        *ay = fh;
+        return true;
+    }
+    if (have_box && sprite && tex_wh[1][0][0] == 80 && tex_wh[1][0][1] == 80 &&
+        ui_scale_arts_indicator_anchor(box, fw, fh, ax, ay)) return true;
+    bool warning_glow = sprite &&
+        ((tex_wh[1][0][0] == 232 && tex_wh[1][0][1] == 64) ||
+         (tex_wh[1][0][0] == 200 && tex_wh[1][0][1] == 112));
+    bool warning_label = warning_frame == frame && layout_text && glyph_text &&
+                         fs == 0x8cb487e7c14cf9bbull;
+    if (have_box && (warning_glow || warning_label) &&
+        ui_scale_warning_anchor(box, fw, fh, ax, ay)) return true;
+    if (!have_box) {
         if (getenv("XCDE_UI_SCALE_LOG") && g_debug_frame)
             LOG("[ui-scale] vs %llx inst %u count %u: no 2D transform (cb3 %g %g %g %g %g %g %g %g, size %u)\n",
                 (unsigned long long)st.program->stages[0].code_addr, inst, count, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7],
@@ -7702,9 +7776,81 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
     }
     static UiScaleFrame uf;  // (~60 KB)
     static uint64_t uf_frame = ~0ull;
-    float fw = (float)st.rt.color[0]->width, fh = (float)st.rt.color[0]->height;
-    if (uf_frame != renderer_present_count()) { uf_frame = renderer_present_count(); ui_scale_frame_begin(&uf, fw, fh); }
-    bool ok = ui_scale_frame_anchor(&uf, box, fw, fh, ax, ay);
+    if (uf_frame != frame) { uf_frame = frame; ui_scale_frame_begin(&uf, fw, fh); }
+    // The active battle art icon atlas also identifies the palette while
+    // the central slot changes shape during animation.
+    if (vs == 0x8035ea9b9af67e59ull && ntex == 1 &&
+        tex_wh[1][0][0] == 2560 && tex_wh[1][0][1] == 2080 &&
+        box[1] >= 0.71f * fh && box[3] <= 1.02f * fh)
+        uf.arts = true;
+    // The Story Memo background and cards identify the panel before its controls.
+    static uint64_t story_memo_frame = UINT64_MAX;
+    bool memo_sprite = sprite && inst == 1 && count == 6;
+    bool memo_backdrop = memo_sprite && tex_wh[1][0][0] == 536 && tex_wh[1][0][1] == 56 &&
+                         box[2] >= 0.98f * fw && box[3] >= 0.99f * fh;
+    bool memo_card = memo_sprite && tex_wh[1][0][0] == 616 && tex_wh[1][0][1] == 184 &&
+                     ui_scale_story_memo_piece(box, fw, fh);
+    if (memo_backdrop || memo_card) story_memo_frame = frame;
+    if (story_memo_frame == frame && (memo_backdrop || ui_scale_story_memo_piece(box, fw, fh))) {
+        *ax = fw;
+        *ay = fh;
+        return true;
+    }
+    bool bubble_panel = vs == 0xf39db69c7fec4b72ull && fs == 0xe3e86ad310e794eaull &&
+                        ntex == 1 && count == 6 && tex_wh[1][0][0] == 88 &&
+                        (tex_wh[1][0][1] == 56 || tex_wh[1][0][1] == 72);
+    bool action_panel = sprite && count == 6 && tex_wh[1][0][0] == 224 && tex_wh[1][0][1] == 48;
+    // The dimmed action selector dots can precede the action panel.
+    bool action_dot = sprite && count == 6 && tex_wh[1][0][0] == 32 && tex_wh[1][0][1] == 32 &&
+                      fabsf(box[2] - box[0] - 32) < 0.5f && fabsf(box[3] - box[1] - 32) < 0.5f;
+    bool world_panel = ui_scale_world_panel(&uf, box, fh, bubble_panel || action_panel);
+    // The field marker atlas draws icons over world positions.
+    bool field_marker = vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
+                        ntex == 1 && inst == 1 && count == 4 &&
+                        tex_wh[1][0][0] == 672 && tex_wh[1][0][1] == 384;
+    // The target reticle uses native-size world sprites, including rotated arms.
+    // The centre layers follow the world marker in draw order.
+    static unsigned target_center_size;
+    static uint64_t target_marker_frame = UINT64_MAX;
+    float bw = box[2] - box[0], bh = box[3] - box[1];
+    if (vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
+        ntex == 1 && count == 4 && tex_wh[1][0][0] == 160 && tex_wh[1][0][1] == 40 &&
+        ui_scale_enemy_icon_size(bw, bh, 16)) {
+        target_center_size = 40;
+        target_marker_frame = frame;
+        field_marker = true;
+    }
+    unsigned tw = tex_wh[1][0][0], th = tex_wh[1][0][1];
+    bool arm_texture = (tw == 48 && th == 80) || (tw == 80 && th == 48);
+    bool arm_box = (fabsf(bw - 48) < 0.5f && fabsf(bh - 80) < 0.5f) ||
+                   (fabsf(bw - 80) < 0.5f && fabsf(bh - 48) < 0.5f);
+    bool enemy_marker = (tw == 56 && th == 56 && ui_scale_enemy_icon_size(bw, bh, 44.8f)) ||
+                        (tw == 64 && th == 24 && bw > bh && bh > 0 &&
+                         bw <= 64.5f && bh <= 24.5f);
+    bool reticle_sprite = sprite && inst == 1 && count == 6;
+    bool target_center = false;
+    if (target_marker_frame == frame && !field_marker && target_center_size) {
+        target_center = ui_scale_target_center(&target_center_size,
+                                               reticle_sprite ? tw : 0, th, bw, bh);
+    }
+    // The 144 px texture also draws both diamond layers without the outer
+    // square. Match them to the reticle centre or the outer square.
+    static uint64_t target_square_frame = UINT64_MAX;
+    static float target_square_cx, target_square_cy;
+    bool target_outer_square = reticle_sprite && tw == 304 && th == 304;
+    float cx = 0.5f * (box[0] + box[2]), cy = 0.5f * (box[1] + box[3]);
+    if (target_outer_square || target_center) {
+        target_square_frame = frame;
+        target_square_cx = cx;
+        target_square_cy = cy;
+    }
+    bool target_diamond = tw == 144 && th == 144 && target_square_frame == frame &&
+                               fabsf(cx - target_square_cx) < 1 && fabsf(cy - target_square_cy) < 1;
+    bool target_arrows = tw == 128 && th == 176;
+    bool target_reticle = reticle_sprite && ((arm_texture && arm_box) || target_center || enemy_marker ||
+                                           target_outer_square || target_diamond || target_arrows);
+    bool ok = !world_panel && !action_dot && !field_marker && !target_reticle &&
+              ui_scale_frame_anchor(&uf, box, fw, fh, ax, ay);
     // XCDE_UI_SCALE_TRACE=<frame>[,<n>]: the anchors of n frames (default 120) from that frame, without the debug dumps
     static long tr_at = -1, tr_n = 120;
     if (tr_at < 0) { const char *e = getenv("XCDE_UI_SCALE_TRACE"); tr_at = e ? atol(e) : 0; if (e && strchr(e, ',')) tr_n = atol(strchr(e, ',') + 1); }
