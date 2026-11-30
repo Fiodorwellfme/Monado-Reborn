@@ -106,8 +106,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build tools and libraries
         run: |
+          # clang 22 from apt.llvm.org (Ubuntu 24.04 stops at 20) for the native FSR 3 / FSR 4 / DLSS components: the
+          # same LLVM as zig 0.17.1, which builds the runtime. They keep the system libstdc++ (NVIDIA's libnvsdk_ngx.a
+          # is built against it), so they use clang itself rather than zig c++ and its bundled libc++.
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /tmp/llvm.asc
+          gpg --show-keys --with-colons /tmp/llvm.asc | grep -q '^fpr:::::::::6084F3CF814B57C1CF12EFD515CF4D18AF4F7421:' \
+            || { echo "::error::unexpected apt.llvm.org signing key"; exit 1; }
+          sudo install -d -m 0755 /etc/apt/keyrings
+          sudo gpg --dearmor -o /etc/apt/keyrings/apt.llvm.org.gpg /tmp/llvm.asc
+          echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-22.list
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-19 lld-19 ninja-build cmake pkg-config git glslang-tools \
+          sudo apt-get install -y --no-install-recommends clang-22 lld-22 ninja-build cmake pkg-config git glslang-tools \
             nasm libvulkan-dev libshaderc-dev libopus-dev zlib1g-dev \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
             libxfixes-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev \
@@ -153,9 +163,9 @@ jobs:
         env:
           VMA_INCLUDE_DIR: ${{ github.workspace }}/build/deps
           PYTHON: .venv/bin/python
-          # (the native FSR 3 / FSR 4 / DLSS component scripts still build with the system clang)
-          CC: clang-19
-          CXX: clang++-19
+          # (the native FSR 3 / FSR 4 / DLSS component scripts; the runtime and launcher use zig, cmake/zig.cmake)
+          CC: clang-22
+          CXX: clang++-22
         run: |
           .venv/bin/python tools/package/setup_linux_dlss.py
           # zig cc from .venv (cmake/zig.cmake): the same clang 22 as the Windows runtime and the players' game code
