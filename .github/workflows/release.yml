@@ -80,9 +80,9 @@ jobs:
 
   pgo:
     # The committed profile (data/pgo/monado.proftext.gz, docs/guides/PGO.md) is LLVM's text format. A compiler reads only an
-    # indexed profile from its own LLVM version or an older one, so convert it once with the oldest compiler that
-    # reads it: clang-19 (the Linux runtime). zig 0.17.1's clang 22 (the Windows runtime and every player's game code
-    # build) reads that too.
+    # indexed profile from its own LLVM version or an older one, so convert it once with an LLVM no newer than the
+    # oldest compiler that reads it: zig 0.17.1's clang 22 (the Linux and Windows runtimes and every player's game code
+    # build). Keep this at LLVM 22 or older: clang 22 cannot read an LLVM 23 profile.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -153,12 +153,13 @@ jobs:
         env:
           VMA_INCLUDE_DIR: ${{ github.workspace }}/build/deps
           PYTHON: .venv/bin/python
+          # (the native FSR 3 / FSR 4 / DLSS component scripts still build with the system clang)
           CC: clang-19
           CXX: clang++-19
         run: |
           .venv/bin/python tools/package/setup_linux_dlss.py
-          # clang 19+: runtime/platform/linux.c checks __builtin_cpu_supports("cx16")
-          cmake --preset linux -B build/cmake/release -DMONADO_RELEASE=ON "-DMONADO_VERSION=${{ needs.version.outputs.version }}" -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 -DMONADO_PGO=build/pgo/monado.profdata
+          # zig cc from .venv (cmake/zig.cmake): the same clang 22 as the Windows runtime and the players' game code
+          cmake --preset linux-zig -B build/cmake/release -DMONADO_RELEASE=ON "-DMONADO_VERSION=${{ needs.version.outputs.version }}" -DMONADO_PGO=build/pgo/monado.profdata
           cmake --build build/cmake/release
           test -f build/linux/libmonado_fsr3.so || { echo "::error::native FSR 3 was not built"; exit 1; }
           test -f build/linux/amd_fidelityfx_upscaler_vk.so || { echo "::error::native FSR 4 (fsr4up-vk) was not built"; exit 1; }

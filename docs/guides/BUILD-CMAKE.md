@@ -87,7 +87,7 @@ Linux, by hand (the release workflow does the same):
 ```bash
 python -m venv .venv && .venv/bin/pip install ziglang==0.17.1 capstone unicorn lz4 pyinstaller
 .venv/bin/python tools/gamebuild/gamebuild_stage.py --dest build/gamebuild --platform linux
-cmake --preset linux -B build/cmake/release -DMONADO_RELEASE=ON && cmake --build build/cmake/release
+cmake --preset linux-zig -B build/cmake/release -DMONADO_RELEASE=ON && cmake --build build/cmake/release  # (as release.yml)
 .venv/bin/python tools/gamebuild/freeze_gamebuild.py --python .venv/bin/python
 python3 tools/package/make_appimage.py --release
 ```

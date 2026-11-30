@@ -69,8 +69,9 @@ that build:
 - The committed copy is LLVM's **text** format. A compiler only reads an indexed profile written by its own LLVM
   version or an older one: zig 0.17.1's clang 22 rejects one from clang 23 ("unsupported instrumentation profile
   format version"). Text reads anywhere (checked with LLVM 15 and 21).
-- The release workflow's `pgo` job runs `tools/build/pgo.py index --tool llvm-profdata-19`: LLVM 19 is the oldest compiler
-  in the release (clang-19 builds the Linux runtime), and zig's clang 22 reads its output too.
+- The release workflow's `pgo` job runs `tools/build/pgo.py index --tool llvm-profdata-19`: every compiler in the
+  release is zig 0.17.1's clang 22 (both runtimes and the players' game code), which reads LLVM 19 output. Keep that
+  tool at LLVM 22 or older.
 - Both platform jobs build the runtime with `-DMONADO_PGO=build/pgo/monado.profdata` and stage it for the player's
   build (`tools/gamebuild/gamebuild_stage.py --pgo`, `link.json` `"pgo"`); `tools/gamebuild/gamebuild.py` then compiles every game file
   with `-fprofile-use`.
