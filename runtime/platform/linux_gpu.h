@@ -4,6 +4,7 @@
 // Included only by platform/linux.c. Mapping is permitted only before guest writes.
 #pragma once
 #include <sys/ioctl.h>
+#include <sys/sysmacros.h>
 struct MonadoDrmVersion { int major, minor, patch; size_t name_len; char *name; size_t date_len; char *date; size_t desc_len; char *desc; };
 struct MonadoGemCreate { uint64_t size, alignment, domains, flags; };
 struct MonadoGemMmap { uint64_t value; };
@@ -13,22 +14,21 @@ static int gpu_heap_fd = -1;
 static uintptr_t gpu_heap_base;
 static size_t gpu_heap_size;
 
-static int linux_gpu_heap_map(void *address, size_t size) {
-    const char *setting = getenv("XCDE_GPU_BO");
-    if (!size || ((uintptr_t)address & 4095) || (size & 4095) || gpu_heap_fd >= 0 || (setting && *setting == '0')) return -1;
-    int amd = -1, nodes = 0;
-    for (int i = 128; i < 192; i++) {
-        char path[40]; snprintf(path, sizeof path, "/dev/dri/renderD%d", i);
-        int fd = open(path, O_RDWR | O_CLOEXEC);
-        if (fd < 0) continue;
-        nodes++;
-        char name[32] = {0};
-        struct MonadoDrmVersion version = {.name_len = sizeof name - 1, .name = name};
-        if (!ioctl(fd, _IOWR('d', 0x00, struct MonadoDrmVersion), &version) && !strcmp(name, "amdgpu") && amd < 0) amd = fd;
-        else close(fd);
-    }
+static int linux_gpu_heap_map(void *address, size_t size, unsigned render_major, unsigned render_minor) {
+    if (!size || ((uintptr_t)address & 4095) || (size & 4095) || gpu_heap_fd >= 0) return -1;
+    char path[40];
+    snprintf(path, sizeof path, "/dev/dri/renderD%u", render_minor);
+    int amd = open(path, O_RDWR | O_CLOEXEC);
     if (amd < 0) return -1;
-    if (nodes != 1 && !(setting && *setting == '1')) { close(amd); return -1; }
+    struct stat st;
+    char name[32] = {0};
+    struct MonadoDrmVersion version = {.name_len = sizeof name - 1, .name = name};
+    if (fstat(amd, &st) || !S_ISCHR(st.st_mode) ||
+        st.st_rdev != makedev(render_major, render_minor) ||
+        ioctl(amd, _IOWR('d', 0x00, struct MonadoDrmVersion), &version) || strcmp(name, "amdgpu")) {
+        close(amd);
+        return -1;
+    }
     struct MonadoGemCreate create = {size, 2u << 20, 2, 1u << 7}; // GTT, EXPLICIT_SYNC
     if (ioctl(amd, _IOWR('d', 0x40, struct MonadoGemCreate), &create)) { close(amd); return -1; }
     uint32_t handle = (uint32_t)create.size;

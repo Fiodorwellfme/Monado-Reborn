@@ -5760,25 +5760,27 @@ static bool gmem_import_dma(uint64_t size) {
     uint64_t full_size = 0;
     int source_fd = plat_gpu_heap_fd(HEAP_BASE, size, &full_size);
     if (source_fd < 0) return false;
-    if (!g_vk.dmabuf_import) FATAL("driver-owned heap requires dma-buf Vulkan support; retry with XCDE_GPU_BO=0\n");
+    if (!g_vk.dmabuf_import) return false;
     PFN_vkGetMemoryFdPropertiesKHR get_properties =
         (PFN_vkGetMemoryFdPropertiesKHR)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryFdPropertiesKHR");
     VkMemoryFdPropertiesKHR properties = {.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
     if (!get_properties || get_properties(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, source_fd, &properties) != VK_SUCCESS)
-        FATAL("dma-buf properties failed; retry with XCDE_GPU_BO=0\n");
+        return false;
     VkExternalMemoryBufferCreateInfo external = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
         .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
     VkBufferCreateInfo buffer_info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &external, .size = full_size,
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT};
     VkBuffer buffer;
-    VK_CHECK(vkCreateBuffer(g_vk.dev, &buffer_info, NULL, &buffer));
+    if (vkCreateBuffer(g_vk.dev, &buffer_info, NULL, &buffer) != VK_SUCCESS) return false;
     VkMemoryRequirements requirements;
     vkGetBufferMemoryRequirements(g_vk.dev, buffer, &requirements);
     uint32_t types = properties.memoryTypeBits & requirements.memoryTypeBits;
-    if (!types || requirements.size > full_size) FATAL("dma-buf heap does not satisfy Vulkan buffer requirements; retry with XCDE_GPU_BO=0\n");
-    int fd = dup(source_fd);
-    if (fd < 0) FATAL("could not duplicate dma-buf fd\n");
+    int fd = types && requirements.size <= full_size ? dup(source_fd) : -1;
+    if (fd < 0) {
+        vkDestroyBuffer(g_vk.dev, buffer, NULL);
+        return false;
+    }
     VkImportMemoryFdInfoKHR imported = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
         .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, .fd = fd};
     VkMemoryDedicatedAllocateInfo dedicated = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
@@ -5790,9 +5792,13 @@ static bool gmem_import_dma(uint64_t size) {
     if (result != VK_SUCCESS) {
         close(fd);  // a successful Vulkan import owns its duplicate; a failed one does not
         vkDestroyBuffer(g_vk.dev, buffer, NULL);
-        FATAL("dma-buf allocation failed (%d); retry with XCDE_GPU_BO=0\n", result);
+        return false;
     }
-    VK_CHECK(vkBindBufferMemory(g_vk.dev, buffer, memory, 0));
+    if (vkBindBufferMemory(g_vk.dev, buffer, memory, 0) != VK_SUCCESS) {
+        vkDestroyBuffer(g_vk.dev, buffer, NULL);
+        vkFreeMemory(g_vk.dev, memory, NULL);
+        return false;
+    }
     if (gmem_buf) vk_defer_import(gmem_buf, gmem_mem);  // (T254: submitted work may still use the old one)
     gmem_buf = buffer;
     gmem_mem = memory;
@@ -5801,6 +5807,8 @@ static bool gmem_import_dma(uint64_t size) {
         (unsigned long long)(full_size >> 20), allocation.memoryTypeIndex);
     return true;
 }
+
+bool vk_guest_heap_import(void) { return gmem_import_dma(HEAP_MAX); }
 #endif
 
 static bool gmem_import(uint64_t size) {
