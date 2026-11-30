@@ -90,6 +90,11 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     // render height in units of the game's frame height
     double h;
     int mode = g_settings.res_mode;
+    bool fixed = mode == RES_1_5 || (mode >= 1 && mode <= 8);
+    bool fsr = g_settings.upscaler == UPSCALE_FSR3 || g_settings.upscaler == UPSCALE_FSR4_LITE;
+    bool fixed_fsr = forced <= 0 && fixed && fsr;
+    bool apply_quality = forced <= 0 && (fixed_fsr ||
+                         (mode == RES_MATCH && (fsr || g_settings.upscaler == UPSCALE_DLSS)));
     if (mode!=RES_DYNAMIC) { g_dyn=1; g_last_t=0; g_dyn_n=g_dyn_gpu_n=g_dyn_good=0; g_dyn_dt_sum=g_dyn_gpu_sum=0; }
     if (forced > 0) h = forced;
     else if (mode == RES_1_5) h = 1.5;
@@ -112,13 +117,15 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
         else if (mode == RES_Q75) h *= 0.75;
         else if (mode == RES_Q25) h *= 0.25;
         else if (mode == RES_Q50) h *= 0.5;
-        // [XCDE] temporal upscalers (FSR 3 / DLSS): Match display at the quality mode's render size
-        else if (mode == RES_MATCH && (g_settings.upscaler == UPSCALE_FSR3 || g_settings.upscaler == UPSCALE_DLSS ||
-                                       g_settings.upscaler == UPSCALE_FSR4_LITE)) {
-            static const double ratio[] = {1.0, 1.5, 1.7, 2.0, 3.0};
-            int q = g_settings.upscale_quality;
-            h /= ratio[q >= 0 && q <= 4 ? q : 1];
-        }
+    }
+    // Fixed FSR scales describe the reconstruction target, independently of the window size.
+    double target_h = fmin(h, fmin(MAX_TEX / (g_base_w * shape), MAX_TEX / g_base_h));
+    o->fsr_w = fixed_fsr ? lround(g_base_w * shape * target_h) : 0;
+    o->fsr_h = fixed_fsr ? lround(g_base_h * target_h) : 0;
+    if (apply_quality) {
+        static const double ratio[] = {1.0, 1.5, 1.7, 2.0, 3.0};
+        int q = g_settings.upscale_quality;
+        h = (fixed_fsr ? target_h : h) / ratio[q >= 0 && q <= 4 ? q : 1];
     }
     h = fmax(h, 0.1);  // (.25x of a small window)
     double sx = h * shape, sy = h;
@@ -132,8 +139,7 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     // the output and aspect stay the same. XCDE_BALANCED_GRID=0: unsnapped sizes.
     static int snap = -1;
     if (snap < 0) { const char *e = getenv("XCDE_BALANCED_GRID"); snap = !(e && *e == '0'); }
-    if (snap && mode == RES_MATCH && forced <= 0 && g_settings.upscale_quality != UQ_NATIVE &&
-        (g_settings.upscaler == UPSCALE_FSR3 || g_settings.upscaler == UPSCALE_DLSS || g_settings.upscaler == UPSCALE_FSR4_LITE)) {
+    if (snap && apply_quality && g_settings.upscale_quality != UQ_NATIVE) {
         double rw = fmax(8.0, round(g_base_w * sx / 8.0) * 8.0), rh = fmax(8.0, round(g_base_h * sy / 8.0) * 8.0);
         sx = rw / g_base_w; sy = rh / g_base_h;
     }

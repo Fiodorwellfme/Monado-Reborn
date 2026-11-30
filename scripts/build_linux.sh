@@ -40,6 +40,7 @@ if [[ ${XCDE_NATIVE_FSR:-1} != 0 ]]; then
 fi
 mkdir -p "$rtdir" build/linux/game build/inc
 python3 tools/build/gen_smaa_inc.py third_party/smaa/SMAA.hlsl build/inc/smaa_hlsl.inc
+python3 tools/build/gen_smaa_inc.py tools/hdr/72c28b6200_fs.glsl build/inc/hdr_lut.inc
 python3 tools/build/shader_sig.py --out build/inc/shader_sig.h  # [XCDE] T282: the precompiled shaders' fingerprint
 objects=()
 # The units of scripts/build_rt_gfx.sh, with the Linux platform layer.

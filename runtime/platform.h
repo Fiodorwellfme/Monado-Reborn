@@ -40,6 +40,8 @@ int plat_protect(uint64_t addr, uint64_t size, int prot);  // 0 on success
 #ifdef __linux__
 // [XCDE] T-LINUX-GTT: the dma-buf of a driver-owned guest heap (borrowed: the caller duplicates it), -1 if none.
 int plat_gpu_heap_fd(uint64_t address, uint64_t size, uint64_t *allocation_size);
+bool plat_gpu_heap_prepare(unsigned render_major, unsigned render_minor);
+void plat_gpu_heap_discard(void);  // startup only, before the guest touches its heap
 #endif
 
 // ---- time

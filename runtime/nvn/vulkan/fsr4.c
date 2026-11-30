@@ -113,14 +113,6 @@ static int load_state;
 
 bool fsr4_available(void) {
     if (!fsr4_device_ok) return false;
-    if (g_vk.sc_extent.width > 5120 || g_vk.sc_extent.height > 2880) {
-        static uint32_t warned_w, warned_h;
-        if (warned_w != g_vk.sc_extent.width || warned_h != g_vk.sc_extent.height) {
-            warned_w = g_vk.sc_extent.width; warned_h = g_vk.sc_extent.height;
-            LOG("[fsr4] %ux%u output exceeds FSR 4 limits (5120x2880); using spatial FSR\n", warned_w, warned_h);
-        }
-        return false;
-    }
     if (load_state) return load_state > 0;
     load_state = -1;
 
@@ -202,7 +194,7 @@ static uint32_t width, height, ultra, max_rw, slot;
 static uint64_t ring[8], last_use;
 
 bool fsr4_record(const MonadoFsr4Frame *f) {
-    if (!fsr4_available() || !f->output.width || !f->output.height || f->output.width > 5120 || f->output.height > 2880)
+    if (!fsr4_available() || !fsr4_supports_output(f->output.width, f->output.height))
         return false;
     uint64_t complete = vk_completed_seq();
     Retired **at = &retired;

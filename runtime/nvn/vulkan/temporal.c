@@ -349,13 +349,14 @@ static void vel_fit(VkCommandBuffer cb, uint32_t rw, uint32_t rh) {
 }
 bool tmp_hud_started(void) { return snap_frame == renderer_present_count(); }  // (the HUD passes of this frame have begun)
 // the image before the HUD of this frame (render size), or VK_NULL_HANDLE
-VkImageView tmp_hud_scene_view(uint32_t w, uint32_t h) {
-    if (env_int("XCDE_TMP_NO_HUD_MASK") || snap_frame != renderer_present_count() || !img[4].b.image || img[4].b.width != w ||
+static bool snap_pq;
+VkImageView tmp_hud_scene_view(uint32_t w, uint32_t h, bool pq) {
+    if (pq != snap_pq || env_int("XCDE_TMP_NO_HUD_MASK") || snap_frame != renderer_present_count() || !img[4].b.image || img[4].b.width != w ||
         img[4].b.height != h)
         return VK_NULL_HANDLE;
     return img[4].v;
 }
-void tmp_hud_snapshot(VkCommandBuffer cb, TexBackend *b) {
+void tmp_hud_snapshot(VkCommandBuffer cb, TexBackend *b, bool pq) {
     if (!b || !b->image || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT) || snap_frame == renderer_present_count()) return;
     vk_gp_mark(cb, "post: tmp_hud_snapshot %ux%u", b->width, b->height);
     img_make(&img[4], b->format, b->width, b->height, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -365,6 +366,7 @@ void tmp_hud_snapshot(VkCommandBuffer cb, TexBackend *b) {
     vkCmdCopyImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, img[4].b.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     vk_full_barrier(cb);
     snap_frame = renderer_present_count();
+    snap_pq = pq;
     if (env_int("XCDE_TMP_LOG")) { static int nl; if (nl++ < 5) LOG("[tmp] HUD snapshot frame %llu: %ux%u\n", (unsigned long long)snap_frame, b->width, b->height); }
 }
 
@@ -445,7 +447,7 @@ static bool mat_inv(const double m[16], double o[16]) {  // Gauss-Jordan
 }
 
 static void prep(VkCommandBuffer cb, VkImageView color_view, VkImageView vel_view, TexBackend *depth,
-                 const double reproj[16], bool have_prev, const float jit[2], bool dm1, uint32_t rw, uint32_t rh, bool lin) {
+                 const double reproj[16], bool have_prev, const float jit[2], bool dm1, uint32_t rw, uint32_t rh, bool lin, bool pq) {
     prep_pipeline(lin);
     vk_full_barrier(cb);
     VkRenderingAttachmentInfo ca[4];
@@ -474,7 +476,7 @@ static void prep(VkCommandBuffer cb, VkImageView color_view, VkImageView vel_vie
     vkCmdSetViewport(cb, 0, 1, &vp);
     vkCmdSetScissor(cb, 0, 1, &sc);
     float pc[28] = {0};
-    pc[24] = lin ? 1.0f : 0.0f;  // [XCDE] linear FP16 colour (sRGB -> linear decode in tmp_prep.frag)
+    pc[24] = pq ? 2.0f : lin ? 1.0f : 0.0f;  // [XCDE] linear FP16 colour (sRGB -> linear decode in tmp_prep.frag)
     // [XCDE] FSR 4 Lite has no depth-convention input (FSR 3 gets DEPTH_INFINITE, not inverted): the port replays
     // AMD's shaders as recorded, and they read reversed depth (near = 1). With XCDE's standard depth its edge tests
     // took the background for the foreground: ghosting and flicker along outlines, a soft image (history rejected).
@@ -669,11 +671,12 @@ const char *tmp_overlay_info(uint32_t *rw, uint32_t *rh, uint32_t *ow, uint32_t 
 }
 
 VkImageView tmp_upscale(VkCommandBuffer cb, TexBackend *color, VkImageView color_view, TexBackend *depth, const TmpCamera *cam,
-                        const float jitter[2], bool dm1, uint32_t ow, uint32_t oh) {
+                        const float jitter[2], bool dm1, uint32_t ow, uint32_t oh, bool pq) {
     static TmpCamera prev;
     static uint32_t prev_rw, prev_rh, prev_ow, prev_oh;
     static int prev_upscaler = -1;
     static int prev_quality = -1;
+    static bool prev_pq;
     static uint64_t frames, t_last;
     static float last_jit[2];
     if (!cam || !cam->ok || !depth || !(depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || !color) { prev.ok = false; tmp_fg_idle(cb); return VK_NULL_HANDLE; }
@@ -685,7 +688,7 @@ VkImageView tmp_upscale(VkCommandBuffer cb, TexBackend *color, VkImageView color
     jit_phases = (uint32_t)ceil(8.0 * ((double)ow / rw) * ((double)oh / rh));
     if (jit_phases < 8) jit_phases = 8;
     // T252: resized scene/output and upscaler changes invalidate history before reprojection.
-    bool size_changed = rw != prev_rw || rh != prev_rh || ow != prev_ow || oh != prev_oh || prev_upscaler != g_settings.upscaler || prev_quality != g_settings.upscale_quality;
+    bool size_changed = rw != prev_rw || rh != prev_rh || ow != prev_ow || oh != prev_oh || prev_upscaler != g_settings.upscaler || prev_quality != g_settings.upscale_quality || prev_pq != pq;
     if (size_changed || aspect_reset) {
         prev.ok = false;
         last_jit[0] = last_jit[1] = 0;
@@ -693,6 +696,7 @@ VkImageView tmp_upscale(VkCommandBuffer cb, TexBackend *color, VkImageView color
     }
     prev_rw = rw; prev_rh = rh; prev_ow = ow; prev_oh = oh; prev_upscaler = g_settings.upscaler;
     prev_quality = g_settings.upscale_quality;
+    prev_pq = pq;
     g_seen_rw = rw; g_seen_rh = rh; g_seen_ow = ow; g_seen_oh = oh; g_seen_frame = renderer_present_count() + 1;  // [XCDE] GitHub #39 (overlay)
     // previous view-projection x inverse(current): this frame's NDC -> the previous frame's clip position
     double cur[16], pv[16], inv[16], reproj[16];
@@ -729,7 +733,7 @@ VkImageView tmp_upscale(VkCommandBuffer cb, TexBackend *color, VkImageView color
             }
         }
     }
-    bool lin = tmp_uses_linear_fp16();
+    bool lin = pq || tmp_uses_linear_fp16();
     VkFormat cfmt = lin ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
     uint32_t ffx_cfmt = lin ? FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT : FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
     // [XCDE] FSR 3 reads img[0,1,2,5] as sampled textures (not UAVs): omitting STORAGE_BIT lets AMDVLK keep full DCC
@@ -741,8 +745,7 @@ VkImageView tmp_upscale(VkCommandBuffer cb, TexBackend *color, VkImageView color
     img_make(&img[1], F_MV, rw, rh, in_usage);
     img_make(&img[2], F_DEPTH, rw, rh, in_usage);
     img_make(&img[5], F_MASK, rw, rh, in_usage);
-    bool snap = snap_frame == renderer_present_count() && img[4].b.image && img[4].b.width == color->width &&
-                img[4].b.height == color->height && !env_int("XCDE_TMP_NO_HUD_MASK");
+    VkImageView scene = tmp_hud_scene_view(color->width, color->height, pq);
     img_make(&img[3], cfmt, ow, oh, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
                                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     // [XCDE] T213: the upscalers get the image before the HUD; the HUD goes back on top after them (exec.c
@@ -766,9 +769,9 @@ VkImageView tmp_upscale(VkCommandBuffer cb, TexBackend *color, VkImageView color
     }
     vk_gp_mark(cb, "post: tmp_prep %ux%u", rw, rh);
     if (!getenv("XCDE_TMP_VEL_FIT")) {
-        prep(cb, snap ? img[4].v : color_view, vel_view, depth, reproj, have_prev, jitter, dm1, rw, rh, lin);
+        prep(cb, scene ? scene : color_view, vel_view, depth, reproj, have_prev, jitter, dm1, rw, rh, lin, pq);
     } else {
-        prep(cb, snap ? img[4].v : color_view, VK_NULL_HANDLE, depth, reproj, have_prev, jitter, dm1, rw, rh, lin);
+        prep(cb, scene ? scene : color_view, VK_NULL_HANDLE, depth, reproj, have_prev, jitter, dm1, rw, rh, lin, pq);
     }
     vel_fit(cb, rw, rh);  // [XCDE] T215 (research)
     mv_shot(cb, rw, rh, reproj, have_prev);  // [XCDE] T228 (research)

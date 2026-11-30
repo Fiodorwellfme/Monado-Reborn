@@ -65,6 +65,8 @@ typedef struct {
     VkSurfaceKHR surface;
     VkSwapchainKHR swapchain;
     VkFormat sc_format;
+    VkColorSpaceKHR sc_color_space;
+    bool hdr_requested, hdr_colorspace, hdr_output;
     VkExtent2D sc_extent;
     uint32_t sc_count;
     VkImage sc_images[8];
@@ -126,6 +128,9 @@ typedef struct TexBackend {
     uint8_t scalable;  // 0 fixed size, 1 the 16:9 scene targets (sx, sy), 2 [XCDE] T182 portrait targets (uniform), 3 sub-full-res 16:9 post-process targets (capped scale)
     bool presented;
     uint64_t touched_frame, frame_cleared;
+    bool hdr_menu_blur_linear;  // Menu blur stores linear BT.2020 in units of 100 nits.
+    bool hdr_area_map_mask;
+    uint64_t hdr_portrait_frame;  // Present counter plus one for a PQ menu portrait.
     uint64_t tmp_scene_frame;  // [XCDE] #168: last present frame in which jittered 3D scene content reached this offscreen image
     uint32_t level_gen;
     float sx, sy;
