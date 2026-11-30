@@ -31,6 +31,9 @@ uint32_t g_vk_adapter_count;
 static SDL_Window *window;
 static atomic_bool ui_ready;
 static VkDebugUtilsMessengerEXT messenger;
+#ifdef __linux__
+static bool selected_gpu_has_drm;
+#endif
 
 // ================================================================== instance / device
 static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT type,
@@ -307,6 +310,7 @@ static void create_device(void) {
     if (g_vk.host_import) ext[n_ext++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
 #ifdef __linux__
     // [XCDE] T-LINUX-GTT: import the driver-owned guest heap (exec.c gmem_import_dma) instead of a userptr host import
+    selected_gpu_has_drm = has_ext(ep, ne, VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME);
     g_vk.dmabuf_import = has_ext(ep, ne, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
                          has_ext(ep, ne, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
     if (g_vk.dmabuf_import) {
@@ -1231,7 +1235,8 @@ void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) 
 
 // ================================================================== game presentation (metal.m backend_present)
 // Draws the game's image into the window with the widescreen crop, then the overlay menu.
-extern void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8]);
+extern void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8],
+                            unsigned fsr_w, unsigned fsr_h);
 void renderer_submit(void);
 void renderer_set_scale(float sx, float sy);
 uint64_t renderer_present_count(void);
@@ -1646,6 +1651,8 @@ void backend_present(NvnTexture *t) {
     double vx = 0, vy = 0, vw = 0, vh = 0;  // the game image's placement in the window
     float crop[4] = {0, 0, 1, 1};           // uv origin and size
     bool aspect_changed = false;
+    unsigned fsr_w = 0, fsr_h = 0;
+    static unsigned previous_fsr_w, previous_fsr_h;
     if (have || !want_window) {  // (headless frames still advance the scale state as a presented one would)
         double dw = g_vk.sc_extent.width, dh = g_vk.sc_extent.height;
         double ratio = dw / dh;
@@ -1681,10 +1688,17 @@ void backend_present(NvnTexture *t) {
         output_scale(dw, dh, probe && scene, SDL_GetTicksNS() / 1e9, vk_native_gpu_ms(), &os);
         double sx = os.sx, sy = os.sy, shape = os.shape;
         vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh;
+        fsr_w = os.fsr_w;
+        fsr_h = os.fsr_h;
         float next_aspect = probe && scene && shape != 1.0 ? (float)(shape * (16.0 / 9.0)) : 0;
         aspect_changed = old_aspect != next_aspect;
         if (aspect_changed) {
-            // This image was rendered before the next scale took effect. Fit its previous shape.
+            // This image was rendered before the next scale took effect. Use its previous shape
+            // for both the fixed FSR target and the presentation rectangle.
+            if (fsr_w && previous_fsr_w) {
+                fsr_w = previous_fsr_w;
+                fsr_h = previous_fsr_h;
+            }
             double rendered_aspect = old_aspect > 0 ? old_aspect : 16.0 / 9.0;
             vw = fmin(dw, dh * rendered_aspect);
             vh = vw / rendered_aspect;
@@ -1692,6 +1706,8 @@ void backend_present(NvnTexture *t) {
             vy = (dh - vh) * 0.5;
             LOG("[aspect] next scene aspect %.4f (0 = original)\n", next_aspect);
         }
+        previous_fsr_w = os.fsr_w;
+        previous_fsr_h = os.fsr_h;
         renderer_set_scale((float)sx, (float)sy);
         if (aspect_changed) atomic_store(&aspect_for_render, next_aspect);
         if (probe != was_probing) atomic_store(&aspect_probe, probe);
@@ -1716,7 +1732,7 @@ void backend_present(NvnTexture *t) {
                 vh = fh;
             }
         }
-        vk_present_draw(cb, b, (float)vx, (float)vy, (float)vw, (float)vh, pv);
+        vk_present_draw(cb, b, (float)vx, (float)vy, (float)vw, (float)vh, pv, fsr_w, fsr_h);
         static long menu_at = -1;
         if (menu_at < 0) menu_at = getenv("LARECOMP_MENU_AT") ? atol(getenv("LARECOMP_MENU_AT")) : 0;
         if (menu_at && (long)total_frames + 1 == menu_at) { extern void menu_test_open(void); menu_test_open(); }
@@ -2142,6 +2158,32 @@ void ui_window_init(void) {
     vk_exec_init();
     vk_shaders_init();
 }
+
+#ifdef __linux__
+void ui_prepare_guest_heap(void) {
+    const char *setting = getenv("XCDE_GPU_BO");
+    if ((setting && !strcmp(setting, "0")) ||
+        g_settings.gpu_profile == GPU_PROFILE_COMPATIBILITY || getenv("LARECOMP_VK_NO_GMEM"))
+        return;
+
+    ui_window_init();
+    if (g_settings.gpu_profile == GPU_PROFILE_COMPATIBILITY || !g_vk.dmabuf_import ||
+        !selected_gpu_has_drm || g_vk.props.vendorID != 0x1002)
+        return;
+
+    VkPhysicalDeviceDrmPropertiesEXT drm = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
+    VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drm};
+    vkGetPhysicalDeviceProperties2(g_vk.phys, &props);
+    if (!drm.hasRender || !plat_gpu_heap_prepare((unsigned)drm.renderMajor, (unsigned)drm.renderMinor))
+        return;
+
+    extern bool vk_guest_heap_import(void);
+    if (!vk_guest_heap_import()) {
+        LOG("[vk] selected GPU could not import its driver-owned heap; using anonymous guest memory\n");
+        plat_gpu_heap_discard();
+    }
+}
+#endif
 
 SDL_Window *ui_window(void) { return window; }
 
