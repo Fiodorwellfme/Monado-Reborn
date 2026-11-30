@@ -22,17 +22,23 @@ option(MONADO_RELEASE "Runtime without game code: loads the game library the lau
 set(MONADO_VERSION "dev" CACHE STRING "Package version shown by the launcher's update check")
 if(CMAKE_C_COMPILER MATCHES "zig")
   set(MONADO_ZIG ON)
-  set(MARCH -march=x86_64_v2)   # (zig's CPU model name)
+  set(_monado_default_march -march=x86_64_v2)   # (zig's CPU model name)
 else()
   set(MONADO_ZIG OFF)
-  set(MARCH -march=x86-64-v2)
+  set(_monado_default_march -march=x86-64-v2)
+endif()
+set(MONADO_MARCH "" CACHE STRING "CPU target override for runtime and game code (default: ${_monado_default_march})")
+if(MONADO_MARCH)
+  set(MARCH ${MONADO_MARCH})
+else()
+  set(MARCH ${_monado_default_march})
 endif()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 # Optimisation level of the generated game code and the C runtime, and the profile-guided build (docs/guides/PGO.md, after
 # TotK Recomp's docs/pgo.md). MONADO_PGO=gen instruments both: the game adds its counts to build/pgo/raw/*.profraw
 # every minute and at exit; tools/build/pgo.py merge turns them into a .profdata. MONADO_PGO=<file.profdata> compiles with it.
-set(MONADO_OPT "O1" CACHE STRING "Optimisation level of the game code and the C runtime: O1 or O2 (a PGO build uses O2)")
+set(MONADO_OPT "O1" CACHE STRING "Optimisation level of the generated game code: O0-O3 (PGO upgrades O1 to O2)")
 set(MONADO_PGO "" CACHE STRING "Profile-guided build: empty (off), gen (instrumented build), or a .profdata file")
 set(PGO_FLAGS)
 set(PGO_LINK)
@@ -61,10 +67,33 @@ if(MONADO_PGO AND MONADO_OPT STREQUAL "O1")
   set(MONADO_OPT O2)  # the profile's inlining and hot/cold layout work at -O2
 endif()
 if(NOT MONADO_OPT MATCHES "^O[0-3]$")
-  message(FATAL_ERROR "MONADO_OPT=${MONADO_OPT}: use O1 or O2")
+  message(FATAL_ERROR "MONADO_OPT=${MONADO_OPT}: use O0, O1, O2 or O3")
 endif()
-message(STATUS "game code and runtime: -${MONADO_OPT}, PGO: ${MONADO_PGO}")
-set(OPT -${MONADO_OPT} ${PGO_FLAGS})
+if(CMAKE_BUILD_TYPE)
+  message(STATUS "Note: CMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} does not control -O levels; use -DMONADO_OPT=O0..O3")
+endif()
+# Keep the small runtime at -O2 even during fast -O1 game-code dev builds (replaces per-file HOT_OPT lists).
+if(MONADO_OPT STREQUAL "O1")
+  set(_rt_opt_level O2)
+else()
+  set(_rt_opt_level ${MONADO_OPT})
+endif()
+set(GAME_OPT -${MONADO_OPT} ${PGO_FLAGS})
+set(RT_OPT -${_rt_opt_level} ${PGO_FLAGS})
+message(STATUS "optimisation: game -${MONADO_OPT}, runtime -${_rt_opt_level}, march ${MARCH}, PGO: ${MONADO_PGO}")
+
+# Shared compiler options across Windows and Linux (keep guest flags aligned with tools/build/game_id.py).
+option(MONADO_LOCAL_ISA "Enable safe scalar/128-bit host ISA flags (-mfma -mbmi -mbmi2 -mlzcnt) on local builds" ON)
+option(MONADO_FAST_FP "Skip per-instruction FPCR/NaN fixup checks in lifted FP/SIMD ops" ON)
+set(RT_WARN_FLAGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-sign-compare -Wno-format -Wno-unused-function)
+set(LAUNCHER_WARN_FLAGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-sign-compare -Wno-format-security)
+set(GAME_EXTRA_FLAGS)
+if(MONADO_LOCAL_ISA AND NOT MONADO_RELEASE AND NOT MONADO_MARCH)
+  list(APPEND GAME_EXTRA_FLAGS -mfma -mbmi -mbmi2 -mlzcnt)
+endif()
+if(MONADO_FAST_FP)
+  list(APPEND GAME_EXTRA_FLAGS -DMONADO_FAST_FP)
+endif()
 
 # ---- unit lists: the one place a new runtime file is added ----
 set(RT_UNITS loader dispatch kernel ipc fnprof log services/fs services/romfs_virtual services/game_files services/am services/acc services/time
@@ -156,12 +185,11 @@ if(WIN32)
   set(MSYS2_PREFIX "C:/msys64/ucrt64" CACHE PATH "MSYS2 UCRT64 prefix with SDL3, Vulkan, shaderc, FFmpeg, Opus, zlib")
   set(OUT "${ROOT}/build")
   # scripts/build_rt_gfx.sh CF, and the C++ flags of its ImGui / DLSS / VMA units
-  set(RT_WARN_FLAGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-sign-compare -Wno-format -Wno-unused-function)
-  set(RT_C_FLAGS ${OPT} ${MARCH} -fno-strict-aliasing -fvisibility=hidden ${RT_WARN_FLAGS})
+  set(RT_C_FLAGS ${RT_OPT} ${MARCH} -fno-strict-aliasing -fvisibility=hidden ${RT_WARN_FLAGS})
   set(RT_C_INCLUDES runtime runtime/nvn third_party "${MSYS2_PREFIX}/include")
   set(CXX_FLAGS -std=c++17 -O1 ${MARCH} -fvisibility=hidden -w "SHELL:-idirafter \"${MSYS2_PREFIX}/include\"")
   # scripts/build_boot.sh CF (the game code)
-  set(GAME_C_FLAGS ${OPT} ${MARCH} -ffp-contract=off -fno-strict-aliasing -fvisibility=hidden -w)
+  set(GAME_C_FLAGS ${GAME_OPT} ${MARCH} -ffp-contract=off -fno-strict-aliasing -fvisibility=hidden -w ${GAME_EXTRA_FLAGS})
 
   add_library(monado_rt OBJECT ${RT_SOURCES})
   target_compile_options(monado_rt PRIVATE ${RT_C_FLAGS})
@@ -169,13 +197,6 @@ if(WIN32)
   target_compile_definitions(monado_rt PRIVATE "GAMELIB_ID=\"${GAMELIB_ID}\"")
   set_source_files_properties(runtime/host/main_boot.c PROPERTIES COMPILE_DEFINITIONS XCDE_GFX)
   set_source_files_properties(runtime/nvn/smaa_data.c PROPERTIES INCLUDE_DIRECTORIES "${GEN_INC};${ROOT}/third_party/smaa/Textures")
-  # [XCDE] T-RUNTIME-O2: hot Vulkan/kernel/platform/collision units get -O2 on Windows as well as Linux
-  set_source_files_properties(
-      runtime/nvn/vulkan/exec.c runtime/nvn/vulkan/textures.c runtime/nvn/vulkan/vkq.c
-      runtime/nvn/vulkan/device.c runtime/nvn/vulkan/post.c runtime/nvn/vulkan/temporal.c
-      runtime/nvn/cmdbuf.c runtime/nvn/objects.c
-      runtime/kernel.c runtime/dispatch.c runtime/platform/windows.c runtime/hle/collision_bvh.c
-      PROPERTIES COMPILE_OPTIONS -O2)
 
   add_library(monado_ui OBJECT ${UI_SOURCES})
   target_compile_options(monado_ui PRIVATE ${CXX_FLAGS})
@@ -224,7 +245,6 @@ if(WIN32)
   set(LAUNCHER_NAME xcde_launcher)
   list(APPEND LAUNCHER_SOURCES "${WIN_ICON_OBJ}")
   set(LAUNCHER_FLAGS -O2 ${MARCH} -std=c++17 "SHELL:-idirafter \"${MSYS2_PREFIX}/include\"")
-  set(LAUNCHER_WARN_FLAGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-sign-compare -Wno-format-security)
   set(LAUNCHER_LIBS "${MSYS2_PREFIX}/lib/libSDL3.dll.a" "${MSYS2_PREFIX}/lib/libvulkan-1.dll.a")
   set(LAUNCHER_LINK_OPTIONS ${MARCH} -Wl,--subsystem,windows -static-libstdc++)
 
@@ -238,46 +258,25 @@ else()
   pkg_check_modules(LAUNCHER_DEPS REQUIRED IMPORTED_TARGET sdl3 vulkan)
   set(VMA_INCLUDE_DIR "$ENV{VMA_INCLUDE_DIR}" CACHE PATH "Directory with vk_mem_alloc.h, if it is not installed system-wide")
   # scripts/build_linux.sh flags (runtime and game code alike)
-  set(RT_WARN_FLAGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-sign-compare -Wno-format -Wno-unused-function)
-  set(LINUX_BASE_FLAGS ${OPT} ${MARCH} -ffp-contract=off -fno-strict-aliasing -D_GNU_SOURCE)
+  set(LINUX_BASE_FLAGS ${MARCH} -ffp-contract=off -fno-strict-aliasing -D_GNU_SOURCE)
   if(NOT MONADO_RELEASE)  # a release runtime keeps default visibility: the game library resolves its symbols (-rdynamic)
     list(APPEND LINUX_BASE_FLAGS -fvisibility=hidden)
   endif()
-  set(LINUX_FLAGS ${LINUX_BASE_FLAGS} -w)
+  set(LINUX_RT_FLAGS ${RT_OPT} ${LINUX_BASE_FLAGS})
   set(LINUX_INCLUDES runtime runtime/nvn third_party "${GEN_INC}")
   if(VMA_INCLUDE_DIR)
     list(APPEND LINUX_INCLUDES "${VMA_INCLUDE_DIR}")
   endif()
-  option(MONADO_LOCAL_ISA "Enable safe local host ISA flags (-mfma -mbmi -mbmi2 -mlzcnt) for local builds" ON)
-  option(MONADO_FAST_FP "Skip per-instruction FPCR/NaN fixup checks in lifted FP/SIMD ops" ON)
-  option(MONADO_THINLTO "Enable ThinLTO (-flto=thin + lld) for cross-chunk PGO inlining" OFF)
-  set(LINUX_GAME_EXTRA)
-  if(MONADO_LOCAL_ISA AND NOT MONADO_RELEASE)
-    list(APPEND LINUX_GAME_EXTRA -mfma -mbmi -mbmi2 -mlzcnt)
-  endif()
-  if(MONADO_FAST_FP)
-    list(APPEND LINUX_GAME_EXTRA -DMONADO_FAST_FP)
-  endif()
-  if(MONADO_THINLTO)
-    list(APPEND LINUX_GAME_EXTRA -flto=thin)
-  endif()
-  set(GAME_C_FLAGS ${LINUX_FLAGS} ${LINUX_GAME_EXTRA})
+  set(GAME_C_FLAGS ${GAME_OPT} ${LINUX_BASE_FLAGS} -w ${GAME_EXTRA_FLAGS})
 
   add_library(monado_rt OBJECT ${RT_SOURCES})
-  target_compile_options(monado_rt PRIVATE ${LINUX_BASE_FLAGS} ${RT_WARN_FLAGS})
+  target_compile_options(monado_rt PRIVATE ${LINUX_RT_FLAGS} ${RT_WARN_FLAGS})
   target_include_directories(monado_rt PRIVATE ${LINUX_INCLUDES} third_party/smaa/Textures)
   target_compile_definitions(monado_rt PRIVATE "GAMELIB_ID=\"${GAMELIB_ID}\"" XCDE_GFX)
   target_link_libraries(monado_rt PRIVATE PkgConfig::DEPS)
-  # [XCDE] T-RUNTIME-O2: match Windows hot Vulkan/kernel/platform/collision -O2 list on Linux
-  set_source_files_properties(
-      runtime/nvn/vulkan/exec.c runtime/nvn/vulkan/textures.c runtime/nvn/vulkan/vkq.c
-      runtime/nvn/vulkan/device.c runtime/nvn/vulkan/post.c runtime/nvn/vulkan/temporal.c
-      runtime/nvn/cmdbuf.c runtime/nvn/objects.c
-      runtime/kernel.c runtime/dispatch.c runtime/platform/linux.c runtime/hle/collision_bvh.c
-      PROPERTIES COMPILE_OPTIONS -O2)
 
   add_library(monado_ui OBJECT ${UI_SOURCES} runtime/nvn/vulkan/dlss.cpp runtime/nvn/vulkan/vma.cpp)
-  target_compile_options(monado_ui PRIVATE ${LINUX_FLAGS} -std=c++17)
+  target_compile_options(monado_ui PRIVATE ${LINUX_RT_FLAGS} -w -std=c++17)
   target_include_directories(monado_ui PRIVATE ${LINUX_INCLUDES} ${IMGUI} ${IMGUI}/backends third_party/streamline/include
                              runtime/nvn/vulkan)
   target_compile_definitions(monado_ui PRIVATE "GAMELIB_ID=\"${GAMELIB_ID}\"")
@@ -286,16 +285,12 @@ else()
   set(GAME_LINK_LIBS PkgConfig::DEPS Threads::Threads ${CMAKE_DL_LIBS} m)
   find_package(Threads REQUIRED)
   set(GAME_LINK_OPTIONS -rdynamic)
-  if(MONADO_THINLTO)
-    list(APPEND GAME_LINK_OPTIONS -flto=thin -fuse-ld=lld)
-  endif()
   set(GAME_NAME monado)
   set(GAME_OBJECTS $<TARGET_OBJECTS:monado_rt> $<TARGET_OBJECTS:monado_ui>)
 
   # tools/launcher/build_linux.sh
   set(LAUNCHER_NAME monado-launcher)
   set(LAUNCHER_FLAGS -O2 ${MARCH} -std=c++17 -D_GNU_SOURCE)
-  set(LAUNCHER_WARN_FLAGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-sign-compare -Wno-format-security)
   set(LAUNCHER_LIBS PkgConfig::LAUNCHER_DEPS ${CMAKE_DL_LIBS})
   set(LAUNCHER_LINK_OPTIONS)
 

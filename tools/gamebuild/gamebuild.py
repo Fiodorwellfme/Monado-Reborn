@@ -110,7 +110,8 @@ def describe_compiler(resources, out, link, log):
     if os.name == 'nt':
         note(log, f'Control Flow Guard in this process: {control_flow_guard()}')
     note(log, f'ZIG_LIB_DIR={env.get("ZIG_LIB_DIR", "(unset)")} ZIG_GLOBAL_CACHE_DIR={env["ZIG_GLOBAL_CACHE_DIR"]} '
-              f'link: {"prebuilt C runtime" if link.get("lld") else "zig cc"}')
+              f'link: {"prebuilt C runtime" if link.get("lld") else "zig cc"} '
+              f'host ISA: {" ".join(local_isa_flags()) or "baseline"}')
     for args in (['version'], ['env']):
         try:
             result = run_tool([str(compiler)] + args, env, log, f'zig {args[0]}', 120)
@@ -417,11 +418,12 @@ def report(out, phase, done, total, text='', fraction=None):
 
 
 def fingerprint(dump, resources, link):
-    """Everything a rebuild depends on: the generator/ABI id, the dump and the link inputs."""
+    """Everything a rebuild depends on: the generator/ABI id, the dump, host ISA flags and the link inputs."""
     import hashlib
     h = hashlib.sha256()
     h.update((resources / 'gamelib-id.txt').read_text(encoding='utf-8').strip().encode())
     h.update(json.dumps(link, sort_keys=True).encode())
+    h.update(' '.join(local_isa_flags()).encode())
     package = nup_package(dump)
     for name, relative in (('main', 'exefs/main'), ('sdk', 'exefs/sdk')):
         if package:  # (a package copied or rebuilt with the same modules needs no new build: their size and build id)
@@ -561,8 +563,15 @@ def local_isa_flags():
                     break
         except OSError:
             pass
-    if os.environ.get('MONADO_GAMEBUILD_THINLTO') == '1':
-        flags.append('-flto=thin')
+    elif sys.platform == 'win32':
+        try:
+            import ctypes
+            # PF_AVX2_INSTRUCTIONS_AVAILABLE (40): every x86-64 CPU with AVX2 (Haswell+/Excavator+/Zen+)
+            # also supports FMA3, BMI1, BMI2 and LZCNT. Avoids raw CPUID execution (CFG / GitHub #104).
+            if ctypes.windll.kernel32.IsProcessorFeaturePresent(40):
+                flags.extend(['-mfma', '-mbmi', '-mbmi2', '-mlzcnt'])
+        except (OSError, AttributeError):
+            pass
     _LOCAL_ISA_FLAGS = flags
     return _LOCAL_ISA_FLAGS
 
@@ -642,6 +651,9 @@ def compile_units(resources, out, link, jobs, log):
     total_cost = sum(costs.values()) or 1
     done = [0, 0]  # chunks, expected seconds
     progress_lock = threading.Lock()
+    import hashlib
+    unit_flags = list(link.get('guest_flags', [])) + local_isa_flags() + pgo_flags(resources, link)
+    flag_id = hashlib.sha256(' '.join(unit_flags).encode()).hexdigest()[:8]
     failures = []
 
     def finished(source, key):
@@ -654,12 +666,11 @@ def compile_units(resources, out, link, jobs, log):
         target = objects / source.parent.name / (source.stem + '.o')
         target.parent.mkdir(parents=True, exist_ok=True)
         key = source.relative_to(generated).as_posix()
-        signature = f'{sizes[source]} {int(source.stat().st_mtime)}'
+        signature = f'{sizes[source]} {int(source.stat().st_mtime)} {flag_id}'
         if previous.get(key) == signature and target.is_file():
             finished(source, key)
             return key, signature, target
-        command = ([str(compiler)] + list(link.get('compile', ['cc'])) + list(link.get('guest_flags', [])) +
-                   local_isa_flags() + pgo_flags(resources, link) +
+        command = ([str(compiler)] + list(link.get('compile', ['cc'])) + unit_flags +
                    [f'-I{item}' for item in include] + ['-c', str(source), '-o', str(target)])
         result = run_tool(command, compiler_env(resources, out, link), log, f'compile {key}', COMPILE_TIMEOUT)
         if result.returncode != 0:
