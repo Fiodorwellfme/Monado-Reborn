@@ -14,6 +14,13 @@ Spanish on 2026-10-25) and `CONTRIBUTING.md` (the project rules, "constitution")
 
 ---
 
+## T284 — Enhanced bloom falloff
+
+- [x] T284 Tune the half-resolution Enhanced filters against the Original sampling grid and bake the
+  approved radius and spread values into the renderer. Req: Art. IV, V, VIII and X.
+  Done when: the Vulkan source contract verifies the fixed tuning and the deterministic field route
+  captures Enhanced Bloom. See [development changelog](CHANGELOG.md#2026-11-30--t284-enhanced-bloom-falloff).
+
 ## T283 — Enhanced bloom
 
 - [x] T283 Add live Off, Original and Enhanced bloom modes, half-resolution Enhanced bloom with overlapping
@@ -1889,3 +1896,10 @@ Detalle: `docs/PERFORMANCE_UI.md`. Evidencia: `docs/evidence/2026-11-04-performa
 - [x] T282 PR #247 final review: PLAY/precompile save pending settings before the runtime reads `xcde.ini`; clearing the
   cache removes loose `.spv` files and stale footer text and is disabled during a run; `XCDE_GLSL_DIR` is read as UTF-8
   and a file path there is treated as no override directory.
+
+## HDR10 output (T285)
+
+- [x] Add selectable HDR10 output, scene grading controls, and separate HUD luminance.
+- [x] Add launcher HDR toggle and preserve HDR settings when saving.
+- [ ] Verify HDR and temporal upscaling on additional HDR10 display and driver combinations.
+- [ ] Add HDR support to frame interpolation.

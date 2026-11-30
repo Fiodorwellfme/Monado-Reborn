@@ -333,3 +333,13 @@ and `audren:u` always downmixed to a 2-channel SDL stream.
   includes the shader override in the precompile signature.
 - `runtime/graphics_options.h`, `runtime/hle/graphics.c`, `runtime/ui/quality_controls.h`: preserve packed
   setting values and publish the live selection to the renderer.
+
+## T284 — Enhanced bloom falloff
+
+- `runtime/nvn/vulkan/bloom.h`, `exec.c`, `textures.c`, and `vk.h` implement the Original reference grid
+  and fixed tuning for Enhanced filtering. Original keeps the guest shader path.
+
+## T285 — HDR10 rendering
+
+- The Vulkan executor, image allocation, presentation, and temporal upscaling paths carry the HDR scene and composite the game HUD at a separate luminance. Frame interpolation remains SDR-only.
+- The settings loader, in-game graphics menu, and launcher expose and persist HDR settings.
