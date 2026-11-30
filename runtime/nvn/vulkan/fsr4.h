@@ -2,6 +2,9 @@
 #pragma once
 #include "fsr4_api.h"
 #include <stdbool.h>
+static inline bool fsr4_supports_output(uint32_t w, uint32_t h) {
+    return w > 0 && h > 0 && w <= 5120 && h <= 2880;
+}
 #if defined(__linux__) || defined(_WIN32)
 extern bool fsr4_device_ok;
 extern bool fsr4_fp8_ok;
