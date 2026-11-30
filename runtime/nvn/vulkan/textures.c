@@ -572,7 +572,7 @@ static bool hdr_float_input_wanted(const NvnTexture *t) {
     static int float_input = -1;
     if (float_input < 0) {
         const char *value = getenv("XCDE_HDR_FLOAT_INPUT");
-        float_input = value && atoi(value) != 0;
+        float_input = !value || atoi(value) != 0;
     }
     int pair_mode = vk_hdr_input_pair_mode();
     return (pair_mode < 0 ? float_input : pair_mode) &&
