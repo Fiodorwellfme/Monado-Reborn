@@ -49,3 +49,7 @@ The white rings use Layout layTex `667acba11fccef3f` / `2f27feadc02db328` with a
 ### Minimap location caption and battle timing prompt
 
 In frame 872740, the 56×56 moon sprite and the following Barren Moor glyph layers use the top-center anchor (`last_game.log`, lines 1323193–1323224). The minimap and clock use the top-right anchor. The location caption now shares the minimap anchor. The centered battle timing prompt combines a 224×224 backdrop sprite, the 384-index ring, and a 96×96 button sprite. All three used native size in `pass_872740_217.png` (lines 1324573–1324584) and now use the same center anchor.
+
+### Title-screen color grade at 1× render scale
+
+The title screen uses the **scene color grade and tone map** variant from post-processing section 66 (VS content `964ede7b65a2ef30`, FS content `dd4383c61188347e`). The fullscreen four-index draw samples four textures, including the scene in slot 1, with blending disabled. In the December 1 title-screen captures, `last_game.log` lines 3846–3853 show frame 2323 at 4K Ultra Performance. All inputs have unit scale and HUD Scale 80% shrinks the 1280×720 grade viewport to 1024×576, visible in `pass_2323_175.png`. Lines 6077–6084 show frame 2632 at 4K Performance, where the corresponding viewport fills 1920×1080 in `pass_2632_175.png`. The draw is now recognized as a scene composite even at 1×.

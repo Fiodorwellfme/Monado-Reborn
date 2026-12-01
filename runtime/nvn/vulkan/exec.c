@@ -9475,7 +9475,12 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
         bool fullscreen_quad = draw_inst <= 1 && r->x[2] <= 6 && st.viewport[0][0] == 0 && st.viewport[0][1] == 0 &&
                                st.viewport[0][2] >= st.rt.color[0]->width && st.viewport[0][3] >= st.rt.color[0]->height;
         // Only a full-target quad is allowed to fill the window; every other draw (panels, bars, menus) keeps the box.
-        bool reads_scene = fullscreen_quad && scene_read;
+        // The title-screen grade is a scene composite even when its inputs are at 1x.
+        // Match the fullscreen pass by program so HUD scaling cannot shrink its viewport.
+        bool title_scene_grade = fullscreen_quad && pr->fi->ntex == 4 &&
+            st.program->stages[0].code_hash == 0x964ede7b65a2ef30ull &&
+            st.program->stages[1].code_hash == 0xdd4383c61188347eull;
+        bool reads_scene = fullscreen_quad && (scene_read || title_scene_grade);
         bool fullscreen_fill = pr->fi->ntex == 0 && fullscreen_quad;
         // [XCDE] GitHub #243: untextured 2D UI quads (e.g. colored level bar fills in the Arts menu) share the full
         // 1280x720 viewport and the a685500922f4ead7 / a7e0523761a10e91 UI shader with the #183 warp/menu fade. Only
