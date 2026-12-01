@@ -63,14 +63,13 @@ static void hid_vibration(IpcReq *req) {
         input_rumble_offer_channel(right, right ? f[2] : f[0]);
         if (right) { if (f[0] > 0.0001f) input_rumble_offer_channel(false, f[0]); }
         else       { if (f[2] > 0.0001f) input_rumble_offer_channel(true, f[2]); }
-        // [XCDE][RUMBLE] full-session trace (was capped at 12, which only ever caught the idling zero sends)
-        if (nlog++ < 1200)
+        if (nlog++ < 12)
             LOG("[rumble] cmd %u: handle %#x (%s) lo %.3f hi %.3f f %.2f %.2f\n", req->cmd, handle,
                 right ? "right" : "left", f[0], f[2], f[1], f[3]);
         return;
     }
     // generic: VibrationValue quads for the single player we serve
-    if (nlog++ < 1200) LOG("[rumble] cmd %u: %d values | lo %.3f hi %.3f f %.2f %.2f\n", req->cmd, quads, f[0], f[2], f[1], f[3]);
+    if (nlog++ < 12) LOG("[rumble] cmd %u: %d values | lo %.3f hi %.3f f %.2f %.2f\n", req->cmd, quads, f[0], f[2], f[1], f[3]);
     input_rumble_offer(f[0], f[2]);
 }
 

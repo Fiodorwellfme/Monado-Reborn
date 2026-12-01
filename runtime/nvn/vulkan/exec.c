@@ -7891,7 +7891,8 @@ static XfbShadow *xsh_written(uint64_t base, uint64_t size, uint64_t at, uint64_
         s->base = base; s->size = size;
         nxsh++;
         xsh_copy(s, cb, base, size);  // (whole: already includes [at, at + n) written to gmem_buf)
-        LOG("[vk] transform feedback mirror %llx +%llu in device memory\n", (unsigned long long)base, (unsigned long long)size);
+        static int nlog;
+        if (nlog++ < 20) LOG("[vk] transform feedback mirror %llx +%llu in device memory\n", (unsigned long long)base, (unsigned long long)size);
         xsh_count(&xsh_n_made, "made");
         return s;
     }

@@ -304,14 +304,15 @@ static uint8_t tex_scalable(const NvnTexture *t) {
     return 0;
 }
 // [XCDE] Cap scaling on sub-full-res 16:9 post-process targets (<= 640x360: bloom, SSAO/TSSAO, godrays, SSR, DoF blur).
-// At 4K (3x) these low-frequency passes otherwise run at 9x pixel count (~30% of total GPU time on RADV). Default cap
-// [XCDE] T283: Half-res (<=640x360) defaults to a 1.25x cap. Quarter-res follows the render scale by default.
-// XCDE_SUBRES_SCALE_CAP and XCDE_QRES_SCALE_CAP override these defaults; 0 means uncapped.
+// [XCDE] T283: Half-res (<=640x360) defaults to a 2.0x integer cap (1280x720): avoids the coarse fractional-scale
+// shadow/grass haloing and flicker seen at 1.25x while keeping 4K half-res pixel count at 44% of uncapped.
+// Quarter-res follows the render scale by default. XCDE_SUBRES_SCALE_CAP and XCDE_QRES_SCALE_CAP override these
+// defaults; 0 means uncapped.
 static float subres_scale_cap(void) {
     static float cap = -1.0f;
     if (cap < 0.0f) {
         const char *e = getenv("XCDE_SUBRES_SCALE_CAP");
-        cap = e ? strtof(e, NULL) : 1.25f;
+        cap = e ? strtof(e, NULL) : 2.0f;
         if (cap < 0.0f) cap = 0.0f;
         LOG("[vk] sub-res post-process scale cap: %.2fx%s\n", cap, cap == 0.0f ? " (uncapped)" : "");
     }
