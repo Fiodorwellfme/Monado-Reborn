@@ -8057,6 +8057,14 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
     if (!st.ubuf[0][0].addr || st.ubuf[0][0].size < 32) return false;
     const float *m = (const float *)(uintptr_t)st.ubuf[0][0].addr;
     float lx0 = 0, ly0 = 0, lx1 = 0, ly1 = 0;
+    if (indexed && r->x[0] == 4 && count == 384 && inst == 1 && ntex == 1 &&
+        vs == 0x667acba11fccef3full && fs == 0xb46dac89bce794eaull &&
+        tex_wh[1][0][0] == 32 && tex_wh[1][0][1] == 32 &&
+        (st.color_state[0] & 1) && st.blend[0][1] == 5 && st.blend[0][2] == 6) {
+        *ax = 0.5f * fw;
+        *ay = 0.5f * fh;
+        return true;
+    }
     bool layout_text = vs == 0x1ab787fcb8842a77ull || vs == 0xebabf577426310baull ||
                        vs == 0x6e9cb8abbdb6526aull;
     bool glyph_text = inst >= 1 && inst <= 4096 && st.nattrib > 2 && (st.attrib[2] & 0xFF) == 0x2e;
@@ -8117,6 +8125,15 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
             *ay = fh;
             return true;
         }
+    }
+    // The timing prompt's background and button share the ring's center.
+    if (have_box && sprite && indexed && r->x[0] == 4 && count == 6 && inst == 1 &&
+        sprite_w == sprite_h && (sprite_w == 224 || sprite_w == 96) &&
+        fabsf(box[0] + box[2] - fw) < 0.04f * fw &&
+        fabsf(box[1] + box[3] - fh) < 0.04f * fh) {
+        *ax = 0.5f * fw;
+        *ay = 0.5f * fh;
+        return true;
     }
     if (have_box && affinity_portrait_frame == frame && sprite && indexed &&
         r->x[0] == 4 && count == 6 && inst == 1 && sprite_w == 32 && sprite_h == 32 &&
@@ -8250,6 +8267,20 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         minimap_left = box[0];
         minimap_bottom = box[3];
     }
+    // The day/night icon and location name can sit below the minimap bounds.
+    static uint64_t minimap_caption_frame = UINT64_MAX;
+    bool caption_bounds = box[0] >= 0.80f * fw && box[2] <= 1.02f * fw &&
+                          box[1] >= 0.18f * fh && box[3] <= 0.34f * fh;
+    bool caption_icon = minimap_frame == frame && caption_bounds && sprite &&
+                        indexed && r->x[0] == 4 && count == 6 && inst == 1 &&
+                        sprite_w == 56 && sprite_h == 56;
+    if (caption_icon) minimap_caption_frame = frame;
+    if (caption_icon || (minimap_caption_frame == frame && caption_bounds && layout_text && glyph_text)) {
+        *ax = fw;
+        *ay = 0;
+        return true;
+    }
+    minimap_caption_frame = UINT64_MAX;
     if (minimap_frame == frame) {
         if (box[0] >= minimap_left - 0.015f * fw && box[2] <= fw + 0.025f * fw &&
             box[1] >= -0.04f * fh && box[3] <= minimap_bottom + 0.045f * fh) {
