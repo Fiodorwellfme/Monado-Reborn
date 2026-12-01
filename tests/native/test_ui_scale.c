@@ -92,6 +92,13 @@ int main(void) {
         int n = k % 2 ? 4 : 6;
         for (int i = 0; i < n; i++) assert(sc[i] && px[i] == 0 && py[i] == 0);
     }
+    // Party HUD pieces recorded in f->cur[] let adjacent elements past 0.18*W chain to (0, 0).
+    const float party_ext[][4] = {
+        {24, 140, 216, 172}, {222, 144, 270, 168},
+    };
+    frame(party_ext, 2, px, py);
+    assert(sc[0] && px[0] == 0 && py[0] == 0);
+    assert(sc[1] && px[1] == 0 && py[1] == 0);
 
     const float glyph_m[8] = {1.4f, 0, -0.2f, 0, 0, -1.6f, 1.3f, 0};
     float gx_bounds[2], gy_bounds[2];
