@@ -3028,12 +3028,16 @@ typedef struct {
     uint8_t gpu_cull_transform_attr;
     bool material_source, material_tried, vertex_translated, fragment_translated;
     enum {
-        FEEDBACK_UNRECOGNIZED, FEEDBACK_PROJECTED_MATERIAL, FEEDBACK_PROJECTED_SURFACE, FEEDBACK_PROJECTED_DETAIL
+        FEEDBACK_UNRECOGNIZED, FEEDBACK_PROJECTED_MATERIAL, FEEDBACK_PROJECTED_SURFACE, FEEDBACK_PROJECTED_DETAIL,
+        FEEDBACK_PROJECTED_BOUNDS_ONLY,  // [XCDE] T-FB-BOUNDS: own-pixel reads (bounded copies), resolution kept
+        FEEDBACK_PROJECTED_BOUNDS_ONLY2
     } projected_feedback;
     uint64_t feedback_filtered, feedback_checked;
     VkShaderModule material_vs, material_fs;
     VkDescriptorSetLayout material_set;
     VkPipelineLayout material_layout;
+    VkPipelineLayout bounds_layout;  // [XCDE] T-FB-BOUNDS: set 0 as the program's, set 1 the bounds buffer
+    uint32_t fbb_copies, fbb_shared;  // [XCDE] T-FB-BOUNDS: its draws that took snapshots / could have shared an earlier one
 } Prog;
 
 static VkPipelineLayout make_layout(Prog *p, int nsets, VkShaderStageFlags s0, VkShaderStageFlags s1) {
@@ -3472,7 +3476,7 @@ static void compile_program(void *arg) {
     // These shader pairs forward clip XYW (v5, v3 and v6 respectively) and only
     // read the feedback textures at the resulting projected screen position.
     if (p->vertex_translated && p->fragment_translated && !p->gi &&
-        (p->fi->ntex == 9 || p->fi->ntex == 4 || p->fi->ntex == 7)) {
+        (p->fi->ntex == 9 || p->fi->ntex == 4 || p->fi->ntex == 7 || p->fi->ntex == 10 || p->fi->ntex == 13)) {
         uint64_t fragment = hmix(0xcbf29ce484222325ull, fs_src, strlen(fs_src));
         if (fragment == 0x10b95fe839df0f23ull &&
             hmix(0xcbf29ce484222325ull, vs_src, strlen(vs_src)) == 0x4e5602b7efd4b5d2ull)
@@ -3483,6 +3487,15 @@ static void compile_program(void *arg) {
         else if (fragment == 0x7bc497db9c9c3d79ull &&
                  hmix(0xcbf29ce484222325ull, vs_src, strlen(vs_src)) == 0xa3cd03d38a728e6bull)
             p->projected_feedback = FEEDBACK_PROJECTED_DETAIL;
+        // (Banquet Hall character material, vs 72d95b7400 / fs 72d95b7b00: v7 = gl_Position; t5/t7/t8/t9 read at
+        // v7.xy / v7.w * (0.5, -0.5) + 0.5 - the pixel itself)
+        else if (fragment == 0xaa60078e9f0440d1ull &&
+                 hmix(0xcbf29ce484222325ull, vs_src, strlen(vs_src)) == 0x3ca5bfaeac5a886bull)
+            p->projected_feedback = FEEDBACK_PROJECTED_BOUNDS_ONLY;
+        // (the same with vs 72d95b9c00 / fs 72d95ba300: v8 = gl_Position; t9..t12 read at v8.xy / v8.w * (0.5, -0.5) + 0.5)
+        else if (fragment == 0x5e768a8c3bd7d52eull &&
+                 hmix(0xcbf29ce484222325ull, vs_src, strlen(vs_src)) == 0xe775ef3e56dfaeccull)
+            p->projected_feedback = FEEDBACK_PROJECTED_BOUNDS_ONLY2;
     }
     if (p->gpu_cull_transform_attr) {
         static _Atomic bool logged;
@@ -4014,6 +4027,8 @@ typedef struct {
     bool depth_pipe_tried;
     VkPipeline material_pipe;
     bool material_pipe_tried;
+    VkPipeline bounds_pipe;          // [XCDE] T-FB-BOUNDS: same vertex stage and state, a fragment stage that records bounds
+    bool bounds_tried;
     uint64_t t_new, t_b0, t_b1;  // [XCDE] build-wait log: asked for / build started / ended (ns)
     uint8_t how, libs_new;       // 1 whole from the disk cache, 2 linked, 3 whole compile; libraries built for it (bit = kind)
                                  // (how: + 0x80 prewarmed, + 0x40 its optimized pipeline waits for its first draw - T218)
@@ -4496,7 +4511,7 @@ static void gpl_optimize_(void *arg) {
 // cache, or linked: ~0.3 ms) - and an area's loading screen prewarms its pipelines anyway.
 static uint64_t stat_pipe_evicted, stat_pipe_rebuilt;
 static uint32_t pipe_live;  // (ready or building: not evicted)
-static struct { VkPipeline p, depth, material; uint64_t seq; void *libs[4]; } *pe_dead;
+static struct { VkPipeline p, depth, material, bounds; uint64_t seq; void *libs[4]; } *pe_dead;
 static size_t pe_ndead, pe_cap;
 static int pe_cmp(const void *a, const void *b) {
     uint64_t x = (*(Pipe *const *)a)->last_used, y = (*(Pipe *const *)b)->last_used;
@@ -4561,6 +4576,7 @@ static void pipe_evict(void) {  // (render thread, post-present)
                 vkDestroyPipeline(g_vk.dev, pe_dead[i].p, NULL);
                 if (pe_dead[i].depth) vkDestroyPipeline(g_vk.dev, pe_dead[i].depth, NULL);
                 if (pe_dead[i].material) vkDestroyPipeline(g_vk.dev, pe_dead[i].material, NULL);
+                if (pe_dead[i].bounds) vkDestroyPipeline(g_vk.dev, pe_dead[i].bounds, NULL);
                 libs_release(pe_dead[i].libs);
                 destroyed++;
             } else pe_dead[k++] = pe_dead[i];
@@ -4630,6 +4646,7 @@ static void pipe_evict(void) {  // (render thread, post-present)
         pe_dead[pe_ndead].p = c[i]->pipe;
         pe_dead[pe_ndead].depth = c[i]->depth_pipe;
         pe_dead[pe_ndead].material = c[i]->material_pipe;
+        pe_dead[pe_ndead].bounds = c[i]->bounds_pipe;
         memcpy(pe_dead[pe_ndead].libs, c[i]->libs, sizeof c[i]->libs);
         memset(c[i]->libs, 0, sizeof c[i]->libs);
         pe_dead[pe_ndead++].seq = seq;
@@ -4638,6 +4655,8 @@ static void pipe_evict(void) {  // (render thread, post-present)
         c[i]->depth_pipe_tried = false;
         c[i]->material_pipe = VK_NULL_HANDLE;
         c[i]->material_pipe_tried = false;
+        c[i]->bounds_pipe = VK_NULL_HANDLE;
+        c[i]->bounds_tried = false;
         atomic_store(&c[i]->state, 3);
     }
     free(c);
@@ -4806,8 +4825,15 @@ static uint64_t dump_fs_want(void) {
     if (!init) { init = 1; const char *e = getenv("XCDE_DUMP_FS_HASH"); w = e && *e ? strtoull(e, NULL, 16) : 0; }
     return w;
 }
+static VkResult pipeline_whole_variant_ex(const PipeKey *k, VkPipelineCreateFlags flags, bool depth_only, bool materials,
+                                          VkShaderModule fs_over, VkPipelineLayout layout_over, VkPipeline *out);
 static VkResult pipeline_whole_variant(const PipeKey *k, VkPipelineCreateFlags flags,
                                        bool depth_only, bool materials, VkPipeline *out) {
+    return pipeline_whole_variant_ex(k, flags, depth_only, materials, VK_NULL_HANDLE, VK_NULL_HANDLE, out);
+}
+// (fs_over / layout_over: another fragment stage and layout with the same vertex stage and state - T-FB-BOUNDS)
+static VkResult pipeline_whole_variant_ex(const PipeKey *k, VkPipelineCreateFlags flags, bool depth_only, bool materials,
+                                          VkShaderModule fs_over, VkPipelineLayout layout_over, VkPipeline *out) {
     VkPipelineShaderStageCreateInfo stages[3] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
          .module = materials ? k->prog->material_vs : k->prog->vs, .pName = "main"},
@@ -4815,7 +4841,7 @@ static VkResult pipeline_whole_variant(const PipeKey *k, VkPipelineCreateFlags f
     uint32_t nstages = k->prog->gs ? 2 : 1;
     if (!k->raster_discard && !depth_only)
         stages[nstages++] = (VkPipelineShaderStageCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-            .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = materials ? k->prog->material_fs : k->prog->fs, .pName = "main"};
+            .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs_over ? fs_over : materials ? k->prog->material_fs : k->prog->fs, .pName = "main"};
     VkVertexInputAttributeDescription va[32];
     VkVertexInputBindingDescription vb[17];
     VkVertexInputBindingDivisorDescriptionEXT vd[17];
@@ -4869,7 +4895,7 @@ static VkResult pipeline_whole_variant(const PipeKey *k, VkPipelineCreateFlags f
                                        .pStages = stages, .pVertexInputState = &vi, .pInputAssemblyState = &ia, .pViewportState = &vs,
                                        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
                                        .pColorBlendState = &cb, .pDynamicState = &dy,
-                                       .layout = materials ? k->prog->material_layout : k->prog->layout, .flags = flags};
+                                       .layout = layout_over ? layout_over : materials ? k->prog->material_layout : k->prog->layout, .flags = flags};
     // [VEGA-FIX] amdvlk64.dll (Vega iGPU, Windows) died here with an integer divide by zero (c0000094) in its shader
     // compiler and the whole game closed. The call is guarded: that pipeline just fails (its draws are skipped like
     // any program that failed to build) and its key is logged, to find out which state the driver chokes on.
@@ -5454,6 +5480,8 @@ typedef struct {
     uint64_t tracked_writes;
     uint32_t view_gen;
     VkImageView view;            // identity 2D view of copy, valid while view_gen == vk_view_gen
+    bool region_only;            // [XCDE] T-FB-BOUNDS: only the drawing's screen bounds were copied (no reuse by others)
+    bool storage;                // [XCDE] T-FB-BOUNDS: created with storage usage (a compute copy can write it)
 } Snap;
 static Snap snaps[16];
 static int nsnaps;
@@ -5560,6 +5588,17 @@ static VkExtent2D snapshot_extent(const TexBackend *src, bool projected_feedback
     return (VkExtent2D){(src->width + 1) / 2, (src->height + 1) / 2};
 }
 
+// [XCDE] T-FB-BOUNDS switch (see the section after snapshot_view)
+static int fbb_mode = -1;
+static bool fbb_on(void) {
+    if (fbb_mode < 0) {
+        const char *e = getenv("XCDE_FB_BOUNDS");
+        VkPhysicalDeviceFeatures pf;
+        vkGetPhysicalDeviceFeatures(g_vk.phys, &pf);  // (device.c enables both whenever the GPU has them)
+        fbb_mode = (!e || atoi(e) != 0) && pf.shaderStorageImageWriteWithoutFormat && pf.fragmentStoresAndAtomics;
+    }
+    return fbb_mode;
+}
 static TexBackend *snapshot_image(NvnTexture *t, TexBackend *src, VkExtent2D extent) {
     Snap *s = NULL;
     for (int i = 0; i < nsnaps; i++) if (snaps[i].key == t) s = &snaps[i];
@@ -5582,6 +5621,16 @@ static TexBackend *snapshot_image(NvnTexture *t, TexBackend *src, VkExtent2D ext
                                 .samples = (VkSampleCountFlagBits)src->samples, .tiling = VK_IMAGE_TILING_OPTIMAL,
                                 .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        s->storage = false;
+        if (fbb_on() && src->samples == 1 && src->aspect == VK_IMAGE_ASPECT_COLOR_BIT &&
+            (src->format == VK_FORMAT_R8G8B8A8_UNORM || src->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32)) {
+            VkImageFormatProperties props;
+            if (vkGetPhysicalDeviceImageFormatProperties(g_vk.phys, ci.format, ci.imageType, ci.tiling,
+                    ci.usage | VK_IMAGE_USAGE_STORAGE_BIT, ci.flags, &props) == VK_SUCCESS) {
+                ci.usage |= VK_IMAGE_USAGE_STORAGE_BIT;  // (T-FB-BOUNDS: the bounded compute copy writes it)
+                s->storage = true;
+            }
+        }
         // RADV copies these large G-buffer formats faster into images created
         // with color-attachment usage. The snapshot still uses the exact transfer
         // copy, with the same contents and visibility scope for cliff batching.
@@ -5625,6 +5674,309 @@ static VkImageView snapshot_view(Snap *s) {
         s->view_gen = vk_view_gen;
     }
     return s->view;
+}
+
+// ================================================================== [XCDE] T-FB-BOUNDS
+// The projected character materials (Prog.projected_feedback) read their feedback snapshots only at the fragment's own
+// projected screen position (MATERIAL: t4/t6/t7/t8 at clip v5.xy / v5.w * (0.5, -0.5) + 0.5, the pixel itself), so a
+// copy of the whole 4K target (two batches a frame in Banquet Hall, 0.25 + 0.11 ms) serves a draw that covers a small
+// part of the screen. The copy is bounded on the GPU instead (XCDE_FB_BOUNDS=0: whole copies as before):
+//  1. the reader draw runs once more inside its pass with a fragment stage that records the bounding box of its
+//     rasterized fragments (subgroup min / max, one atomic per subgroup) and discards (no colour / depth / stencil write);
+//  2. the pass ends; a one-thread dispatch turns the box (plus FB_MARGIN pixels for the filter footprint, even-aligned)
+//     into indirect dispatch sizes; one compute copy per snapshot writes only that box (half-resolution: the same 2x2
+//     average as the linear blit);
+//  3. the draw is recorded again (fbb_replay): it binds the now-copied snapshots and draws as before.
+// A bounded snapshot serves only that draw (Snap.region_only): later reads, the fast draw path, MDI and cliff batches
+// copy again or stay per draw. So a program whose draws mostly share one whole copy per visibility epoch (Banquet Hall:
+// ~60 draws of fs 72d95ba300 read one copy) keeps the whole copy (Prog.fbb_shared / fbb_copies); bounding each of
+// those draws cost a pass break apiece, 173 -> 148 fps. Banquet Hall, user ini, 4K, two runs each: 174.0 / 173.1 ->
+// 176.7 / 177.9 fps, GPU 5.25 -> 5.15 ms/f (two 0.25 + 0.11 ms whole copies become ~0.01 ms bounded ones).
+#define FBB_SLOT 256u     // (bytes per box: minStorageBufferOffsetAlignment is at most 256)
+#define FBB_SLOTS 256u
+#define FB_MARGIN 8u
+struct FbbPend { NvnTexture *t; TexBackend *src, *dst; Snap *snap; int si; VkPipelineStageFlags2 dst_stages; };
+static struct FbbPend fbb_pend[9];
+static int fbb_np;
+static bool fbb_replay, fbb_region_bound;
+static uint64_t fbb_stat_draws, fbb_stat_copies, fbb_stat_fallback;
+static VkDescriptorSetLayout fbb_fs_set, fbb_cs_set;
+static VkPipelineLayout fbb_cs_layout;
+static VkPipeline fbb_prep_pipe, fbb_copy_pipe;
+static VkShaderModule fbb_fs_module;
+static VkSampler fbb_linear;
+static struct { VkBuffer buf; VmaAllocation mem; uint64_t seq; uint32_t used; } fbb_arena[SUBS];
+
+static const char fbb_fs_glsl[] =
+    "#version 450\n"
+    "#extension GL_KHR_shader_subgroup_basic : require\n"
+    "#extension GL_KHR_shader_subgroup_arithmetic : require\n"
+    "layout(set = 1, binding = 0, std430) buffer B { uint b[]; };\n"
+    "void main() {\n"
+    "    uvec2 p = uvec2(max(gl_FragCoord.xy, vec2(0.0)));\n"
+    "    uvec2 lo = subgroupMin(p), hi = subgroupMax(p);\n"
+    "    if (subgroupElect()) {\n"
+    "        atomicMin(b[0], lo.x); atomicMin(b[1], lo.y); atomicMax(b[2], hi.x); atomicMax(b[3], hi.y);\n"
+    "    }\n"
+    "    discard;\n"
+    "}\n";
+// box words: 0..3 min x, min y, max x, max y (pixels); 4..7 the copy box x0, y0, x1, y1 (even); 8..10 full-resolution
+// dispatch, 11..13 half-resolution dispatch (8x8 groups)
+static const char fbb_prep_glsl[] =
+    "#version 450\n"
+    "layout(local_size_x = 1) in;\n"
+    "layout(set = 0, binding = 0, std430) buffer B { uint b[]; };\n"
+    "layout(push_constant) uniform P { uint w, h, margin; } pc;\n"
+    "void main() {\n"
+    "    uint x0 = 0u, y0 = 0u, x1 = 0u, y1 = 0u;\n"
+    "    if (b[2] >= b[0] && b[3] >= b[1]) {\n"
+    "        x0 = (b[0] > pc.margin ? b[0] - pc.margin : 0u) & ~1u;\n"
+    "        y0 = (b[1] > pc.margin ? b[1] - pc.margin : 0u) & ~1u;\n"
+    "        x1 = min((min(b[2] + 1u + pc.margin, pc.w) + 1u) & ~1u, pc.w);\n"
+    "        y1 = min((min(b[3] + 1u + pc.margin, pc.h) + 1u) & ~1u, pc.h);\n"
+    "        if (x1 <= x0 || y1 <= y0) { x0 = y0 = x1 = y1 = 0u; }\n"
+    "    }\n"
+    "    b[4] = x0; b[5] = y0; b[6] = x1; b[7] = y1;\n"
+    "    uint wx = x1 - x0, wy = y1 - y0;\n"
+    "    b[8] = (wx + 7u) / 8u; b[9] = (wy + 7u) / 8u; b[10] = 1u;\n"
+    "    b[11] = (wx / 2u + 7u) / 8u; b[12] = (wy / 2u + 7u) / 8u; b[13] = 1u;\n"
+    "}\n";
+static const char fbb_copy_glsl[] =
+    "#version 450\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0, std430) readonly buffer B { uint b[]; };\n"
+    "layout(set = 0, binding = 1) uniform sampler2D src;\n"
+    "layout(set = 0, binding = 2) uniform writeonly image2D dst;\n"
+    "layout(push_constant) uniform P { uint w, h, margin, half_; } pc;\n"
+    "void main() {\n"
+    "    uvec2 g = gl_GlobalInvocationID.xy;\n"
+    "    if (pc.half_ != 0u) {\n"
+    "        uvec2 q = uvec2(b[4], b[5]) / 2u + g;\n"
+    "        if (q.x * 2u >= b[6] || q.y * 2u >= b[7]) return;\n"
+    "        vec2 uv = (vec2(q) * 2.0 + 1.0) / vec2(float(pc.w), float(pc.h));\n"
+    "        imageStore(dst, ivec2(q), textureLod(src, uv, 0.0));\n"
+    "    } else {\n"
+    "        uvec2 p = uvec2(b[4], b[5]) + g;\n"
+    "        if (p.x >= b[6] || p.y >= b[7]) return;\n"
+    "        imageStore(dst, ivec2(p), texelFetch(src, ivec2(p), 0));\n"
+    "    }\n"
+    "}\n";
+
+static VkPipeline fbb_compute(const char *src, const char *name) {
+    size_t words;
+    uint32_t *code = vk_glsl_to_spirv(src, STAGE_COMPUTE, name, &words);
+    if (!code) return VK_NULL_HANDLE;
+    VkShaderModule m = vk_module(code, words);
+    free(code);
+    if (!m) return VK_NULL_HANDLE;
+    VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                  .module = m, .pName = "main"}, .layout = fbb_cs_layout};
+    VkPipeline p = VK_NULL_HANDLE;
+    if (vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
+    vkDestroyShaderModule(g_vk.dev, m, NULL);
+    return p;
+}
+static bool fbb_init(void) {
+    static int ok = -1;
+    if (ok >= 0) return ok;
+    ok = 0;
+    VkDescriptorSetLayoutBinding fb = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+    VkDescriptorSetLayoutCreateInfo fci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &fb};
+    VkDescriptorSetLayoutBinding cb[3] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+                                          {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+                                          {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo cci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 3, .pBindings = cb};
+    if (vkCreateDescriptorSetLayout(g_vk.dev, &fci, NULL, &fbb_fs_set) != VK_SUCCESS ||
+        vkCreateDescriptorSetLayout(g_vk.dev, &cci, NULL, &fbb_cs_set) != VK_SUCCESS) goto fail;
+    VkPushConstantRange push = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+    VkPipelineLayoutCreateInfo lci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
+                                      .pSetLayouts = &fbb_cs_set, .pushConstantRangeCount = 1, .pPushConstantRanges = &push};
+    if (vkCreatePipelineLayout(g_vk.dev, &lci, NULL, &fbb_cs_layout) != VK_SUCCESS) goto fail;
+    fbb_prep_pipe = fbb_compute(fbb_prep_glsl, "feedback bounds prep");
+    fbb_copy_pipe = fbb_compute(fbb_copy_glsl, "feedback bounds copy");
+    size_t words;
+    uint32_t *code = vk_glsl_to_spirv(fbb_fs_glsl, STAGE_FRAGMENT, "feedback bounds fs", &words);
+    if (code) { fbb_fs_module = vk_module(code, words); free(code); }
+    VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_LINEAR,
+        .minFilter = VK_FILTER_LINEAR, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+        .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = 0};
+    if (vkCreateSampler(g_vk.dev, &si, NULL, &fbb_linear) != VK_SUCCESS) fbb_linear = VK_NULL_HANDLE;
+    if (!fbb_prep_pipe || !fbb_copy_pipe || !fbb_fs_module || !fbb_linear) goto fail;
+    ok = 1;
+    LOG("[vk] feedback bounds (T-FB-BOUNDS): on\n");
+    return true;
+fail:
+    LOG("[vk] feedback bounds (T-FB-BOUNDS): setup failed, whole copies as before\n");
+    return false;
+}
+// a zeroed-for-min/max box for this submission (initialised in its upload buffer, which runs first)
+static bool fbb_slot(VkBuffer *buf, VkDeviceSize *off) {
+    typeof(fbb_arena[0]) *a = &fbb_arena[cur_sub];
+    uint64_t seq = vk_pending_seq();
+    if (a->seq != seq) { a->used = 0; a->seq = seq; }
+    if (a->used == FBB_SLOTS) return false;
+    if (!a->buf) {
+        VkBufferCreateInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = FBB_SLOT * FBB_SLOTS,
+            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        if (vmaCreateBuffer(g_vk.vma, &info, &ai, &a->buf, &a->mem, NULL) != VK_SUCCESS) { a->buf = VK_NULL_HANDLE; return false; }
+    }
+    *buf = a->buf;
+    *off = (VkDeviceSize)a->used++ * FBB_SLOT;
+    VkCommandBuffer up = vk_upload_cmd();
+    vkCmdFillBuffer(up, *buf, *off, 8, 0xFFFFFFFFu);
+    vkCmdFillBuffer(up, *buf, *off + 8, FBB_SLOT - 8, 0);
+    return true;
+}
+// resolve_feedback: may these copies be bounded? (all colour, own-pixel projected reads, same even extent, storage)
+static bool fbb_eligible(const Prog *pr) {
+    if (!fbb_on() || fbb_replay || g_debug_frame || !pr->projected_feedback || pr->gi) return false;
+    // (a bounded snapshot serves one draw: a program whose draws mostly share one whole copy per epoch keeps it)
+    return pr->fbb_shared * 2 <= pr->fbb_copies;
+}
+// draw_: the bounds draw and the bounded copies, just before the reader's own draw call (in its pass, its state bound).
+// false: nothing recorded - the caller makes the snapshots whole again (fbb_fallback).
+static bool fbb_record(Pipe *pp, Prog *pr, VkCommandBuffer cb, bool use_index, uint32_t count, uint32_t inst,
+                       uint32_t first, uint32_t base_inst, uint32_t icount, int32_t base_vertex) {
+    if (!in_pass || !fbb_init()) return false;
+    uint32_t w = fbb_pend[0].src->width, h = fbb_pend[0].src->height;
+    for (int k = 0; k < fbb_np; k++) {
+        struct FbbPend *e = &fbb_pend[k];
+        if (e->src->width != w || e->src->height != h || !e->snap || !e->snap->storage) return false;
+    }
+    if ((w | h) & 1) return false;
+    if (!pr->bounds_layout) {
+        VkDescriptorSetLayout sl[2] = {pr->set_layout[0], fbb_fs_set};
+        VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 2, .pSetLayouts = sl};
+        if (vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &pr->bounds_layout) != VK_SUCCESS) { pr->bounds_layout = VK_NULL_HANDLE; return false; }
+    }
+    if (!pp->bounds_tried) {
+        pp->bounds_tried = true;
+        if (pipeline_whole_variant_ex(&pp->k, 0, false, false, fbb_fs_module, pr->bounds_layout, &pp->bounds_pipe) != VK_SUCCESS)
+            pp->bounds_pipe = VK_NULL_HANDLE;
+    }
+    if (!pp->bounds_pipe) return false;
+    VkBuffer buf;
+    VkDeviceSize off;
+    if (!fbb_slot(&buf, &off)) return false;
+    // 1. bounds draw (the reader's pass and state; only the fragment stage and its set differ)
+    if (g_gpuprof_frame) gp_mark(cb, "feedback bounds draw");
+    VkDescriptorSet fs = vk_alloc_set(fbb_fs_set);
+    VkDescriptorBufferInfo bi = {buf, off, FBB_SLOT};
+    VkWriteDescriptorSet wr = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = fs, .dstBinding = 0, .descriptorCount = 1,
+                               .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi};
+    vkUpdateDescriptorSets(g_vk.dev, 1, &wr, 0, NULL);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pp->bounds_pipe);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->bounds_layout, 1, 1, &fs, 0, NULL);
+    if (!use_index) vkCmdDraw(cb, count, inst, first, base_inst);
+    else vkCmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst);
+    vk_end_pass();
+    cb = vk_cmd();
+    // 2. box -> dispatch sizes; then the bounded copies
+    VkImageMemoryBarrier2 imb[18];
+    int ni = 0;
+    bool optimal = vk_optimal_layouts_on();
+    for (int k = 0; k < fbb_np; k++) {
+        struct FbbPend *e = &fbb_pend[k];
+        bool seen = false;
+        for (int j = 0; j < k; j++) seen |= fbb_pend[j].src == e->src;
+        if (!seen) {
+            VkImageLayout old = e->src->cur_layout ? e->src->cur_layout : VK_IMAGE_LAYOUT_GENERAL;
+            VkImageLayout nl = optimal && !e->src->has_storage ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+            imb[ni++] = (VkImageMemoryBarrier2){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT |
+                                (e->src->has_storage ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : 0),
+                .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT |
+                                 (e->src->has_storage ? VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT : 0),
+                .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, .dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                .oldLayout = old, .newLayout = nl, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = e->src->image,
+                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+            e->src->cur_layout = nl;
+        }
+        imb[ni++] = (VkImageMemoryBarrier2){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+            .srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                            VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, .dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = e->dst->image, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    }
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                           .srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                           .dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb,
+                           .imageMemoryBarrierCount = (uint32_t)ni, .pImageMemoryBarriers = imb};
+    vkCmdPipelineBarrier2(cb, &di);
+    if (g_gpuprof_frame) gp_mark(cb, "feedback bounded copies (%d)", fbb_np);
+    uint32_t pc[4] = {w, h, FB_MARGIN, 0};
+    VkDescriptorSet ps = vk_alloc_set(fbb_cs_set);
+    VkWriteDescriptorSet pw = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ps, .dstBinding = 0, .descriptorCount = 1,
+                               .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi};
+    vkUpdateDescriptorSets(g_vk.dev, 1, &pw, 0, NULL);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, fbb_prep_pipe);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, fbb_cs_layout, 0, 1, &ps, 0, NULL);
+    vkCmdPushConstants(cb, fbb_cs_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, pc);
+    vkCmdDispatch(cb, 1, 1, 1);
+    VkMemoryBarrier2 mb2 = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                            .srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                            .dstStageMask = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                            .dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT};
+    VkDependencyInfo di2 = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb2};
+    vkCmdPipelineBarrier2(cb, &di2);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, fbb_copy_pipe);
+    static const VkComponentMapping id = {0};
+    for (int k = 0; k < fbb_np; k++) {
+        struct FbbPend *e = &fbb_pend[k];
+        bool half = e->dst->width != e->src->width;
+        VkDescriptorSet cs = vk_alloc_set(fbb_cs_set);
+        VkDescriptorImageInfo si = {fbb_linear, vk_image_view(e->src, VK_IMAGE_VIEW_TYPE_2D, e->src->format, 0, 1, 0, 1, id,
+                                                              VK_IMAGE_ASPECT_COLOR_BIT), e->src->cur_layout};
+        VkDescriptorImageInfo di_ = {VK_NULL_HANDLE, snapshot_view(e->snap), VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet ws[3] = {
+            {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = cs, .dstBinding = 0, .descriptorCount = 1,
+             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi},
+            {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = cs, .dstBinding = 1, .descriptorCount = 1,
+             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &si},
+            {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = cs, .dstBinding = 2, .descriptorCount = 1,
+             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &di_}};
+        vkUpdateDescriptorSets(g_vk.dev, 3, ws, 0, NULL);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, fbb_cs_layout, 0, 1, &cs, 0, NULL);
+        pc[3] = half;
+        vkCmdPushConstants(cb, fbb_cs_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, pc);
+        vkCmdDispatchIndirect(cb, buf, off + (half ? 44 : 32));
+        fbb_stat_copies++;
+    }
+    ni = 0;
+    for (int k = 0; k < fbb_np; k++) {
+        struct FbbPend *e = &fbb_pend[k];
+        imb[ni++] = (VkImageMemoryBarrier2){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+            .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, .srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            .dstStageMask = e->dst_stages ? e->dst_stages : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            .dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = e->dst->image, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    }
+    VkDependencyInfo di3 = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = (uint32_t)ni, .pImageMemoryBarriers = imb};
+    vkCmdPipelineBarrier2(cb, &di3);
+    fbb_stat_draws++;
+    if ((fbb_stat_draws & 1023) == 0)
+        LOG("[fbbounds] %llu bounded draws, %llu bounded copies, %llu fell back to whole copies\n",
+            (unsigned long long)fbb_stat_draws, (unsigned long long)fbb_stat_copies, (unsigned long long)fbb_stat_fallback);
+    return true;
+}
+// the bounded path could not run: the snapshots are not valid (the replay copies them whole)
+static void fbb_fallback(void) {
+    for (int k = 0; k < fbb_np; k++) {
+        Snap *s = fbb_pend[k].snap;
+        if (s) { s->visibility = 0; s->frame = 0; s->region_only = false; }
+        snap_ok[fbb_pend[k].si] = false;
+        snap_ok_mask &= (uint8_t)~(1u << fbb_pend[k].si);
+    }
+    fbb_stat_fallback++;
 }
 
 // (debug frames) a depth image's depth values as a greyscale PGM, stretched over its own min..max
@@ -5992,11 +6344,13 @@ static bool feedback_identity_view(int stage, const ShaderTexture *tex, const Nv
 }
 
 static bool projected_feedback_binding(const Prog *program, int stage, int slot, const NvnTexture *texture) {
-    if (!program->projected_feedback || stage != 1 || (unsigned)slot >= 9 || naliases) return false;
-    static const int attachments[][9] = {
-        [FEEDBACK_PROJECTED_MATERIAL] = {-1, -1, -1, -1, 4, -1, 2, 0, 1},
-        [FEEDBACK_PROJECTED_SURFACE] = {4, 2, 0, 1, -1, -1, -1, -1, -1},
-        [FEEDBACK_PROJECTED_DETAIL] = {-1, -1, 4, -1, 2, 0, 1, -1, -1},
+    if (!program->projected_feedback || stage != 1 || (unsigned)slot >= 13 || naliases) return false;
+    static const int attachments[][13] = {
+        [FEEDBACK_PROJECTED_MATERIAL] = {-1, -1, -1, -1, 4, -1, 2, 0, 1, -1, -1, -1, -1},
+        [FEEDBACK_PROJECTED_SURFACE] = {4, 2, 0, 1, -1, -1, -1, -1, -1, -1, -1, -1, -1},
+        [FEEDBACK_PROJECTED_DETAIL] = {-1, -1, 4, -1, 2, 0, 1, -1, -1, -1, -1, -1, -1},
+        [FEEDBACK_PROJECTED_BOUNDS_ONLY] = {-1, -1, -1, -1, -1, 4, -1, 2, 1, 0, -1, -1, -1},
+        [FEEDBACK_PROJECTED_BOUNDS_ONLY2] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, 4, 2, 1, 0},
     };
     int color = attachments[program->projected_feedback][slot];
     return color >= 0 && color < st.rt.ncolor && st.rt.color[color] == texture &&
@@ -6055,7 +6409,8 @@ static bool feedback_binding_used(const Prog *program, int stage, int slot) {
 
 static VkExtent2D feedback_extent(Prog *program, int stage, int slot, const NvnTexture *texture,
                                   const TexBackend *source, const Snap *existing, bool cached, uint64_t frame) {
-    bool projected = cached && projected_feedback_binding(program, stage, slot, texture);
+    bool projected = cached && program->projected_feedback < FEEDBACK_PROJECTED_BOUNDS_ONLY &&
+                     projected_feedback_binding(program, stage, slot, texture);
     if (cached && existing && existing->visibility == feedback_visibility && existing->frame == frame &&
         existing->source_image == source->image && existing->copy.format == source->format &&
         !getenv("XCDE_FB_HALF_RES")) {
@@ -6094,6 +6449,8 @@ static bool resolve_feedback(Prog *pr, NvnTexture **out_tex) {
         LOG("[vk] colour self-feedback: %s\n", cache_self ? "visibility-scoped copies" : "native feedback reference");
     }
     nfeedback = 0;
+    fbb_np = 0;
+    fbb_region_bound = false;
     static int off = -1;
     if (off < 0) off = getenv("LARECOMP_NO_FEEDBACK") != NULL;
     if (off) return false;
@@ -6103,10 +6460,11 @@ static bool resolve_feedback(Prog *pr, NvnTexture **out_tex) {
         NvnTexture *t; TexBackend *src, *dst; Snap *snap; VkImageAspectFlags sa;
         VkPipelineStageFlags2 dst_stages; int si, idx;
         VkRect2D rect;
-        bool track, partial;
+        bool track, partial, proj;
     };
     struct FbPend pend[9];  // (nfeedback caps at 9 per call)
     int np = 0;
+    bool draw_shareable = false;
     uint32_t storage_mask = 0;  // colour attachments also bound as storage images: those need GENERAL
     if (__builtin_expect(pr->has_images, 0)) {
         for (int sg = 0; sg < 2; sg++)
@@ -6188,8 +6546,11 @@ static bool resolve_feedback(Prog *pr, NvnTexture **out_tex) {
                 existing->frame == frame && existing->source_image == src->image &&
                 existing->copy.width == extent.width && existing->copy.height == extent.height && existing->copy.format == src->format;
             bool clean = tracked && !existing->dirty.extent.width;
-            if (!nosnap && existing && (epoch_hit || clean || (!cached_color && si >= 0 && (snap_ok[si] || self_write)))) {
+            if (epoch_hit) draw_shareable = true;  // (T-FB-BOUNDS statistics: an earlier copy of this epoch exists)
+            if (!nosnap && existing && (!existing->region_only || fbb_replay) &&
+                (epoch_hit || clean || (!cached_color && si >= 0 && (snap_ok[si] || self_write)))) {
                 if (collect_stats) fb_snapshot_hits++;
+                if (existing->region_only) fbb_region_bound = true;  // (T-FB-BOUNDS: this draw only - no fast path / batch)
                 if (clean && !epoch_hit) {
                     fb_region_skips++;
                     existing->visibility = feedback_visibility;
@@ -6228,9 +6589,65 @@ static bool resolve_feedback(Prog *pr, NvnTexture **out_tex) {
                 rect = existing->dirty;
                 partial = true;
             }
-            pend[np++] = (struct FbPend){t, src, dst, snap, sa, sg_stage, si, nfeedback, rect, track, partial};
+            bool proj = cached_color && !partial && sa == VK_IMAGE_ASPECT_COLOR_BIT && projected_feedback_binding(pr, sg, i, t);
+            pend[np++] = (struct FbPend){t, src, dst, snap, sa, sg_stage, si, nfeedback, rect, track, partial, proj};
             feedback_tex[nfeedback] = t;  // (reserved: a second slot sampling t in this call must not queue another copy)
             feedback_view[nfeedback++] = VK_NULL_HANDLE;  // (filled by the flush below)
+        }
+    }
+    // [XCDE] T-FB-BOUNDS: copies of own-pixel projected reads wait for the draw call, which bounds them (fbb_record)
+    if (pr->projected_feedback && !fbb_replay && (np || draw_shareable)) {
+        if (draw_shareable) pr->fbb_shared++;
+        else pr->fbb_copies++;
+        if (pr->fbb_copies + pr->fbb_shared >= 512) { pr->fbb_copies /= 2; pr->fbb_shared /= 2; }
+    }
+    if (collect_stats && np && fbb_on() && !fbb_replay && !fbb_eligible(pr)) {
+        static uint64_t seen[16];
+        static int nseen;
+        bool known = false;
+        for (int k = 0; k < nseen; k++) known |= seen[k] == pr->code[1];
+        if (!known && nseen < 16) {
+            seen[nseen++] = pr->code[1];
+            LOG("[fbbounds] whole copies for fs %llx vs %llx: projected %d gs %d debug %d (%d copies) ntex %d hashes fs %016llx vs %016llx;",
+                (unsigned long long)pr->code[1], (unsigned long long)pr->code[0], (int)pr->projected_feedback, pr->gi != NULL,
+                (int)g_debug_frame, np, pr->fi->ntex,
+                pr->fragment_translated ? (unsigned long long)hmix(0xcbf29ce484222325ull, pr->fi->msl, strlen(pr->fi->msl)) : 0ull,
+                pr->vertex_translated ? (unsigned long long)hmix(0xcbf29ce484222325ull, pr->vi->msl, strlen(pr->vi->msl)) : 0ull);
+            for (int c = 0; c < st.rt.ncolor; c++)
+                for (int j = 0; j < pr->fi->ntex && j < 64; j++)
+                    if (st.rt.color[c] && shader_texture_object(1, &pr->fi->tex[j]) == st.rt.color[c]) LOG(" slot %d=c%d", j, c);
+            LOG("\n");
+        }
+    }
+    if (np && fbb_eligible(pr)) {
+        bool all = true;
+        for (int k = 0; k < np && all; k++)
+            all = pend[k].proj && pend[k].snap && pend[k].snap->storage && pend[k].src->samples == 1;
+        if (!all && collect_stats) {
+            static int nlog;
+            if (nlog++ < 8)
+                for (int k = 0; k < np; k++)
+                    LOG("[fbbounds] not bounded: copy %d proj %d storage %d samples %u has_storage %d\n", k, pend[k].proj,
+                        pend[k].snap ? pend[k].snap->storage : -1, pend[k].src->samples, pend[k].src->has_storage);
+        }
+        if (all) {
+            for (int k = 0; k < np; k++) {
+                struct FbPend *e = &pend[k];
+                fbb_pend[k] = (struct FbbPend){e->t, e->src, e->dst, e->snap, e->si, e->dst_stages};
+                e->snap->visibility = feedback_visibility;
+                e->snap->frame = frame;
+                e->snap->source_image = e->src->image;
+                e->snap->dirty = (VkRect2D){0};
+                e->snap->tracked_writes = 0;
+                e->snap->region_only = true;
+                feedback_tex[e->idx] = e->t;
+                feedback_view[e->idx] = snapshot_view(e->snap);
+                snap_ok[e->si] = true;
+                snap_ok_mask |= (uint8_t)(1u << e->si);
+            }
+            fbb_np = np;
+            fbb_region_bound = true;
+            np = 0;
         }
     }
     // [XCDE] v12 (plan B, #7): flush of the pending copies: one end of pass and targeted barriers, then every copy.
@@ -6375,6 +6792,7 @@ static bool resolve_feedback(Prog *pr, NvnTexture **out_tex) {
                 e->snap->source_image = e->src->image;
                 e->snap->dirty = (VkRect2D){0};
                 e->snap->tracked_writes = e->track ? feedback_untracked_writes : 0;
+                e->snap->region_only = false;
             }
             if (g_debug_frame && (e->src->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
                 static int nd;
@@ -11488,7 +11906,7 @@ static void draw_(CmdRec *r, bool indexed) {
     if (pr->fi->uses_gmem_store) vc_mark_sbufs(1);
     if (pr->gi && pr->gi->uses_gmem_store) vc_mark_sbufs(2);
     fast_ok = native && !xfb && !st.raster_discard && !pass_is_discard && !stg_writer && !pr->has_images &&
-              !draw_feedback_mask && !pr->vi->uses_gmem_store && !pr->fi->uses_gmem_store &&
+              !draw_feedback_mask && !fbb_region_bound && !pr->vi->uses_gmem_store && !pr->fi->uses_gmem_store &&
               (!pr->gi || !pr->gi->uses_gmem_store) &&
               !(st.rt.ncolor && st.rt.color[0] && renderer_texture_presented(st.rt.color[0])) &&
               !ct_on() && !g_debug_frame && !g_gpuprof_frame && !ck_on();
@@ -11639,6 +12057,21 @@ fast_draw_vtx:;
     }
 
     if (prof) prof_vtx += SDL_GetTicksNS() - prof_t2_;
+    // [XCDE] T-FB-BOUNDS: the deferred snapshot copies of this draw, bounded by its own fragments; then it records again
+    if (__builtin_expect(fbb_np != 0, 0)) {
+        bool done = fbb_record(pp, pr, cb, use_index, count, inst, first, base_inst, icount, base_vertex);
+        if (!done) {
+            fbb_fallback();
+            vk_end_pass();
+        }
+        fbb_np = 0;
+        st.rt_dirty = true;
+        ss_forget();
+        fbb_replay = true;
+        draw_(r, indexed);
+        fbb_replay = false;
+        return;
+    }
     // ---- draw
     // Instanced draws with item spots among their instances (bushsanity: bushes are drawn in batches, each instance's
     int ck_q = -1;  // [XCDE] T143: EQUAL-depth draw check (XCDE_CHECK_EQ)
@@ -11657,7 +12090,7 @@ fast_draw_vtx:;
     bool did_mdi = false;
     if (indexed && cliff_batch_pending.draws == 1 && scan_src != NULL && native && scan_isz >= 2 &&
         g_vk.multi_draw_indirect && !g_debug_frame && !g_gpuprof_frame && ck_q < 0 && !st.xfb_on &&
-        !st.raster_discard && !draw_feedback_mask && !pr->has_images &&
+        !st.raster_discard && !draw_feedback_mask && !fbb_region_bound && !pr->has_images &&
         !pr->vi->uses_gmem_store && !pr->fi->uses_gmem_store && (!pr->gi || !pr->gi->uses_gmem_store) &&
         (ib.off % scan_isz) == 0 && (ib.off / scan_isz) <= UINT32_MAX &&
         (base_inst == 0 || g_vk.draw_indirect_first_instance)) {
@@ -12540,7 +12973,7 @@ static bool cliff_feedback_stable(int stage, const ShaderTexture *tex, NvnTextur
     uint64_t frame = renderer_present_count();
     for (int i = 0; i < nsnaps; i++) {
         Snap *s = &snaps[i];
-        if (s->key != t || !s->copy.image || s->copy.image == src->image ||
+        if (s->key != t || !s->copy.image || s->copy.image == src->image || s->region_only ||
             s->visibility != feedback_visibility || s->frame != frame ||
             s->source_image != src->image || s->copy.format != src->format) continue;
         VkExtent2D extent = feedback_extent(pr, stage, (int)(tex - pr->fi->tex), t, src, s, true, frame);

@@ -27,7 +27,7 @@ enum {
     QOP_VIEWPORT, QOP_SCISSOR, QOP_BLENDC, QOP_DBIAS, QOP_DBIAS_EN, QOP_DTEST, QOP_DWRITE, QOP_DCMP, QOP_STEST, QOP_SOP, QOP_SCMASK,
     QOP_SWMASK, QOP_SREF, QOP_CULL, QOP_FRONT, QOP_TOPO, QOP_RESTART, QOP_BEGINR, QOP_ENDR, QOP_BARRIER, QOP_CPBUF, QOP_CPIMG,
     QOP_CPB2I, QOP_CPI2B, QOP_BLIT, QOP_RESOLVE, QOP_CLRCOL, QOP_CLRDS, QOP_CLRATT, QOP_QRESET, QOP_TS, QOP_FBL, QOP_SUBMIT,
-    QOP_VBUF2, QOP_SETW, QOP_QBEGIN, QOP_QEND, QOP_MARK, QOP_FILL, QOP_CHECKPOINT, QOP_PUSH_DESC, QOP_PUSH_DESC_COMPACT
+    QOP_VBUF2, QOP_SETW, QOP_QBEGIN, QOP_QEND, QOP_MARK, QOP_FILL, QOP_CHECKPOINT, QOP_PUSH_DESC, QOP_PUSH_DESC_COMPACT, QOP_DISPATCH_IND
 };
 typedef struct { uint32_t op, size; VkCommandBuffer cb; } QHdr;   // size: whole record, header included
 static uint8_t *q_buf;
@@ -223,6 +223,11 @@ void q_vkCmdDrawIndexedIndirectCount(VkCommandBuffer cb, VkBuffer buf, VkDeviceS
 void q_vkCmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z) {
     if (!vkq_enabled()) { (vkCmdDispatch)(cb, x, y, z); return; }
     QREC(QOP_DISPATCH, cb, QU6); a->a = x; a->b = y; a->c = z; q_commit();
+}
+typedef struct { VkBuffer buf; VkDeviceSize off; } QDispInd;
+void q_vkCmdDispatchIndirect(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off) {
+    if (!vkq_enabled()) { (vkCmdDispatchIndirect)(cb, buf, off); return; }
+    QREC(QOP_DISPATCH_IND, cb, QDispInd); a->buf = buf; a->off = off; q_commit();
 }
 typedef struct { VkPipelineBindPoint bp; VkPipeline p; } QPipe;
 void q_vkCmdBindPipeline(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipeline p) {
@@ -563,6 +568,7 @@ static void q_exec(const QHdr *h) {
         break;
     }
     case QOP_DISPATCH: { const QU6 *a = p; (vkCmdDispatch)(cb, a->a, a->b, a->c); break; }
+    case QOP_DISPATCH_IND: { const QDispInd *a = p; (vkCmdDispatchIndirect)(cb, a->buf, a->off); break; }
     case QOP_PIPE: { const QPipe *a = p; (vkCmdBindPipeline)(cb, a->bp, a->p); break; }
     case QOP_SETS: {
         const QSets *a = p;
