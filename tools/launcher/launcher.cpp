@@ -234,12 +234,10 @@ struct Cfg {
     int quality_preset=0, dynamic_min_height=0, dynamic_max_height=0;
     unsigned effects_off=0;
     int gpu_profile = 0, gpu_gpl = -1;
-    int occlusion = -1;     // [XCDE][FSR3] -1 automatic (off on AMD iGPUs), 0 off, 1 on (xcde.ini occlusion)
+    int occlusion = -1;     // [XCDE] -1 automatic (on), 0 off, 1 on (xcde.ini occlusion)
     int grass_lod = GRASS_DEFAULT;  // [XCDE] grass draw distance preset (xcde.ini grass_lod)
-    int amd_fix = -1;       // issue #7: -1 automatic (on for AMD RDNA 3), 0 off, 1 on (xcde.ini amd_fix)
     GraphicsOptions graphics = gfx_defaults();  // [XCDE] graphics options (xcde.ini keys in graphics_options.h)
-    int session_fix = -1;   // issue #25: -1 automatic (worker stays on), 0 off, 1 on = no async render worker (xcde.ini session_fix)
-    bool gpu_memory_budget = true, gpu_performance = false, gpu_keep_heavy = false;
+    bool gpu_memory_budget = true, gpu_performance = false;
     bool fullscreen = false;
     int fullscreen_mode = FULLSCREEN_BORDERLESS;
     int display_index = -1;
@@ -550,18 +548,10 @@ static const char *const k_en[][2] = {
      "También se puede cambiar dentro del juego, en el menú, pestaña Controles.",
      "Turns on the controller's motor when the game sends vibration (for example in battle).\n"
      "It can also be changed in the game, in the menu's Controls tab."},
-    {"Resuelve lo que se ve tras el suelo / el suelo que desaparece con FSR 3 en algunas GPUs.\n"
-     "Automático: solo lo apaga en las gráficas integradas AMD donde falla.",
-     "Resolves what is seen behind the floor / the floor disappearing with FSR 3 on some GPUs.\n"
-     "Automatic: only turns it off on AMD integrated graphics where it fails."},
-    {"Puntos de color de 1-2 px en gráficas AMD RDNA 3 (issue #7).\n"
-     "Automático: solo se activa en RDNA 3. Desactivado si te baja el rendimiento.",
-     "1-2 px colour dots on AMD RDNA 3 graphics (issue #7).\n"
-     "Automatic: only enabled on RDNA 3. Turn it off if performance drops."},
-    {"Evita que modelos y texturas se corrompan en partidas largas.\n"
-     "Desactiva el hilo de render asíncrono (algo menos de rendimiento).",
-     "Prevents models and textures from corrupting in long sessions.\n"
-     "Disables the async render thread (slightly less performance)."},
+    {"Desactiva el culling por oclusión si desaparece el suelo o algún objeto con tu GPU/controlador.\n"
+     "Automático: activado.",
+     "Turn occlusion culling off if the floor or objects disappear on your GPU/driver.\n"
+     "Automatic: on."},
     {"Idioma del launcher", "Launcher language"},
     {"Variables de entorno", "Environment variables"},
     {"Se pasan al juego al iniciar. Ejemplo: XCDE_RSC_PIXEL=1 (se aplica la próxima vez que pulses JUGAR).",
@@ -833,8 +823,6 @@ static void load() {
         else if (!strcmp(k, "gpu_memory_budget")) g.gpu_memory_budget = atoi(v) != 0;
         else if (!strcmp(k, "occlusion")) g.occlusion = !strcmp(v, "on") ? 1 : !strcmp(v, "off") ? 0 : -1;
         else if (!strcmp(k, "grass_lod")) g.grass_lod = grass_lod_parse(v);
-        else if (!strcmp(k, "amd_fix")) g.amd_fix = !strcmp(v, "on") ? 1 : !strcmp(v, "off") ? 0 : -1;
-        else if (!strcmp(k, "session_fix")) g.session_fix = !strcmp(v, "on") ? 1 : !strcmp(v, "off") ? 0 : -1;
         else if (!strcmp(k, "rumble")) g.rumble = atoi(v) != 0;
         else if (gfx_load_key(&g.graphics, k, v)) {}  // [XCDE]
         else if (!strcmp(k, "gpu_preset")) { g.quality_preset=xcde_quality_parse(v); g.gpu_performance=xcde_quality_is_performance(g.quality_preset); }
@@ -842,7 +830,6 @@ static void load() {
         else if (!strcmp(k, "dynamic_min_height")) g.dynamic_min_height=std::clamp(atoi(v),0,4320);
         else if (!strcmp(k, "dynamic_max_height")) g.dynamic_max_height=std::clamp(atoi(v),0,4320);
         else if (!strcmp(k, "effects_off")) g.effects_off=(unsigned)strtoul(v,nullptr,10)&31u;
-        else if (!strcmp(k, "gpu_keep_heavy")) g.gpu_keep_heavy = atoi(v) != 0;
         else if (!strcmp(k, "fps")) g.fps = xcde_fps_parse(v);
         else if (!strcmp(k, "fps_limiter")) g.fps_limiter = xcde_fps_limiter_parse(v);
         else if (!strcmp(k, "bg_fps")) { int b = atoi(v); g.bg_fps = (b == 15 || b == 30) ? b : 0; }
@@ -901,13 +888,11 @@ static bool save() {
     FILE *f = xcde_ini_begin(settings_path.c_str(), tmp, sizeof tmp);
     if (!f) return false;
     fprintf(f, "# Monado settings (written by the launcher)\n");
-    fprintf(f, "gpu_uuid = %s\ngpu_index = %d\ngpu_profile = %s\ngpu_gpl = %s\ngpu_memory_budget = %d\ngpu_preset = %s\ngpu_keep_heavy = %d\n",
+    fprintf(f, "gpu_uuid = %s\ngpu_index = %d\ngpu_profile = %s\ngpu_gpl = %s\ngpu_memory_budget = %d\ngpu_preset = %s\n",
         g.gpu_uuid, g.gpu_index, g.gpu_profile ? "compatibility" : "auto", g.gpu_gpl < 0 ? "auto" : g.gpu_gpl ? "on" : "off",
-        g.gpu_memory_budget, xcde_quality_name(g.quality_preset), g.gpu_keep_heavy);
+        g.gpu_memory_budget, xcde_quality_name(g.quality_preset));
     fprintf(f, "occlusion = %s\n", g.occlusion == 1 ? "on" : g.occlusion == 0 ? "off" : "auto");
     fprintf(f, "grass_lod = %s\n", grass_lod_ini[grass_lod_valid(g.grass_lod)]);
-    fprintf(f, "amd_fix = %s\n", g.amd_fix == 1 ? "on" : g.amd_fix == 0 ? "off" : "auto");
-    fprintf(f, "session_fix = %s\n", g.session_fix == 1 ? "on" : g.session_fix == 0 ? "off" : "auto");
     gfx_save(f, &g.graphics);  // [XCDE]
     fprintf(f,"low_memory = %d\ndynamic_min_height = %d\ndynamic_max_height = %d\neffects_off = %u\n",g.gpu_performance,g.dynamic_min_height,g.dynamic_max_height,g.effects_off);
     fprintf(f, "fullscreen = %d\nfullscreen_mode = %s\ndisplay_index = %d\nwindow = %dx%d\nresolution = %s\nupscaler = %s\nantialias = %s\nshow_fps = %d\n",
@@ -2409,38 +2394,16 @@ static void tab_graphics() {
     xcde_vulkan_picker(selected_gpu, loader_api, &g.vulkan_api, g.ui_lang != 0);
     if (*gpu_error) ImGui::TextWrapped("%s", gpu_error);
     if (ImGui::Button(g.ui_lang ? "Refresh adapters" : "Actualizar adaptadores")) { free(adapters); adapters = nullptr; probed = false; }
-    ImGui::Checkbox(g.ui_lang ? "Restore heavy AMD volume effects" : "Restaurar efectos volumétricos pesados AMD", &g.gpu_keep_heavy);
-    {   // [XCDE][FSR3] GitHub #14: occlusion culling misresolves on AMD integrated GPUs (the floor-vanishing
-        // class of bug, oq_enabled in exec.c); automatic = off there, on elsewhere, overridable from here
+    {   // [XCDE] Occlusion culling override (oq_enabled in exec.c): automatic = on, overridable here
         // and from the in-game menu (xcde.ini occlusion = auto | off | on, read at startup).
-        static const char *occl_ui[] = {"Automático (AMD integrada: apagada)", "Desactivada", "Activada"};
-        static const char *occl_en[] = {"Automatic (AMD integrated: off)", "Off", "On"};
+        static const char *occl_ui[] = {"Automático (activada)", "Desactivada", "Activada"};
+        static const char *occl_en[] = {"Automatic (on)", "Off", "On"};
         int occl = g.occlusion == 0 ? 1 : g.occlusion == 1 ? 2 : 0;
-        if (monado_combo(g.ui_lang ? "Occlusion culling (may help FSR 3) (restart)" : "Culling por oclusión (puede ayudar a FSR 3) (al reiniciar)",
+        if (monado_combo(g.ui_lang ? "Occlusion culling (restart)" : "Culling por oclusión (al reiniciar)",
                          &occl, g.ui_lang ? occl_en : occl_ui, 3))
             g.occlusion = occl == 1 ? 0 : occl == 2 ? 1 : -1;
-        ImGui::SetItemTooltip(T("Resuelve lo que se ve tras el suelo / el suelo que desaparece con FSR 3 en algunas GPUs.\n"
-                                "Automático: solo lo apaga en las gráficas integradas AMD donde falla."));
-    }
-    {   // [XCDE] issue #7: confirmed on RDNA 3 (RX 7800 XT and Ryzen 8600G iGPU).
-        static const char *amd_ui[] = {"Automático (RDNA 3: activado)", "Desactivado", "Activado"};
-        static const char *amd_en[] = {"Automatic (RDNA 3: on)", "Off", "On"};
-        int fix = g.amd_fix == 0 ? 1 : g.amd_fix == 1 ? 2 : 0;
-        if (monado_combo(g.ui_lang ? "AMD flicker fix (restart)" : "Fix de parpadeo AMD (al reiniciar)",
-                         &fix, g.ui_lang ? amd_en : amd_ui, 3))
-            g.amd_fix = fix == 1 ? 0 : fix == 2 ? 1 : -1;
-        ImGui::SetItemTooltip(T("Puntos de color de 1-2 px en gráficas AMD RDNA 3 (issue #7).\n"
-                                "Automático: solo se activa en RDNA 3. Desactivado si te baja el rendimiento."));
-    }
-    {   // [XCDE] issue #25: long-session corruption. Conservative mode: no async render worker.
-        static const char *ss_ui[] = {"Automático (desactivado)", "Desactivado", "Activado"};
-        static const char *ss_en[] = {"Automatic (off)", "Off", "On"};
-        int ss = g.session_fix == 0 ? 1 : g.session_fix == 1 ? 2 : 0;
-        if (monado_combo(g.ui_lang ? "Long-session compatibility (restart)" : "Compatibilidad de sesión larga (al reiniciar)",
-                         &ss, g.ui_lang ? ss_en : ss_ui, 3))
-            g.session_fix = ss == 1 ? 0 : ss == 2 ? 1 : -1;
-        ImGui::SetItemTooltip(T("Evita que modelos y texturas se corrompan en partidas largas.\n"
-                                "Desactiva el hilo de render asíncrono (algo menos de rendimiento)."));
+        ImGui::SetItemTooltip(T("Desactiva el culling por oclusión si desaparece el suelo o algún objeto con tu GPU/controlador.\n"
+                                "Automático: activado."));
     }
     ImGui::TextDisabled(g.ui_lang ? "GPU changes apply on next launch." : "Los cambios GPU se aplican al iniciar el juego.");
     }

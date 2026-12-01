@@ -101,10 +101,10 @@ class LauncherTranslations(unittest.TestCase):
 
     def test_gpu_compatibility_labels_are_english_in_english_mode(self):
         launcher = LAUNCHER.read_text(encoding="utf-8")
-        self.assertIn('g.ui_lang ? "AMD flicker fix (restart)" : "Fix de parpadeo AMD (al reiniciar)"',
+        self.assertIn('g.ui_lang ? "Advanced GPU / Vulkan (restart)" : "GPU / Vulkan avanzado (reiniciar)"',
                       launcher)
-        self.assertIn('g.ui_lang ? "Long-session compatibility (restart)" : '
-                      '"Compatibilidad de sesión larga (al reiniciar)"', launcher)
+        self.assertIn('g.ui_lang ? "Occlusion culling (restart)" : "Culling por oclusión (al reiniciar)"',
+                      launcher)
 
 
 if __name__ == "__main__":
