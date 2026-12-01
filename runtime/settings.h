@@ -1,6 +1,7 @@
 // User settings (larecomp.ini next to the executable's working directory), edited from the in-game menu.
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 #include "grass_lod.h"
 #include "graphics_options.h"
 #include "fps_limiter.h"
@@ -9,6 +10,14 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+enum { HUD_PRESET_LIMIT = 16, HUD_PRESET_NAME_CAP = 48 };
+typedef struct {
+    char name[HUD_PRESET_NAME_CAP];
+    uint32_t overrides;
+} HudPreset;
+unsigned settings_load_hud_presets(HudPreset presets[HUD_PRESET_LIMIT]);
+bool settings_save_hud_presets(const HudPreset presets[HUD_PRESET_LIMIT], unsigned count);
 
 enum { ASPECT_UNLOCKED = 0, ASPECT_ORIGINAL = 1 };
 enum { FULLSCREEN_BORDERLESS = 0, FULLSCREEN_EXCLUSIVE = 1 };  // [XCDE] fullscreen presentation style
@@ -81,6 +90,7 @@ typedef struct {
     float run_speed;     // [XCDE] GitHub #100: player movement multiplier (1.0 original, 1.5, 2.0): runtime/hle/party.c
     bool blur_removal;   // no tilt-shift blur at the top / bottom of the screen
     bool hide_hero_icon; // no Hero Mode icon on the HUD
+    uint32_t hud_scale_disabled; // HUD scaling overrides relative to each group’s default.
     int ui_scale;        // [XCDE] GitHub #121: HUD size in % of the game's (50..100; xcde.ini ui_scale): runtime/ui_scale.h
     bool mirror_mode;    // the world mirrored left to right (Gameplay tab): renderers + runtime/hle/input.c
     int language;        // LANG_AUTO or an index into g_language_codes: the game's text language

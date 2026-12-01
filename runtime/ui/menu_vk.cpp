@@ -51,6 +51,7 @@ bool tmp_fg_active(void);
 const char *tmp_overlay_info(uint32_t *render_w, uint32_t *render_h, uint32_t *out_w, uint32_t *out_h);
 }
 
+
 #ifndef _WIN32
 // [XCDE] Resolve a scalable system font through fontconfig. This covers Linux distributions
 // whose font packages install fonts outside the traditional Arch/Debian paths (e.g. Fedora).
@@ -81,10 +82,11 @@ static XcdeFpsMeter fps_meter;
 extern "C" void menu_fps_tick(uint64_t now_ns) { xcde_fps_tick(&fps_meter, now_ns); perf_frame_tick(now_ns); }
 extern "C" void menu_frame_info(uint32_t w, uint32_t h) { perf_game_w = (int)w; perf_game_h = (int)h; }
 static std::mutex q_lock;
-struct QueuedEvent { SDL_Event e; char text[64]; };
+struct QueuedEvent { SDL_Event e; SDL_Keymod mods; char text[64]; };
 static QueuedEvent q[256];
 static int q_n;
 static volatile bool open_, want_window, want_size, want_display, want_text_input;
+#include "hud_scale_preview.h"
 static bool fs_applied = false, fs_init, text_input_on = false;
 static int fs_mode_applied = FULLSCREEN_BORDERLESS;
 
@@ -123,6 +125,7 @@ extern "C" bool menu_handle_event(const SDL_Event *e) {
     if (q_n < 256) {
         QueuedEvent &dst = q[q_n++];
         dst.e = *e;
+        dst.mods = SDL_GetModState();
         dst.text[0] = 0;
         // SDL3's SDL_TextInputEvent::text is a transient pointer valid only during the event poll.
         if (e->type == SDL_EVENT_TEXT_INPUT && e->text.text) snprintf(dst.text, sizeof dst.text, "%s", e->text.text);
@@ -268,7 +271,8 @@ static void feed(ImGuiIO &io, uint32_t w, uint32_t h) {
         switch (e.type) {
         case SDL_EVENT_MOUSE_MOTION: io.AddMousePosEvent(e.motion.x * sx, e.motion.y * sy); break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
-            io.AddMousePosEvent(e.button.x * sx, e.button.y * sy);
+            io.AddKeyEvent(ImGuiMod_Ctrl, (ev[i].mods & SDL_KMOD_CTRL) != 0);
+            io.AddKeyEvent(ImGuiMod_Shift, (ev[i].mods & SDL_KMOD_SHIFT) != 0);
             int b = e.button.button == SDL_BUTTON_LEFT ? 0 : e.button.button == SDL_BUTTON_RIGHT ? 1 : 2;
             io.AddMousePosEvent(e.button.x * sx, e.button.y * sy);
             io.AddMouseButtonEvent(b, e.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
@@ -276,6 +280,8 @@ static void feed(ImGuiIO &io, uint32_t w, uint32_t h) {
         }
         case SDL_EVENT_MOUSE_WHEEL: io.AddMouseWheelEvent(e.wheel.x, e.wheel.y); break;
         case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
+            io.AddKeyEvent(ImGuiMod_Ctrl, (e.key.mod & SDL_KMOD_CTRL) != 0);
+            io.AddKeyEvent(ImGuiMod_Shift, (e.key.mod & SDL_KMOD_SHIFT) != 0);
             ImGuiKey k = key_of(e.key.scancode);
             if (k != ImGuiKey_None) io.AddKeyEvent(k, e.type == SDL_EVENT_KEY_DOWN);
             break;
@@ -469,7 +475,9 @@ static void ui(void) {
                 ImGui::SetItemTooltip("%s", g_settings.ui_lang
                     ? "Shrinks the field and battle HUD towards its corners (minimap, party, arts palette, hints).\nMenus keep the game's own size. Applies at once."
                     : "Reduce el HUD de exploración y combate hacia sus esquinas (minimapa, grupo, paleta de artes, ayudas).\nLos menús mantienen el tamaño del juego. Se aplica al instante.");
-                ImGui::Checkbox(en ? "Hide field HUD (screenshot mode)" : "Ocultar HUD de exploración (modo captura)", &g_settings.hide_hud);
+                if (ImGui::Button(en ? "Configure HUD scaling" : "Configurar escala del HUD"))
+                    hud_preview_begin();
+                ImGui::Checkbox(en ? "Hide HUD (screenshot mode)" : "Ocultar HUD (modo captura)", &g_settings.hide_hud);
             }
             ImGui::SeparatorText(T("Resolución y escalado"));
             int ri = 0;
@@ -882,6 +890,7 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
         if (!hint_t0) hint_t0 = now;
         if (open_ || diag_deterministic() || now - hint_t0 >= HINT_NS) hint_done = true;
     }
+    if (!open_) hud_preview_open = false;
     if (!open_ && !show_counter && hint_done && !show_toast) { perf_overlay_draw(false, 1, w, h); return; }  // (stops its GPU timing / sampling)
     if (!ctx) {
         ctx = ImGui::CreateContext();
@@ -952,9 +961,10 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
     if (open_) feed(io, w, h);
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
-    if (open_) ui();
+    if (open_ && hud_preview_open) hud_preview_render();
+    else if (open_) ui();
     want_text_input = open_ && io.WantTextInput;
-    perf_overlay_draw(show_counter, font_h / 16.0f, w, h);  // [XCDE] GitHub #39: simple / detailed (perf_overlay.h)
+    perf_overlay_draw(show_counter && !hud_preview_open, font_h / 16.0f, w, h);  // [XCDE] GitHub #39: simple / detailed (perf_overlay.h)
     if (!hint_done && !open_ && !show_toast) launch_hint(font_h / 16.0f, now);
     if (show_toast) draw_toast(font_h / 16.0f, now);
     ImGui::Render();
