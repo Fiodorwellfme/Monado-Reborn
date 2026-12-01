@@ -105,10 +105,11 @@ if [ -z "$direct" ] && [ -z "$force_launcher" ]; then
     }
     END { exit !val }
   ' "$ini"; then
-    # Release AppImages build libmonado_game.so in the launcher on first run / update; fall back to the launcher if missing or stale.
-    if [ -z "${XCDE_GAMEBUILD_DIR:-}" ] || [ ! -f "$XCDE_GAMEBUILD_DIR/gamelib-id.txt" ] || [ -f "$appdir/usr/bin/libmonado_game.so" ] || (
-      [ -f gamebuild/libmonado_game.so ] && [ -f gamebuild/libmonado_game.so.id ] &&
-      [ "$(tr -d '\r\n ' < gamebuild/libmonado_game.so.id)" = "$(tr -d '\r\n ' < "$XCDE_GAMEBUILD_DIR/gamelib-id.txt")" ]
+    # Release AppImages build lasgame.so (runtime/gamelib.c) in the launcher on first run / update; fall back to the
+    # launcher if it is missing or stale.
+    if [ -z "${XCDE_GAMEBUILD_DIR:-}" ] || [ ! -f "$XCDE_GAMEBUILD_DIR/gamelib-id.txt" ] || [ -f "$appdir/usr/bin/lasgame.so" ] || (
+      [ -f gamebuild/lasgame.so ] && [ -f gamebuild/lasgame.so.id ] &&
+      [ "$(tr -d '\r\n ' < gamebuild/lasgame.so.id)" = "$(tr -d '\r\n ' < "$XCDE_GAMEBUILD_DIR/gamelib-id.txt")" ]
     ); then
       direct=1
     fi

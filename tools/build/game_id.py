@@ -35,7 +35,7 @@ GUEST_FLAGS = (
     # -g0: zig emits debug info by default; the player does not need it and it
     # multiplies the object files (3.7 MB instead of 0.6 MB per chunk).
     '-g0', '-O2', '-march=x86_64_v2', '-ffp-contract=off', '-fno-strict-aliasing',
-    '-fvisibility=hidden', '-D_GNU_SOURCE', '-w',
+    '-fvisibility=hidden', '-D_GNU_SOURCE', '-DMONADO_FAST_FP', '-w',
 )
 
 

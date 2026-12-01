@@ -713,6 +713,7 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, double ow_d, 
     if (oh > 16384) oh = 16384;
     bool fsr4 = g_settings.upscaler == UPSCALE_FSR4_LITE;
     bool fsr4_size_ok = !fsr4 || fsr4_supports_output(ow, oh);
+    tmp_set_output_size(ow, oh);  // (tmp_enabled: FSR 4 beyond its output limits keeps the temporal path off)
     bool tmp_on = fsr4_size_ok && tmp_enabled();
     bool fsr = (g_settings.upscaler == UPSCALE_FSR1 ||
                 (!tmp_on && (g_settings.upscaler == UPSCALE_FSR3 || fixed_fsr || !fsr4_size_ok))) &&

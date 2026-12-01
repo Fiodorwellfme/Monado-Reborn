@@ -349,7 +349,12 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
     // the optimized hash) unless the user explicitly forced LARECOMP_VK_OPT or XCDE_FS_OPT.
     bool compile_opt = want_opt;
     uint64_t store_h = h;
-    if (want_opt && !getenv("XCDE_PRECOMPILING") && !getenv("LARECOMP_VK_OPT") && !getenv("XCDE_FS_OPT")) {
+    // [XCDE] Colony 9 road decals (fs 72d95acc00 etc., Commercial District): the unoptimized (O0) SPIR-V of fragment
+    // shaders that read their own G-buffer pixel through a storage image (SULD -> imageLoad) rendered garbage material
+    // above 720p internal on RADV (the lighting then laid the planar reflection - a mirror image of the walls and trees
+    // - over the road); the optimized SPIR-V of the same GLSL is correct. Those few shaders always compile optimized.
+    bool needs_opt = want_opt && stage == STAGE_FRAGMENT && (strstr(src, "imageLoad(") || strstr(src, "imageStore("));
+    if (want_opt && !needs_opt && !getenv("XCDE_PRECOMPILING") && !getenv("LARECOMP_VK_OPT") && !getenv("XCDE_FS_OPT")) {
         compile_opt = false;
         store_h = src_hash_opt(src, stage, false);
         if (!nocache) {

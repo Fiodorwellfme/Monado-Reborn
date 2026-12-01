@@ -12,11 +12,12 @@ if [[ ! -f $sdk/lib/Linux_x86_64/libnvsdk_ngx.a || ! -f $sdk/lib/Linux_x86_64/re
   echo "incomplete DLSS SDK in $sdk: run python3 tools/package/setup_linux_dlss.py" >&2
   exit 1
 fi
-mkdir -p build/linux
+out=${MONADO_NATIVE_OUT:-build/linux}  # (CMake: beside this configuration's executable)
+mkdir -p "$out"
 ${CXX:-clang++} -O2 -std=c++17 -march=x86-64-v2 -fPIC -shared -fvisibility=hidden \
   -Wl,--exclude-libs,ALL -Iruntime/nvn/vulkan -I"$sdk/include" \
   runtime/nvn/vulkan/dlss_linux.cpp "$sdk/lib/Linux_x86_64/libnvsdk_ngx.a" \
-  -o build/linux/libmonado_dlss.so $(pkg-config --cflags --libs vulkan) -ldl -pthread
-cp -f "$sdk/lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.1" build/linux/libnvidia-ngx-dlss.so.310.9.1
-cp -f "$sdk/LICENSE.txt" build/linux/dlss-LICENSE.txt
-echo 'Built build/linux/libmonado_dlss.so'
+  -o "$out/libmonado_dlss.so" $(pkg-config --cflags --libs vulkan) -ldl -pthread
+cp -f "$sdk/lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.1" "$out/libnvidia-ngx-dlss.so.310.9.1"
+cp -f "$sdk/LICENSE.txt" "$out/dlss-LICENSE.txt"
+echo "Built $out/libmonado_dlss.so"

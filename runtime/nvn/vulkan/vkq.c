@@ -22,12 +22,12 @@
 static uint64_t q_size = 4ull << 20;
 #define Q_SIZE q_size
 enum {
-    QOP_WRAP, QOP_BEGIN, QOP_END, QOP_DRAW, QOP_DRAWIDX, QOP_DRAWIDX_IND, QOP_DISPATCH, QOP_PIPE, QOP_SETS, QOP_PUSH, QOP_VBUF, QOP_IBUF,
+    QOP_WRAP, QOP_BEGIN, QOP_END, QOP_DRAW, QOP_DRAWIDX, QOP_DRAWIDX_IND, QOP_DRAWIDX_IND_COUNT, QOP_DISPATCH, QOP_PIPE, QOP_SETS, QOP_PUSH, QOP_VBUF, QOP_IBUF,
     QOP_POLYMODE, QOP_BLENDE, QOP_BLENDEQ, QOP_WMASK,
     QOP_VIEWPORT, QOP_SCISSOR, QOP_BLENDC, QOP_DBIAS, QOP_DBIAS_EN, QOP_DTEST, QOP_DWRITE, QOP_DCMP, QOP_STEST, QOP_SOP, QOP_SCMASK,
     QOP_SWMASK, QOP_SREF, QOP_CULL, QOP_FRONT, QOP_TOPO, QOP_RESTART, QOP_BEGINR, QOP_ENDR, QOP_BARRIER, QOP_CPBUF, QOP_CPIMG,
     QOP_CPB2I, QOP_CPI2B, QOP_BLIT, QOP_RESOLVE, QOP_CLRCOL, QOP_CLRDS, QOP_CLRATT, QOP_QRESET, QOP_TS, QOP_FBL, QOP_SUBMIT,
-    QOP_VBUF2, QOP_SETW, QOP_QBEGIN, QOP_QEND, QOP_MARK, QOP_FILL, QOP_CHECKPOINT, QOP_PUSH_DESC, QOP_PUSH_DESC_COMPACT
+    QOP_VBUF2, QOP_SETW, QOP_QBEGIN, QOP_QEND, QOP_MARK, QOP_FILL, QOP_CHECKPOINT, QOP_PUSH_DESC, QOP_PUSH_DESC_COMPACT, QOP_DISPATCH_IND
 };
 typedef struct { uint32_t op, size; VkCommandBuffer cb; } QHdr;   // size: whole record, header included
 static uint8_t *q_buf;
@@ -205,9 +205,29 @@ void q_vkCmdDrawIndexedIndirect(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize o
     if (!vkq_enabled()) { (vkCmdDrawIndexedIndirect)(cb, buf, off, count, stride); return; }
     QREC(QOP_DRAWIDX_IND, cb, QDrawInd); a->buf = buf; a->off = off; a->count = count; a->stride = stride; q_commit();
 }
+typedef struct {
+    VkBuffer buf, count_buf;
+    VkDeviceSize off, count_off;
+    uint32_t capacity, stride;
+} QDrawIndCount;
+void q_vkCmdDrawIndexedIndirectCount(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off,
+                                    VkBuffer count_buf, VkDeviceSize count_off, uint32_t capacity, uint32_t stride) {
+    if (!vkq_enabled()) {
+        (vkCmdDrawIndexedIndirectCount)(cb, buf, off, count_buf, count_off, capacity, stride);
+        return;
+    }
+    QREC(QOP_DRAWIDX_IND_COUNT, cb, QDrawIndCount);
+    *a = (QDrawIndCount){buf, count_buf, off, count_off, capacity, stride};
+    q_commit();
+}
 void q_vkCmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z) {
     if (!vkq_enabled()) { (vkCmdDispatch)(cb, x, y, z); return; }
     QREC(QOP_DISPATCH, cb, QU6); a->a = x; a->b = y; a->c = z; q_commit();
+}
+typedef struct { VkBuffer buf; VkDeviceSize off; } QDispInd;
+void q_vkCmdDispatchIndirect(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off) {
+    if (!vkq_enabled()) { (vkCmdDispatchIndirect)(cb, buf, off); return; }
+    QREC(QOP_DISPATCH_IND, cb, QDispInd); a->buf = buf; a->off = off; q_commit();
 }
 typedef struct { VkPipelineBindPoint bp; VkPipeline p; } QPipe;
 void q_vkCmdBindPipeline(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipeline p) {
@@ -542,7 +562,13 @@ static void q_exec(const QHdr *h) {
     case QOP_DRAW: { const QU6 *a = p; (vkCmdDraw)(cb, a->a, a->b, a->c, a->d); break; }
     case QOP_DRAWIDX: { const QU6 *a = p; (vkCmdDrawIndexed)(cb, a->a, a->b, a->c, a->e, a->f); break; }
     case QOP_DRAWIDX_IND: { const QDrawInd *a = p; (vkCmdDrawIndexedIndirect)(cb, a->buf, a->off, a->count, a->stride); break; }
+    case QOP_DRAWIDX_IND_COUNT: {
+        const QDrawIndCount *a = p;
+        (vkCmdDrawIndexedIndirectCount)(cb, a->buf, a->off, a->count_buf, a->count_off, a->capacity, a->stride);
+        break;
+    }
     case QOP_DISPATCH: { const QU6 *a = p; (vkCmdDispatch)(cb, a->a, a->b, a->c); break; }
+    case QOP_DISPATCH_IND: { const QDispInd *a = p; (vkCmdDispatchIndirect)(cb, a->buf, a->off); break; }
     case QOP_PIPE: { const QPipe *a = p; (vkCmdBindPipeline)(cb, a->bp, a->p); break; }
     case QOP_SETS: {
         const QSets *a = p;
@@ -623,6 +649,15 @@ static void q_exec(const QHdr *h) {
     default: FATAL("[vkq] bad record op %u\n", h->op);
     }
 }
+static void q_publish_read(uint64_t r) {
+    atomic_store_explicit(&q_r, r, memory_order_seq_cst);
+    if (__builtin_expect(atomic_load_explicit(&q_space_wait, memory_order_seq_cst) ||
+                         atomic_load_explicit(&q_drain_wait, memory_order_seq_cst), 0)) {
+        fast_mutex_lock(&q_dmu);
+        fast_cond_broadcast(&q_dcv);
+        fast_mutex_unlock(&q_dmu);
+    }
+}
 static void *q_main(void *arg) {
     (void)arg;
     plat_thread_name("vk-record");
@@ -630,12 +665,6 @@ static void *q_main(void *arg) {
     for (;;) {
         uint64_t w = atomic_load(&q_w);
         if (r == w) {
-            atomic_thread_fence(memory_order_seq_cst);   // (the q_r release store before the q_drain_wait load: Dekker with vkq_drain)
-            if (atomic_load(&q_drain_wait)) {
-                fast_mutex_lock(&q_dmu);
-                fast_cond_broadcast(&q_dcv);
-                fast_mutex_unlock(&q_dmu);
-            }
             for (int i = 0; i < q_spin && atomic_load(&q_w) == r; i++) q_pause();
             if (atomic_load(&q_w) == r) {
                 fast_mutex_lock(&q_mu);
@@ -660,21 +689,9 @@ static void *q_main(void *arg) {
             const QHdr *h = (const QHdr *)(q_buf + (r & (Q_SIZE - 1)));
             if (h->op != QOP_WRAP) q_exec(h);
             r += h->size;
-            if ((++batch & 31) == 0) {
-                atomic_store_explicit(&q_r, r, memory_order_release);
-                if (__builtin_expect(atomic_load_explicit(&q_space_wait, memory_order_acquire), 0)) {
-                    fast_mutex_lock(&q_dmu);
-                    fast_cond_broadcast(&q_dcv);
-                    fast_mutex_unlock(&q_dmu);
-                }
-            }
+            if ((++batch & 31) == 0) q_publish_read(r);
         }
-        atomic_store_explicit(&q_r, r, memory_order_release);
-        if (__builtin_expect(atomic_load_explicit(&q_space_wait, memory_order_acquire), 0)) {
-            fast_mutex_lock(&q_dmu);
-            fast_cond_broadcast(&q_dcv);
-            fast_mutex_unlock(&q_dmu);
-        }
+        q_publish_read(r);
         atomic_fetch_add(&q_stat_busy_ns, plat_now_ns() - t0);
     }
     return NULL;

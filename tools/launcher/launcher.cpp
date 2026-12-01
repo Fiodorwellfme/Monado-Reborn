@@ -67,6 +67,7 @@ extern "C" void rt_logf(const char *fmt, ...) {
 #ifdef _WIN32
 #include <windows.h>
 #define GAME_EXE "build/xcde.exe"
+#define GAME_EXE_NAME "xcde.exe"
 #define IS_WINDOWS true
 #else
 // [XCDE] T-LINUX: the same launcher on Linux. The game is build/linux/monado (scripts/build_linux.sh); processes are
@@ -80,6 +81,7 @@ extern "C" void rt_logf(const char *fmt, ...) {
 #include <unistd.h>
 extern char **environ;
 #define GAME_EXE "build/linux/monado"
+#define GAME_EXE_NAME "monado"
 #define IS_WINDOWS false
 #endif
 
@@ -498,7 +500,7 @@ static const char *const k_en[][2] = {
     {"Recompilación nativa para PC · configuración", "Native PC recompilation · settings"},
     {"Gráficos", "Graphics"}, {"Controles", "Controls"}, {"Audio e idioma", "Audio and language"},
     {"Faltan los archivos del juego en targets/ (exefs y romfs de tu copia).", "The game files are missing in targets/ (exefs and romfs of your copy)."},
-    {"Falta build/xcde.exe (compila el juego primero).", "build/xcde.exe is missing (build the game first)."},
+    {"Falta %s (compila el juego primero).", "%s is missing (build the game first)."},
     {"Listo. Guardado: save/   Ajustes: xcde.ini", "Ready. Saves: save/   Settings: xcde.ini"},
     {"Listo. La primera vez, JUGAR prepara los shaders antes (unos minutos)", "Ready. The first time, PLAY prepares the shaders first (a few minutes)"},
     {"Omitir", "Skip"}, {"Detener", "Stop"},
@@ -517,7 +519,7 @@ static const char *const k_en[][2] = {
      "Puts in a .zip the logs of the last two sessions, the settings (xcde.ini / xcde_env.ini)\n"
      "and the latest crash report (no saves or game files), to attach to a bug report."},
     {"AMD FSR 4 Lite (temporal, nativo)", "AMD FSR 4 Lite (temporal, native)"},
-    {"Salir", "Quit"}, {"No se pudo iniciar build/xcde.exe (error ", "Could not start build/xcde.exe (error "},
+    {"Salir", "Quit"}, {"No se pudo iniciar el juego (error ", "Could not start the game (error "},
     {"Juego iniciado. Registro: build/last_game.log", "Game started. Log: build/last_game.log"},
     {"No se pudo iniciar la precompilación (error ", "Could not start the precompilation (error "},
     {"Buscando shaders en los archivos del juego...", "Looking for shaders in the game files..."},
@@ -604,6 +606,22 @@ static std::string path(const char *rel) { return g_root + "/" + rel; }
 static bool exists(const char *rel) {
     SDL_PathInfo pi;
     return SDL_GetPathInfo(path(rel).c_str(), &pi);
+}
+// The game executable: the one beside this launcher first (CMake writes both to the same folder, also with
+// -DMONADO_OUT_DIR; the AppImage has both in usr/bin), else GAME_EXE under the root (build/xcde.exe on Windows,
+// build/linux/monado on Linux, which AppRun links into the data folder).
+static std::string g_exe_dir;  // (the launcher's own folder)
+static std::string game_exe() {
+    SDL_PathInfo pi;
+    if (!g_exe_dir.empty()) {
+        std::string beside = g_exe_dir + "/" + GAME_EXE_NAME;
+        if (SDL_GetPathInfo(beside.c_str(), &pi) && pi.type == SDL_PATHTYPE_FILE) return beside;
+    }
+    return path(GAME_EXE);
+}
+static bool have_game_exe() {
+    SDL_PathInfo pi;
+    return SDL_GetPathInfo(game_exe().c_str(), &pi);
 }
 #ifndef _WIN32
 // [XCDE] T-LINUX: start args[0] in g_root with stdout/stderr in log (truncated), in its own process group; 0 = failed.
@@ -1116,7 +1134,7 @@ static void launch_game_process() {
     apply_env();  // [XCDE] the variables from the Diagnostics tab (xcde_env.ini); the game inherits them
     std::string dump_arg = effective_dump_arg();
 #ifdef _WIN32
-    std::string exe = path("build/xcde.exe");
+    std::string exe = game_exe();
     std::string cmd = "\"" + exe + "\" \"" + dump_arg + "\"";
     // the game's DLLs (SDL3, Vulkan loader, FFmpeg, opus) come from MSYS2
     std::wstring p = WPath(g_root) + L"\\build;C:\\msys64\\ucrt64\\bin;" + env_w(L"PATH");  // [portable] the folder's own DLLs first
@@ -1137,16 +1155,16 @@ static void launch_game_process() {
     std::wstring wexe = WPath(exe), wcmd = W(cmd);
     BOOL ok = CreateProcessW(wexe.c_str(), wcmd.data(), NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, WPath(g_root).c_str(), &si, &pi);
     if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-    if (!ok) { g_status = std::string(T("No se pudo iniciar build/xcde.exe (error ")) + std::to_string(GetLastError()) + ")"; return; }
+    if (!ok) { g_status = std::string(T("No se pudo iniciar el juego (error ")) + exe + ", " + std::to_string(GetLastError()) + ")"; return; }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     g_status = T("Juego iniciado. Registro: build/last_game.log");
     g_launched_ok = true;
 #else
-    std::string exe = path(GAME_EXE), log = path("build/last_game.log");
+    std::string exe = game_exe(), log = path("build/last_game.log");
     xcde_utf8_rename(log.c_str(), path("build/last_game.prev.log").c_str());  // [XCDE] T260: keep the previous run's log
     pid_t pid = spawn_logged({exe, dump_arg}, log, false);
-    if (!pid) { g_status = std::string("Could not start " GAME_EXE " (") + strerror(errno) + ")"; return; }
+    if (!pid) { g_status = std::string(T("No se pudo iniciar el juego (error ")) + exe + ", " + strerror(errno) + ")"; return; }
     g_status = T("Juego iniciado. Registro: build/last_game.log");
     g_launched_ok = true;
 #endif
@@ -1200,7 +1218,7 @@ static Sint64 g_pc_exe_size = -1, g_pc_exe_mtime = -1;
 static void pc_check_exe() {
     SDL_PathInfo pi;
     Sint64 sz = -1, mt = -1;
-    if (SDL_GetPathInfo(path(GAME_EXE).c_str(), &pi)) {
+    if (SDL_GetPathInfo(game_exe().c_str(), &pi)) {
         sz = (Sint64)pi.size;
         mt = (Sint64)(pi.modify_time / SDL_NS_PER_SECOND);
     }
@@ -1213,11 +1231,11 @@ static void pc_check_exe() {
 // cannot be verified; the game can still compile shaders as it reaches them.
 static int pc_status_now() {
     apply_env();  // [XCDE] T282 review: the signature covers xcde_env.ini options: ask with the same env pc_start uses
-    if (!exists(GAME_EXE)) return PC_STATUS_UNKNOWN;  // (no executable yet: the builder makes it; there is nothing to verify)
+    if (!have_game_exe()) return PC_STATUS_UNKNOWN;  // (no executable yet: the builder makes it; there is nothing to verify)
     std::string log = path("build/last_precompile_status.log");
     std::string dump_arg = effective_dump_arg();
 #ifdef _WIN32
-    std::string exe = path(GAME_EXE);
+    std::string exe = game_exe();
     std::string cmd = "\"" + exe + "\" --precompile-status \"" + dump_arg + "\"";
     std::wstring p = WPath(g_root) + L"\\build;C:\\msys64\\ucrt64\\bin;" + env_w(L"PATH");  // [portable] the folder's own DLLs first
     SetEnvironmentVariableW(L"PATH", p.c_str());
@@ -1245,7 +1263,7 @@ static int pc_status_now() {
     return code == 0 ? PC_STATUS_CURRENT : code == 1 ? PC_STATUS_STALE : code == 2 ? PC_STATUS_UNREADABLE :
            code == 3 ? PC_STATUS_DISABLED : PC_STATUS_UNKNOWN;
 #else
-    pid_t pid = spawn_logged({path(GAME_EXE), "--precompile-status", dump_arg}, log, false);
+    pid_t pid = spawn_logged({game_exe(), "--precompile-status", dump_arg}, log, false);
     if (!pid) return PC_STATUS_UNKNOWN;  // (cannot ask it: do not start a precompile that would fail the same way)
     int st = 0;
     for (int i = 0; i < 300; i++) {  // (up to 30 s: a game-files walk from a slow disk)
@@ -1346,7 +1364,7 @@ static bool pc_start(bool then_play, bool fresh = false) {
     g_pc_t0 = SDL_GetTicks();
     std::string dump_arg = effective_dump_arg();
 #ifdef _WIN32
-    std::string exe = path("build/xcde.exe");
+    std::string exe = game_exe();
     std::string cmd = "\"" + exe + "\" --precompile \"" + dump_arg + "\"";
     std::wstring p = WPath(g_root) + L"\\build;C:\\msys64\\ucrt64\\bin;" + env_w(L"PATH");  // [portable] the folder's own DLLs first
     SetEnvironmentVariableW(L"PATH", p.c_str());
@@ -1389,7 +1407,7 @@ static bool pc_start(bool then_play, bool fresh = false) {
     pid_t pid = 0;
     int spawn_err = 0;
     { PcForce force(fresh);  // [review] the child gets XCDE_PRECOMPILE_FORCE=1; a failed spawn leaves the stamps alone
-      pid = spawn_logged({path(GAME_EXE), "--precompile", dump_arg}, path("build/last_precompile.log"), true);
+      pid = spawn_logged({game_exe(), "--precompile", dump_arg}, path("build/last_precompile.log"), true);
       spawn_err = errno; }  // (PcForce's destructor calls setenv/unsetenv and may replace the error)
     if (!pid) {
         g_status = std::string(T("No se pudo iniciar la precompilación (error ")) + strerror(spawn_err) + ")";
@@ -3248,6 +3266,7 @@ int main(int argc, char **argv) {
     const char *base = SDL_GetBasePath();
     g_root = base ? base : ".";
     while (!g_root.empty() && (g_root.back() == '/' || g_root.back() == '\\')) g_root.pop_back();
+    g_exe_dir = g_root;
 #ifndef _WIN32
     if (g_root.size() > 6 && g_root.compare(g_root.size() - 6, 6, "/linux") == 0) g_root.resize(g_root.size() - 6);  // build/linux/
 #endif
@@ -3273,7 +3292,7 @@ int main(int argc, char **argv) {
     llog("launcher start, root %s", g_root.c_str());
     load();
     check_game_version();  // [XCDE] GitHub #18: refuse launching on another game version's files
-    if (!shot && !force_launcher && g.skip_launcher && exists("targets/exefs/main") && exists(GAME_EXE) &&
+    if (!shot && !force_launcher && g.skip_launcher && exists("targets/exefs/main") && have_game_exe() &&
         !*g_mismatch_desc && gc_ready()) {
         llog("skip_launcher enabled and gamebuild ready: starting game directly");
         launch_game_process();
@@ -3339,7 +3358,7 @@ int main(int argc, char **argv) {
     if (!shot && g_upd_auto && upd_is_release_build() && !from_recomplauncher) upd_start(false);
     if (shot && argc>4 && !strcmp(argv[4],"es")) g.ui_lang=0;
     bool have_game = dump_is_valid(effective_dump_dir());
-    bool have_exe = exists(GAME_EXE);
+    bool have_exe = have_game_exe();
     bool run = true, launched = false;
     Cfg saved_cfg; memcpy(&saved_cfg,&g,sizeof g);
     // [review] The status probe and the precompile child read xcde.ini, not the in-memory settings: a changed GPU policy
@@ -3447,7 +3466,7 @@ int main(int argc, char **argv) {
         ImGui::Separator();
         int frame_pc_status = pc_status();  // (the central backoff keeps a slow UNKNOWN probe from freezing every frame)
         if (!have_game) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", T("Faltan los archivos del juego en targets/ (exefs y romfs de tu copia)."));
-        else if (!have_exe) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", T("Falta build/xcde.exe (compila el juego primero)."));
+        else if (!have_exe) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), T("Falta %s (compila el juego primero)."), GAME_EXE);
         else if (*g_mismatch_desc) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), g.ui_lang ?
             "The game files in targets\\exefs\\%s are from another game version (their build id is %s).\n"
             "This build only works with the game version inside this package (build id %s). Restore the\n"

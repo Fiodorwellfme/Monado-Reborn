@@ -460,7 +460,7 @@ class BuilderAndLauncherContracts(unittest.TestCase):
         # [XCDE] T282 review: a rebuilt executable drops the memo (the base code stat'ed it every call), and the probe
         # asks with the Diagnostics-tab environment the signature hashes.
         self.assertIn('static void pc_check_exe()', launcher)
-        self.assertIn('SDL_GetPathInfo(path(GAME_EXE)', launcher)
+        self.assertIn('SDL_GetPathInfo(game_exe().c_str()', launcher)
         probe = launcher[launcher.index('static int pc_status_now() {'):launcher.index('static bool pc_running();')]
         self.assertIn('apply_env();', probe)
         poll = launcher[launcher.index('static void pc_poll() {'):launcher.index('// ------------------------------------------------------------------ game code')]
