@@ -306,8 +306,8 @@ static uint8_t tex_scalable(const NvnTexture *t) {
 // [XCDE] Cap scaling on sub-full-res 16:9 post-process targets (<= 640x360: bloom, SSAO/TSSAO, godrays, SSR, DoF blur).
 // [XCDE] T283: Half-res (<=640x360) defaults to a 2.0x integer cap (1280x720): avoids the coarse fractional-scale
 // shadow/grass haloing and flicker seen at 1.25x while keeping 4K half-res pixel count at 44% of uncapped.
-// Quarter-res follows the render scale by default. XCDE_SUBRES_SCALE_CAP and XCDE_QRES_SCALE_CAP override these
-// defaults; 0 means uncapped.
+// Quarter-res (<=320x180) defaults to a 1.0x cap so Original Bloom and quarter-res post stay fast at 4K; Enhanced Bloom
+// overrides target_scale() directly. XCDE_SUBRES_SCALE_CAP and XCDE_QRES_SCALE_CAP override these defaults (0 = uncapped).
 static float subres_scale_cap(void) {
     static float cap = -1.0f;
     if (cap < 0.0f) {
@@ -322,7 +322,7 @@ static float qres_scale_cap(void) {
     static float cap = -1.0f;
     if (cap < 0.0f) {
         const char *e = getenv("XCDE_QRES_SCALE_CAP");
-        cap = e ? strtof(e, NULL) : 0.0f;
+        cap = e ? strtof(e, NULL) : 1.0f;
         if (cap < 0.0f) cap = 0.0f;
         LOG("[vk] quarter-res post-process scale cap: %.2fx%s\n", cap, cap == 0.0f ? " (uncapped)" : "");
     }
@@ -363,14 +363,13 @@ static void target_scale(const TexBackend *b, float *sx, float *sy) {
     target_base_scale(b, sx, sy);
 }
 
-// [XCDE] T284: Derive the filter grid from the Original target scale.
+// [XCDE] T284: Derive the Enhanced Bloom filter grid from the uncapped render scale (ratio = 2.0 to half-res)
+// so capping quarter-res targets for Original Bloom does not inflate Enhanced Bloom's downsample tap count.
 void vk_bloom_reference_extent(const NvnTexture *t, float extent[2]) {
     const TexBackend *b = t->backend;
     if (!b || !b->bloom_target || !vk_bloom_half_res()) return;
-    float sx, sy;
-    target_base_scale(b, &sx, &sy);
-    extent[0] = fmaxf(1.0f, roundf(t->width * sx));
-    extent[1] = fmaxf(1.0f, roundf(t->height * sy));
+    extent[0] = fmaxf(1.0f, roundf(t->width * g_rs_x));
+    extent[1] = fmaxf(1.0f, roundf(t->height * g_rs_y));
 }
 
 bool renderer_texture_first_write(NvnTexture *t) {

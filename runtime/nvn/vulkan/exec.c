@@ -3067,6 +3067,28 @@ static VkPipelineLayout make_layout(Prog *p, int nsets, VkShaderStageFlags s0, V
 }
 
 static uint64_t hmix(uint64_t h, const void *p, size_t n);
+
+static uint64_t glsl_projected_hash(const char *src) {
+    // [XCDE] Hash the translated shader body after the translator prelude so edits to
+    // glsl_prelude / glsl_fp16_* (e.g. #288) never invalidate projected_feedback recognition.
+    // Seed with the pre-#288 prelude FNV-1a state so all five existing shader hashes keep matching.
+    const char *p = strstr(src, "uint hpack3(");
+    const char *nl = p ? strchr(p, '\n') : NULL;
+    if (!nl) return hmix(0xcbf29ce484222325ull, src, strlen(src));
+    const char *body = nl + 1;
+    const char *img_ext = strstr(src, "GL_EXT_shader_image_load_formatted");
+    const char *fp16_ext = strstr(src, "GL_EXT_shader_explicit_arithmetic_types_float16");
+    const char *hw_h2f = strstr(src, "float h2f(uint h) { return unpackHalf2x16(h).x; }");
+    bool any_img = img_ext && img_ext < body;
+    bool native_fp16 = fp16_ext && fp16_ext < body;
+    bool hw_fp16 = !native_fp16 && hw_h2f && hw_h2f < body;
+    int kind = native_fp16 ? 2 : hw_fp16 ? 1 : 0;
+    static const uint64_t seed[2][3] = {
+        {0x8dcd04a9f684238full, 0x701bf36012c68333ull, 0x8cda0e1cba074486ull},
+        {0xb2331ef83e6eb095ull, 0x7f6eed4f2fab9711ull, 0x7c3a32b68ef6f258ull},
+    };
+    return hmix(seed[any_img ? 1 : 0][kind], body, strlen(body));
+}
 static void save_glsl(const char *src, uint64_t addr, const char *suffix) {
     if (!getenv("LARECOMP_SAVE_MSL")) return;
     mkdir("build/glsl", 0755);
@@ -3080,7 +3102,7 @@ static void save_glsl(const char *src, uint64_t addr, const char *suffix) {
 // hash), so every translated variant of it is replaced; the replacement source has its own SPIR-V cache identity.
 static const char *bloom_prefilter_src(uint64_t code_hash, uint64_t code, uint64_t code_size) {
     static int mode = -1;
-    if (mode < 0) { const char *e = getenv("XCDE_BLOOM_PREFILTER"); mode = e ? atoi(e) : 2; }
+    if (mode < 0) { const char *e = getenv("XCDE_BLOOM_PREFILTER"); mode = e ? atoi(e) : 3; }
     if (!mode || !code) return NULL;
     if (code_hash != 0x1f401816221a2d5aull &&
         (code_size < 0x230 || hmix(1469598103934665603ull, (const void *)(uintptr_t)(code + 0x30), 0x200) != 0x2aa23b65117ab1a5ull))
@@ -3539,24 +3561,24 @@ static void compile_program(void *arg) {
     // read the feedback textures at the resulting projected screen position.
     if (p->vertex_translated && p->fragment_translated && !p->gi &&
         (p->fi->ntex == 9 || p->fi->ntex == 4 || p->fi->ntex == 7 || p->fi->ntex == 10 || p->fi->ntex == 13)) {
-        uint64_t fragment = hmix(0xcbf29ce484222325ull, fs_src, strlen(fs_src));
+        uint64_t fragment = glsl_projected_hash(fs_src);
         if (fragment == 0x10b95fe839df0f23ull &&
-            hmix(0xcbf29ce484222325ull, vs_src, strlen(vs_src)) == 0x4e5602b7efd4b5d2ull)
+            glsl_projected_hash(vs_src) == 0x4e5602b7efd4b5d2ull)
             p->projected_feedback = FEEDBACK_PROJECTED_MATERIAL;
         else if (fragment == 0x82f85c4b0e7fe5c9ull &&
-                 hmix(0xcbf29ce484222325ull, vs_src, strlen(vs_src)) == 0x08810d5af51ed506ull)
+                 glsl_projected_hash(vs_src) == 0x08810d5af51ed506ull)
             p->projected_feedback = FEEDBACK_PROJECTED_SURFACE;
         else if (fragment == 0x7bc497db9c9c3d79ull &&
-                 hmix(0xcbf29ce484222325ull, vs_src, strlen(vs_src)) == 0xa3cd03d38a728e6bull)
+                 glsl_projected_hash(vs_src) == 0xa3cd03d38a728e6bull)
             p->projected_feedback = FEEDBACK_PROJECTED_DETAIL;
         // (Banquet Hall character material, vs 72d95b7400 / fs 72d95b7b00: v7 = gl_Position; t5/t7/t8/t9 read at
         // v7.xy / v7.w * (0.5, -0.5) + 0.5 - the pixel itself)
         else if (fragment == 0xaa60078e9f0440d1ull &&
-                 hmix(0xcbf29ce484222325ull, vs_src, strlen(vs_src)) == 0x3ca5bfaeac5a886bull)
+                 glsl_projected_hash(vs_src) == 0x3ca5bfaeac5a886bull)
             p->projected_feedback = FEEDBACK_PROJECTED_BOUNDS_ONLY;
         // (the same with vs 72d95b9c00 / fs 72d95ba300: v8 = gl_Position; t9..t12 read at v8.xy / v8.w * (0.5, -0.5) + 0.5)
         else if (fragment == 0x5e768a8c3bd7d52eull &&
-                 hmix(0xcbf29ce484222325ull, vs_src, strlen(vs_src)) == 0xe775ef3e56dfaeccull)
+                 glsl_projected_hash(vs_src) == 0xe775ef3e56dfaeccull)
             p->projected_feedback = FEEDBACK_PROJECTED_BOUNDS_ONLY2;
     }
     if (p->gpu_cull_transform_attr) {
@@ -5673,7 +5695,9 @@ static VkExtent2D snapshot_extent(const TexBackend *src, bool projected_feedback
         mode = e ? strcmp(e, "1") == 0 : -1;
     }
     bool enabled = mode < 0 ? projected_feedback : mode != 0;
-    if (!enabled || src->aspect != VK_IMAGE_ASPECT_COLOR_BIT || src->has_storage || src->layers != 1 ||
+    // Note: resolve_feedback only snapshots sampled (non-is_image, !storage_bound) reads, so a source texture
+    // that gained STORAGE_BIT from an unrelated SULD/SUST pass (T192) can still take a half-res sampled snapshot.
+    if (!enabled || src->aspect != VK_IMAGE_ASPECT_COLOR_BIT || src->layers != 1 ||
         src->depth != 1 || src->levels != 1 || src->samples != 1 || src->width < 3840 || src->height < 2160)
         return full;
     static int rgba8 = -1, rgb10 = -1;
@@ -6714,8 +6738,8 @@ static bool resolve_feedback(Prog *pr, NvnTexture **out_tex) {
             LOG("[fbbounds] whole copies for fs %llx vs %llx: projected %d gs %d debug %d (%d copies) ntex %d hashes fs %016llx vs %016llx;",
                 (unsigned long long)pr->code[1], (unsigned long long)pr->code[0], (int)pr->projected_feedback, pr->gi != NULL,
                 (int)g_debug_frame, np, pr->fi->ntex,
-                pr->fragment_translated ? (unsigned long long)hmix(0xcbf29ce484222325ull, pr->fi->msl, strlen(pr->fi->msl)) : 0ull,
-                pr->vertex_translated ? (unsigned long long)hmix(0xcbf29ce484222325ull, pr->vi->msl, strlen(pr->vi->msl)) : 0ull);
+                pr->fragment_translated ? (unsigned long long)glsl_projected_hash(pr->fi->msl) : 0ull,
+                pr->vertex_translated ? (unsigned long long)glsl_projected_hash(pr->vi->msl) : 0ull);
             for (int c = 0; c < st.rt.ncolor; c++)
                 for (int j = 0; j < pr->fi->ntex && j < 64; j++)
                     if (st.rt.color[c] && shader_texture_object(1, &pr->fi->tex[j]) == st.rt.color[c]) LOG(" slot %d=c%d", j, c);
