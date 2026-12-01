@@ -97,22 +97,22 @@ class AppRunSkipLauncher(unittest.TestCase):
         (gb / 'link.json').write_text('{}', encoding='utf-8')
         (gb / 'gamelib-id.txt').write_text('build-v2\n', encoding='utf-8')
 
-        # Missing gamebuild/libmonado_game.so -> falls back to launcher to build it
+        # Missing gamebuild/lasgame.so -> falls back to launcher to build it
         code, lines, _ = self.run_apprun()
         self.assertEqual(code, 0)
         self.assertEqual(lines, ['monado-launcher'])
 
-        # Stale gamebuild/libmonado_game.so.id -> falls back to launcher to rebuild after update
+        # Stale gamebuild/lasgame.so.id -> falls back to launcher to rebuild after update
         out_gb = self.data / 'gamebuild'
         out_gb.mkdir()
-        (out_gb / 'libmonado_game.so').write_bytes(b'')
-        (out_gb / 'libmonado_game.so.id').write_text('build-v1\n', encoding='utf-8')
+        (out_gb / 'lasgame.so').write_bytes(b'')
+        (out_gb / 'lasgame.so.id').write_text('build-v1\n', encoding='utf-8')
         code, lines, _ = self.run_apprun()
         self.assertEqual(code, 0)
         self.assertEqual(lines, ['monado-launcher'])
 
         # Matching id -> skips launcher and launches game directly
-        (out_gb / 'libmonado_game.so.id').write_text('build-v2\n', encoding='utf-8')
+        (out_gb / 'lasgame.so.id').write_text('build-v2\n', encoding='utf-8')
         code, lines, _ = self.run_apprun()
         self.assertEqual(code, 0)
         self.assertEqual(lines, ['monado', 'arg targets'])

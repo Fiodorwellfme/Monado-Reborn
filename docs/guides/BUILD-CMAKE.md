@@ -49,7 +49,7 @@ cmake --build --preset linux
 ```
 
 - **Output:** `build/linux/monado` and `build/linux/monado-launcher`.
-- **Upscaler components:** the optional native FSR 3 / FSR 4 Lite components are built through their own scripts. Turn that off with `-DMONADO_NATIVE_FSR=OFF`.
+- **Upscaler components:** the optional native FSR 3 / FSR 4 Lite / Linux DLSS components are built through their own scripts, into the same folder as the game executable (`MONADO_OUT_DIR` when set, so an A/B build such as `build/zig-full/out` gets its own copies). Turn that off with `-DMONADO_NATIVE_FSR=OFF`.
 - **zig instead of clang:** `cmake --preset linux-zig` uses the same zig as Windows, from `.venv/bin/python -m pip install ziglang`.
 
 ### Runtime only
@@ -87,7 +87,7 @@ Linux, by hand (the release workflow does the same):
 ```bash
 python -m venv .venv && .venv/bin/pip install ziglang==0.17.1 capstone unicorn lz4 pyinstaller
 .venv/bin/python tools/gamebuild/gamebuild_stage.py --dest build/gamebuild --platform linux
-cmake --preset linux -B build/cmake/release -DMONADO_RELEASE=ON && cmake --build build/cmake/release
+cmake --preset linux-zig -B build/cmake/release -DMONADO_RELEASE=ON && cmake --build build/cmake/release  # (as release.yml)
 .venv/bin/python tools/gamebuild/freeze_gamebuild.py --python .venv/bin/python
 python3 tools/package/make_appimage.py --release
 ```

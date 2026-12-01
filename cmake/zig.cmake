@@ -37,8 +37,10 @@ elseif(CMAKE_HOST_WIN32)
   set(CMAKE_C_COMPILER_ARG1 "cc -target x86_64-windows-gnu -mcpu=x86_64_v2")
   set(CMAKE_CXX_COMPILER_ARG1 "c++ -target x86_64-windows-gnu -mcpu=x86_64_v2")
 else()
-  set(CMAKE_C_COMPILER_ARG1 cc)
-  set(CMAKE_CXX_COMPILER_ARG1 c++)
+  # Linux: the host target (the system's glibc, headers and pkg-config libraries), but the same CPU pin as Windows so
+  # zig's own runtime (compiler_rt) is not built for the CI runner's CPU. -march in the compile flags still wins.
+  set(CMAKE_C_COMPILER_ARG1 "cc -mcpu=x86_64_v2")
+  set(CMAKE_CXX_COMPILER_ARG1 "c++ -mcpu=x86_64_v2")
 endif()
 set(MONADO_ZIG ON)
 # (the compiler checks re-read this file in their own projects)

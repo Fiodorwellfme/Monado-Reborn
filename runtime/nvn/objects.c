@@ -168,7 +168,13 @@ NVN(nvnSyncWait) {  // NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED
     }
     static int whole = -1;  // LARECOMP_SYNC_ALL=1: old behaviour, wait for all submitted work
     if (whole < 0) whole = getenv("LARECOMP_SYNC_ALL") ? 1 : 0;
+    // [XCDE] XCDE_FRAME_TL: the game's frame limiter wait, split into the wait for the render worker and for the GPU
+    extern int vk_tl_on(void);
+    extern void vk_tl_limiter(int phase);
+    bool tl = vk_tl_on() && c->x[30] == 0x70005bd038ull;
+    if (tl) vk_tl_limiter(0);
     if (backend_async()) { if (flush || whole) backend_drain(); else backend_wait_ticket(sync_of(A(0))->ticket); }
+    if (tl) vk_tl_limiter(1);
     {   // [XCDE] perf (frame lag): the game's frame limiter (f_70005bcfe0 -> f_7000603900) waits at
         // the end of every frame for the GPU to finish that frame: CPU and GPU take turns. With the async worker the
         // frame's CPU-side data is captured once its jobs ran: wait for the GPU of the previous frame instead.
@@ -183,7 +189,16 @@ NVN(nvnSyncWait) {  // NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED
             extern int vk_vcache_state(void);
             const char *e = getenv("XCDE_FRAME_LAG");
             int vc = vk_vcache_state();
-            if (e) able = atoi(e) != 0 && backend_async() ? 2 : 0;  // (2: forced, whatever the FPS)
+            if (e) {
+                // [XCDE] frame lag needs the vertex cache's staged copies (exec.c T-FRAME-LAG): with vertices, indices
+                // and constants read in place - Linux without page write tracking - the game rewrites them for the next
+                // frame while the GPU still draws this one (meshes explode when the camera moves). Refused there.
+                if (vc >= 0) {
+                    bool want = atoi(e) != 0 && backend_async();
+                    if (want && vc != 1) LOG("[nvn] XCDE_FRAME_LAG=%s refused: the vertex cache is off (vertices read in place)\n", e);
+                    able = want && vc == 1 ? 2 : 0;  // (2: forced, whatever the FPS)
+                }
+            }
             else if (vc >= 0) able = 0;  // [XCDE] off by default (XCDE_FRAME_LAG=1 opts in)
         }
         if (able >= 0) {
@@ -202,6 +217,7 @@ NVN(nvnSyncWait) {  // NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED
             uint64_t cur = sync_of(A(0))->seq;
             renderer_wait_seq(prev);
             prev = cur;
+            if (tl) vk_tl_limiter(2);
             RET(0);
             return;
         }
@@ -209,6 +225,7 @@ NVN(nvnSyncWait) {  // NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED
     if (flush) renderer_flush();
     else if (whole) renderer_sync();
     else renderer_wait_seq(sync_of(A(0))->seq);  // only the submission that holds this fence
+    if (tl) vk_tl_limiter(2);
     RET(0);
 }
 NVN(nvnSyncCreateGLSync) { RET(0); }

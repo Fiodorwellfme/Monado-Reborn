@@ -332,6 +332,7 @@ void input_reset(void) {
     recompute_keyboard();
 }
 
+volatile int g_gpuprof_request;  // F12: GPU-profile the next frame ("[gpuprof]" in the log)
 volatile int g_debug_frame_request;  // F9: dump the next frame's passes (build/pass_*.png) + draw log
 volatile int g_hdr_raw_frame_request; // F9: one-shot HDR source/output .bin capture (when XCDE_DUMP_HDR_RAW=1)
 
@@ -450,6 +451,7 @@ void input_handle_event(const SDL_Event *e) {
             g_debug_frame_request = 1;
             g_hdr_raw_frame_request = 1;
         }
+        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat) g_gpuprof_request = 1;
         if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) {  // [HUNT] modo caceria de shaders (exec.c): F5 parar, F6 / F7 anterior / siguiente (Shift: 10), F8 guardar
             extern volatile int g_hunt_step, g_hunt_save, g_hunt_reset;
             int hs = (e->key.mod & SDL_KMOD_SHIFT) ? 10 : 1;
