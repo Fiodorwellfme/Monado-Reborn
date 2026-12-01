@@ -32,6 +32,7 @@
 #include "draw_cull.h"
 #include "draw_material.h"
 #include "bloom_prefilter.h"  // [XCDE] T-BLOOM-PREFILTER
+#include "cpu_writers.h"  // [XCDE] T-CPU-WRITERS
 #include "bloom.h"  // [XCDE] T-WATER-BLOOM
 #include "gtao.h"  // [XCDE] GitHub #178 / #125: native per-frame physical-resolution GTAO
 #include "temporal.h"
@@ -44,6 +45,11 @@ static VkImage g_watch_img;
 #include "../../env_cache.h"  // (last: cached getenv)
 
 static void fb_stats_flush(void);  // (T161, below)
+static void xsh_flush_dirty(VkCommandBuffer cb);  // [XCDE] Phase 2B: deferred store-mirror copies (below)
+static const void *cw_program(uint64_t fingerprint, uint64_t code);  // [XCDE] T-CPU-WRITERS (below)
+static int cw_novr;
+static uint64_t cw_remap_storage(uint64_t addr);
+static bool xsh_dirty_any;                          // (a mirror has a deferred range: vk_end_pass must copy it)
 static bool stg_trace_on(void);    // [XCDE] Phase 0 diagnostics (below)
 static bool stg_trace_room(void);
 static void feedback_forget_image(VkImage image);
@@ -63,6 +69,7 @@ static int xfb_ctrl_find(uint64_t ctrl) { for (int i = 0; i < n_xfb_ctrl; i++) i
 static uint64_t g_draws_total;  // [XCDE] T240 (XCDE_TRACE_PRESENT: draws in each presented frame)
 uint64_t vk_draws_total(void) { return g_draws_total; }
 static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
+static uint64_t stat_starve_submits;  // [XCDE] split_submit: submissions handed over because the GPU had run dry
 static uint64_t fb_color_bytes, fb_4k_color_bytes, fb_snapshot_hits;
 static uint64_t fb_region_copies, fb_region_skips, fb_region_full, fb_half_res_copies;
 static bool fb_regions;
@@ -170,6 +177,7 @@ typedef struct {
     bool main_begun, upload_begun, ts, upload_ts;  // ts: GPU timestamps written (profiling)
     uint64_t seq;
     uint64_t gpu_frame; // T260: native frame owning this timestamp pair
+    uint64_t tl_frame;  // [XCDE] XCDE_FRAME_TL: the game frame this submission belongs to (0: not yet read / none)
     VkDescriptorPool pools[16];
     int npools, cur_pool;
     bool cull_unknown_write;
@@ -199,8 +207,9 @@ static bool compile_jobs_pending(void);
 // [XCDE] GitHub #39: the detailed performance overlay shows GPU time per frame, so it turns the timestamps on too.
 static _Atomic bool g_overlay_gpu_timing;
 void vk_overlay_gpu_timing(bool on) { atomic_store(&g_overlay_gpu_timing, on); }
+int vk_tl_on(void);
 static bool gpu_timing_wanted(void) {
-    return prof || g_settings.res_mode==RES_DYNAMIC || atomic_load(&g_overlay_gpu_timing);
+    return prof || vk_tl_on() || g_settings.res_mode==RES_DYNAMIC || atomic_load(&g_overlay_gpu_timing);
 }
 static void resolve_gpu_time(Sub *s, int index) {
     if (!s->ts) return;
@@ -295,6 +304,162 @@ static void readback_sync(uint64_t completed);
 static void ring_flush(uint64_t pending);
 // [PERF-V5] the host-read barrier is only needed on submissions that really carry a GPU->CPU readback / guest-heap store
 static atomic_bool host_read_pending;
+// [XCDE] XCDE_FRAME_TL=1 (diagnostics): where a frame's time goes between the game's frame-end wait and the GPU. A game
+// frame runs from one return of the game's frame limiter wait (nvnSyncWait from 0x70005bd038) to the next. Steps are
+// stamped on the game thread (command lists queued, the limiter wait), the render worker (each job, each submission)
+// and the GPU (each submission's begin / end timestamps, put on the host clock by the smallest "seen done - GPU end").
+// Every 240 game frames the averages are logged as "[tl]". Off: one predictable branch per stamp.
+typedef struct {
+    uint64_t id, start, list_first, list_last, exec_first, exec_end, vsub_first, vsub_last;
+    uint64_t wait_begin, wait_ticket, wait_end, gpu_first, gpu_last, gpu_busy;  // (gpu_*: GPU ns)
+    uint32_t lists, vsubs, jobs;
+    uint64_t sub_host[8], sub_b[8], sub_e[8], sub_draws[8], sub_seq[8], sub_ub[8], sub_ue[8];  // (the first 8 submissions, for the detail line)
+} TlFrame;
+#define TL_N 16
+static TlFrame tl_fr[TL_N];
+static uint64_t tl_game = 1;  // the game frame being built (game thread; read by the others under tl_lock)
+static __thread uint64_t tl_job;  // render worker: the game frame of the job being run
+static int64_t tl_off;
+static bool tl_cal;
+static pthread_mutex_t tl_lock = PTHREAD_MUTEX_INITIALIZER;
+enum { TL_LIST, TL_EXEC_BEGIN, TL_EXEC_END, TL_VSUB, TL_WAIT_BEGIN, TL_WAIT_TICKET, TL_WAIT_END };
+int vk_tl_on(void) {
+    static int on = -1;
+    if (__builtin_expect(on < 0, 0)) { const char *e = getenv("XCDE_FRAME_TL"); on = e && atoi(e) != 0; }
+    return on;
+}
+static TlFrame *tl_get(uint64_t f) {
+    TlFrame *t = &tl_fr[f % TL_N];
+    if (t->id != f) { memset(t, 0, sizeof *t); t->id = f; }
+    return t;
+}
+uint64_t vk_tl_frame(void) {
+    pthread_mutex_lock(&tl_lock);
+    uint64_t f = tl_game;
+    pthread_mutex_unlock(&tl_lock);
+    return f;
+}
+static void tl_report(const TlFrame *t);
+void vk_tl_event(int ev, uint64_t f) {
+    if (!vk_tl_on()) return;
+    uint64_t now = plat_now_ns();
+    pthread_mutex_lock(&tl_lock);
+    if (!f) f = ev == TL_LIST || ev >= TL_WAIT_BEGIN ? tl_game : tl_job;
+    TlFrame *t = tl_get(f);
+    switch (ev) {
+    case TL_LIST: if (!t->list_first) t->list_first = now; t->list_last = now; t->lists++; break;
+    case TL_EXEC_BEGIN: if (!t->exec_first) t->exec_first = now; t->jobs++; break;
+    case TL_EXEC_END: t->exec_end = now; break;
+    case TL_VSUB:
+        if (!t->vsub_first) t->vsub_first = now;
+        t->vsub_last = now;
+        if (t->vsubs < 8) { t->sub_host[t->vsubs] = now; t->sub_draws[t->vsubs] = g_draws_total; t->sub_seq[t->vsubs] = submit_seq + 1; }
+        t->vsubs++;
+        break;
+    case TL_WAIT_BEGIN: t->wait_begin = now; break;
+    case TL_WAIT_TICKET: t->wait_ticket = now; break;
+    case TL_WAIT_END: {
+        t->wait_end = now;
+        tl_game = f + 1;
+        tl_get(f + 1)->start = now;
+        if (f > 2) {  // (frame f - 2: its GPU work is read by now - the limiter waited for frame f's)
+            TlFrame done = tl_fr[(f - 2) % TL_N];
+            if (done.id == f - 2) tl_report(&done);
+        }
+        break;
+    }
+    }
+    pthread_mutex_unlock(&tl_lock);
+}
+// (objects.c nvnSyncWait, the game's frame limiter wait only)
+void vk_tl_limiter(int phase) { vk_tl_event(phase == 0 ? TL_WAIT_BEGIN : phase == 1 ? TL_WAIT_TICKET : TL_WAIT_END, 0); }
+// (any GPU wait that returned) the timestamps of the finished submissions not read yet
+static void tl_read_gpu(uint64_t done) {
+    uint64_t now = plat_now_ns();
+    pthread_mutex_lock(&tl_lock);
+    for (int i = 0; i < SUBS; i++) {
+        Sub *s = &subs[i];
+        if (!s->tl_frame || s->seq > done) continue;
+        uint64_t t[2];
+        if (vkGetQueryPoolResults(g_vk.dev, prof_qp, (uint32_t)i * 4, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+            double per = g_vk.props.limits.timestampPeriod;
+            uint64_t b = (uint64_t)((double)t[0] * per), e = (uint64_t)((double)t[1] * per);
+            int64_t cand = (int64_t)now - (int64_t)e;
+            if (!tl_cal || cand < tl_off) tl_off = cand, tl_cal = true;
+            TlFrame *f = tl_get(s->tl_frame);
+            if (!f->gpu_first || b < f->gpu_first) f->gpu_first = b;
+            if (e > f->gpu_last) f->gpu_last = e;
+            if (e > b) f->gpu_busy += e - b;
+            uint64_t u[2] = {0, 0};
+            if (s->upload_ts && vkGetQueryPoolResults(g_vk.dev, prof_qp, (uint32_t)i * 4 + 2, 2, sizeof u, u, 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+                u[0] = u[1] = 0;
+            for (uint32_t k = 0; k < f->vsubs && k < 8; k++)
+                if (f->sub_seq[k] == s->seq) {
+                    f->sub_b[k] = b, f->sub_e[k] = e;
+                    f->sub_ub[k] = s->upload_ts ? (uint64_t)((double)u[0] * per) : 0;
+                    f->sub_ue[k] = s->upload_ts ? (uint64_t)((double)u[1] * per) : 0;
+                }
+        }
+        s->tl_frame = 0;
+    }
+    pthread_mutex_unlock(&tl_lock);
+}
+static const char *tl_upl(const TlFrame *t, uint32_t k) {  // (upload command buffer of submission k: begin-end)
+    static char b[48];
+    snprintf(b, sizeof b, " up %.3f-%.3f", ((double)((int64_t)t->sub_ub[k] + tl_off) - (double)t->start) / 1e6,
+             ((double)((int64_t)t->sub_ue[k] + tl_off) - (double)t->start) / 1e6);
+    return b;
+}
+static void tl_report(const TlFrame *t) {
+    // (under tl_lock) sums of the steps over 240 complete frames
+    enum { K = 14 };
+    static double sum[K];
+    static uint64_t n, prev_gpu_last;
+    static const char *const name[K] = {"frame", "game build to 1st list", "lists span", "list to worker",
+                                        "worker to 1st submit", "1st submit to GPU start", "GPU span", "GPU busy",
+                                        "GPU end to wait end", "limiter wait", "of it worker wait", "GPU idle before frame",
+                                        "GPU gaps between submissions", "submit to GPU start (mean)"};
+    if (!t->start || !t->list_first || !t->exec_first || !t->vsub_first || !t->gpu_first || !t->wait_end || !tl_cal) {
+        prev_gpu_last = t->gpu_last;
+        return;
+    }
+    double g0 = (double)((int64_t)t->gpu_first + tl_off), g1 = (double)((int64_t)t->gpu_last + tl_off);
+    double v[K] = {(double)(t->wait_end - t->start), (double)(t->list_first - t->start), (double)(t->list_last - t->list_first),
+                   (double)(t->exec_first - t->list_first), (double)(t->vsub_first - t->exec_first), g0 - (double)t->vsub_first,
+                   g1 - g0, (double)t->gpu_busy, (double)t->wait_end - g1,
+                   t->wait_begin ? (double)(t->wait_end - t->wait_begin) : 0,
+                   t->wait_begin && t->wait_ticket ? (double)(t->wait_ticket - t->wait_begin) : 0,
+                   prev_gpu_last ? (double)(t->gpu_first - prev_gpu_last) : 0, 0, 0};
+    {
+        uint32_t ns = t->vsubs < 8 ? t->vsubs : 8, nl = 0;
+        for (uint32_t k = 0; k < ns; k++) {
+            if (!t->sub_b[k]) continue;
+            uint64_t b = t->sub_ub[k] && t->sub_ub[k] < t->sub_b[k] ? t->sub_ub[k] : t->sub_b[k];
+            if (k && t->sub_e[k - 1] && b > t->sub_e[k - 1]) v[12] += (double)(b - t->sub_e[k - 1]);
+            v[13] += (double)((int64_t)b + tl_off) - (double)t->sub_host[k];
+            nl++;
+        }
+        if (nl) v[13] /= nl;
+    }
+    prev_gpu_last = t->gpu_last;
+    for (int k = 0; k < K; k++) sum[k] += v[k];
+    if (++n < 240) return;
+    char line[1024];
+    int o = snprintf(line, sizeof line, "[tl] frames %llu (lists %u jobs %u submits %u):", (unsigned long long)t->id,
+                     t->lists, t->jobs, t->vsubs);
+    for (int k = 0; k < K && o < (int)sizeof line - 64; k++) o += snprintf(line + o, sizeof line - o, "%s %s %.3f", k ? "," : "", name[k], sum[k] / n / 1e6);
+    LOG("%s ms\n", line);
+    // (this frame's submissions: host submit time, GPU begin / end, relative to the frame start; draws since the last)
+    o = snprintf(line, sizeof line, "[tl]   frame %llu submissions (ms from frame start: submit / GPU begin-end, draws):", (unsigned long long)t->id);
+    for (uint32_t k = 0; k < t->vsubs && k < 8 && o < (int)sizeof line - 80; k++)
+        o += snprintf(line + o, sizeof line - o, " [%.3f /%s %.3f-%.3f, %llu]", (t->sub_host[k] - t->start) / 1e6,
+                      t->sub_ub[k] ? tl_upl(t, k) : "",
+                      ((double)((int64_t)t->sub_b[k] + tl_off) - (double)t->start) / 1e6, ((double)((int64_t)t->sub_e[k] + tl_off) - (double)t->start) / 1e6,
+                      (unsigned long long)(t->sub_draws[k] - (k ? t->sub_draws[k - 1] : t->sub_draws[0])));
+    LOG("%s\n", line);
+    memset(sum, 0, sizeof sum);
+    n = 0;
+}
 void vk_wait_seq(uint64_t seq) {
     if (!seq) { wait_why = NULL; return; }
     VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &g_vk.timeline,
@@ -314,7 +479,7 @@ void vk_wait_seq(uint64_t seq) {
         extern void vk_devlost_dump(void);
         vk_devlost_dump();
         FATAL("[vk] GPU did not finish submission %llu within 10 s (hang or device lost)\n", (unsigned long long)seq);
-    } else if (r == VK_SUCCESS) { readback_sync(seq); cq_resolve_done(seq); }  // (the game reads its timing counters after waiting)
+    } else if (r == VK_SUCCESS) { readback_sync(seq); cq_resolve_done(seq); if (vk_tl_on()) tl_read_gpu(seq); }  // (the game reads its timing counters after waiting)
     else {
         extern void vk_devlost_dump(void);
         vk_devlost_dump();
@@ -851,6 +1016,12 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
         PROF_T0();
         dl_note("submit %llu", (unsigned long long)submit_seq + 1);
         vkq_drain();  // [XCDE] every queued command recorded before submission
+        if (vk_tl_on()) {  // [XCDE] XCDE_FRAME_TL
+            pthread_mutex_lock(&tl_lock);
+            s->tl_frame = s->ts ? (tl_rq_worker ? tl_job : tl_game) : 0;
+            pthread_mutex_unlock(&tl_lock);
+            vk_tl_event(TL_VSUB, s->tl_frame ? s->tl_frame : (tl_rq_worker ? tl_job : vk_tl_frame()));
+        }
         VkResult sr = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
         if (sr == VK_ERROR_DEVICE_LOST) vk_devlost_dump();
         VK_CHECK(sr);
@@ -1618,10 +1789,10 @@ const char *renderer_stats(void) {
     }
     extern uint64_t g_tex_bytes, g_tex_astc_bytes;  // (textures.c)
     snprintf(stats_text, sizeof stats_text,
-             "%llu draws, %llu skipped, %llu passes (kept %llu, clr %llu), %llu dispatches, %llu flushes, wait %.0fms, compile %d, fbcopy %llu, upload %.1fMB, occlusion %llu (%llu hidden), build waits %llu (%.1fms), prewarm %llu progs %llu pipes, gpl cached %llu linked %llu libs %llu optimized %llu, textures %.0f MB (astc %.0f MB), pipelines %u",
+             "%llu draws, %llu skipped, %llu passes (kept %llu, clr %llu), %llu dispatches, %llu flushes (starved %llu), wait %.0fms, compile %d, fbcopy %llu, upload %.1fMB, occlusion %llu (%llu hidden), build waits %llu (%.1fms), prewarm %llu progs %llu pipes, gpl cached %llu linked %llu libs %llu optimized %llu, textures %.0f MB (astc %.0f MB), pipelines %u",
              (unsigned long long)stat_draws, (unsigned long long)stat_skipped, (unsigned long long)stat_passes,
              (unsigned long long)stat_subset_kept, (unsigned long long)stat_clear_saved,
-             (unsigned long long)stat_dispatches, (unsigned long long)stat_flushes, (double)stat_wait_ns / 1e6,
+             (unsigned long long)stat_dispatches, (unsigned long long)stat_flushes, (unsigned long long)stat_starve_submits, (double)stat_wait_ns / 1e6,
              atomic_exchange(&stat_compiles, 0), (unsigned long long)stat_feedback_copies, (double)stat_upload_bytes / 1048576.0,
              (unsigned long long)stat_occ_reports, (unsigned long long)stat_occ_hidden, (unsigned long long)stat_build_waits,
              stat_build_wait_ns / 1e6, (unsigned long long)stat_prewarm_progs, (unsigned long long)stat_prewarm_pipes,
@@ -1731,7 +1902,7 @@ const char *renderer_stats(void) {
         prof_tex_checks = prof_tex_samples = prof_tex_full = prof_tex_full_bytes = prof_tex_dyn = 0;
         prof_exec = prof_draw = prof_sets = prof_vtx = prof_submit = prof_pre = prof_key = prof_dyn = prof_tex = prof_up = prof_gpu = 0;
     }
-    stat_draws = stat_skipped = stat_passes = stat_dispatches = stat_flushes = stat_wait_ns = 0;
+    stat_draws = stat_skipped = stat_passes = stat_dispatches = stat_flushes = stat_wait_ns = stat_starve_submits = 0;
     return stats_text;
 }
 
@@ -2014,11 +2185,14 @@ static void vk_end_pass_at(int line) {
     if (!in_pass) return;
     if (prof && line < 16384) prof_end_line[line]++;
     oq_end(vk_cmd());  // [XCDE] T139
+    if (g_gpuprof_frame && getenv("XCDE_GPUPROF_PASS_END")) gp_mark(vk_cmd(), "  (end of the pass's draws)");
     vkCmdEndRendering(vk_cmd());
+    if (g_gpuprof_frame && getenv("XCDE_GPUPROF_PASS_END")) gp_mark(vk_cmd(), "  (after the pass: store, then until the next mark)");
     in_pass = false;
     pass_is_discard = false;
     feedback_layout(false);  // [XCDE] #7
     pass_nfeedback = 0;
+    if (xsh_dirty_any) xsh_flush_dirty(vk_cmd());  // [XCDE] Phase 2B: what the pass that just ended deferred
     // [XCDE] T213 / #168: the first pass this frame that composited the jittered 3D scene into the presented image
     // (the HUD follows). Waits until the scene has actually reached the presented image so 3D menus that draw stale
     // field HUD or a blurred backdrop before the 3D scene target do not snapshot before the 3D model is composited.
@@ -2834,6 +3008,8 @@ typedef struct {
     VkPipelineLayout layout;
     bool vs_uses_vid;
     enum { WRITER_UNKNOWN, WRITER_LINEAR, WRITER_SPARSE } point_writer;
+    uint64_t writer_hash;  // [XCDE] point_writer_program's instruction fingerprint (cpu_writers.h picks a CPU body by it)
+    const void *cpu_writer;  // [XCDE] cpu_writers.h: CwProgram run on the CPU instead of this point draw (NULL: GPU)
     bool has_images, has_image_writes, has_scaled_gather;
     _Atomic int state;  // 0 building, 1 ready, 2 failed
     // [XCDE] build-wait log: when it was asked for, its translation job started / got the translator / ended, its
@@ -3085,7 +3261,7 @@ static char *read_glsl_override(const char *dir, unsigned long long addr, const 
 // These point shaders store only through VS storage slot 0. The linear ones
 // write 48 bytes per vertex, and the sparse ones index records by an attribute.
 // Match the whole instruction stream because guest code addresses can be reused.
-static int point_writer_program(const Prog *p) {
+static int point_writer_program(const Prog *p, uint64_t *fingerprint) {
     const size_t code_start = 0x80, longest = 0x658;
     const uint8_t *code = (const uint8_t *)(uintptr_t)p->src[0];
     uint64_t hash = 0xcbf29ce484222325ull;
@@ -3095,6 +3271,7 @@ static int point_writer_program(const Prog *p) {
         memcpy(&op, code + code_start + pc, sizeof op);
         hash = (hash ^ op) * 0x100000001b3ull;
         if (op == 0xe30000000007000full) {
+            *fingerprint = hash;
             if (hash == 0x165feee59b4c1c04ull || hash == 0x5be66849d136331bull ||
                 hash == 0xdd016930c1de30ddull || hash == 0xaf2ba617da69c592ull)
                 return WRITER_LINEAR;
@@ -3128,6 +3305,129 @@ static uint8_t rigid_cull_program(const Prog *p) {
     return 0;
 }
 
+// [XCDE] T-LIGHT-LIST: the game's deferred lighting (fs fb48fdd184e13d08, 1.13 ms of a 5.6 ms frame at 4K on an RX 6900
+// XT) loops per pixel over its cluster's light list: a byte of light indices in guest memory (LDG through c0's storage
+// table) and each light's constants from cb4 indexed by it. The translation loads both per lane, and their addresses come
+// from the cluster, which is the same for nearly every pixel of a wave (clusters are tiles of the 720p grid; a wave
+// covers a few of its pixels). Each such loop - its cursor a register added to a c0 storage base, its bound the
+// register its counter is compared with - runs once per distinct (cursor, bound) of the wave, with both broadcast from
+// the first lane still to go ("waterfall"): the compiler sees them wave-uniform and loads through the scalar unit. Same
+// values, same order per pixel: the image is unchanged (screenshot difference within run-to-run noise). Banquet Hall: lighting 1.13 -> 0.88 ms, 177 ->
+// 185 fps. (Not the loads' memory: copying the light lists into VRAM changed nothing - it is the per-lane loads. 35 of
+// ~1,700 fragment shaders there have such loops; changed sources miss the precompiled SPIR-V once.) XCDE_LIGHT_LIST=0:
+// as translated.
+static const char LL_FOR[] = "  for (uint _lg = 0u; _lg < 100000u; _lg++) {\n";
+static size_t ll_loop_end(const char *src, size_t at) {
+    const char *b = strchr(src + at, '{');
+    if (!b) return 0;
+    int depth = 0;
+    for (const char *q = b; *q; q++) {
+        if (*q == '{') depth++;
+        else if (*q == '}' && --depth == 0) return (size_t)(q + 1 - src);
+    }
+    return 0;
+}
+// the loop at src[k, end): its cursor and bound registers, or false when it is not a light-list loop
+static bool ll_loop_regs(const char *src, size_t k, size_t end, unsigned *cur, unsigned *bound) {
+    static const char sum[] = "{ uint64_t sum = uint64_t(r";
+    const char *f = strstr(src + k, sum);
+    if (!f || (size_t)(f - src) > k + 400 || (size_t)(f - src) >= end) return false;
+    unsigned c, ctr, bd;
+    int used = 0;
+    if (sscanf(f + sizeof sum - 1, "%u) + uint64_t(cb0[%*u][0])%n", &c, &used) < 1 || !used) return false;
+    const char *last = NULL;
+    static const char cmp[] = "{ bool cmp = (r";
+    for (const char *q = src + k; (q = strstr(q, cmp)) && (size_t)(q - src) < end; q++) last = q;
+    if (!last || (size_t)(last - src) + 400 < end) return false;
+    used = 0;
+    if (sscanf(last + sizeof cmp - 1, "%u >= r%u); bool pp = true;%n", &ctr, &bd, &used) < 2 || !used) return false;
+    // the counter starts at zero just before the loop (an optional "// pc" comment line between)
+    size_t back = k > 200 ? k - 200 : 0;
+    char zero[24];
+    snprintf(zero, sizeof zero, "r%u = 0u;\n", ctr);
+    const char *z = NULL;
+    for (const char *q = src + back; (q = strstr(q, zero)) && (size_t)(q - src) < k; q++) z = q;
+    if (!z) return false;
+    for (const char *q = z + strlen(zero); q < src + k; q++) {
+        if (*q == ' ' || *q == '\n') continue;
+        if (q[0] == '/' && q[1] == '/') { const char *nl = strchr(q, '\n'); if (!nl || nl >= src + k) return false; q = nl; continue; }
+        return false;
+    }
+    *cur = c;
+    *bound = bd;
+    return true;
+}
+static char *light_list_src(const char *src) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("XCDE_LIGHT_LIST"); on = !e || atoi(e) != 0; }
+    if (!on || !strstr(src, LL_FOR)) return NULL;
+    size_t n = strlen(src), cap = n * 2 + 4096, len = 0, pos = 0;
+    char *out = NULL;
+    int loops = 0;
+    for (;;) {
+        const char *f = strstr(src + pos, LL_FOR);
+        if (!f) break;
+        size_t k = (size_t)(f - src), end = ll_loop_end(src, k);
+        if (!end) break;
+        unsigned cur, bound;
+        if (!ll_loop_regs(src, k, end, &cur, &bound)) {
+            if (out) { memcpy(out + len, src + pos, end - pos); len += end - pos; }
+            pos = end;
+            continue;
+        }
+        if (!out) {
+            out = malloc(cap);
+            if (!out) return NULL;
+            memcpy(out, src, pos);
+            len = pos;
+        }
+        if (len + (k - pos) + (end - k) + 1024 > cap) {
+            cap = (len + (k - pos) + (end - k) + 1024) * 2;
+            char *o2 = realloc(out, cap);
+            if (!o2) { free(out); return NULL; }
+            out = o2;
+        }
+        memcpy(out + len, src + pos, k - pos);
+        len += k - pos;
+        len += (size_t)snprintf(out + len, cap - len,
+            "  {  // [XCDE] T-LIGHT-LIST: one wave-uniform light list at a time\n"
+            "  bool ll_done_ = false;\n"
+            "  for (uint ll_i_ = 0u; ll_i_ < 128u; ll_i_++) {\n"
+            "  if (!ll_done_) {\n"
+            "    uint ll_c_ = subgroupBroadcastFirst(r%u), ll_b_ = subgroupBroadcastFirst(r%u);\n"
+            "    if (r%u == ll_c_ && r%u == ll_b_) {\n"
+            "    r%u = ll_c_;\n"
+            "    r%u = ll_b_;\n", cur, bound, cur, bound, cur, bound);
+        memcpy(out + len, src + k, end - k);
+        len += end - k;
+        len += (size_t)snprintf(out + len, cap - len,
+            "\n    ll_done_ = true;\n    }\n  }\n  if (subgroupAll(ll_done_)) break;\n  }\n  }");
+        pos = end;
+        loops++;
+    }
+    if (!out) return NULL;
+    if (len + (n - pos) + 256 > cap) {
+        char *o2 = realloc(out, len + (n - pos) + 256);
+        if (!o2) { free(out); return NULL; }
+        out = o2;
+    }
+    memcpy(out + len, src + pos, n - pos + 1);
+    // the vote / ballot extensions, after the #version line
+    static const char ext[] = "#extension GL_KHR_shader_subgroup_vote : require\n#extension GL_KHR_shader_subgroup_ballot : require\n";
+    char *nl = strchr(out, '\n');
+    if (!nl || strncmp(out, "#version", 8) != 0) { free(out); return NULL; }
+    size_t head = (size_t)(nl + 1 - out), total = strlen(out);
+    char *fin = malloc(total + sizeof ext);
+    if (!fin) { free(out); return NULL; }
+    memcpy(fin, out, head);
+    memcpy(fin + head, ext, sizeof ext - 1);
+    memcpy(fin + head + sizeof ext - 1, out + head, total - head + 1);
+    free(out);
+    static _Atomic int reported;
+    if (atomic_fetch_add(&reported, 1) < 8) LOG("[light-list] %d light loop%s made wave-uniform\n", loops, loops == 1 ? "" : "s");
+    return fin;
+}
+
 static void compile_program(void *arg) {
     Prog *p = arg;
     size_t nv = 0, nf = 0;
@@ -3154,7 +3454,8 @@ static void compile_program(void *arg) {
     }
     p->point_writer = !vs_over && p->no_fs && !p->gi && !p->vkey.xfb_n &&
                       p->vi->uses_gmem_store && p->vi->cbuf_size[0] >= 0x118
-        ? point_writer_program(p) : WRITER_UNKNOWN;
+        ? point_writer_program(p, &p->writer_hash) : WRITER_UNKNOWN;
+    p->cpu_writer = p->point_writer != WRITER_UNKNOWN ? cw_program(p->writer_hash, p->code[0]) : NULL;
     p->gpu_cull_transform_attr = gpu_draw_cull && !vs_over && !fs_over ? rigid_cull_program(p) : 0;
     p->material_source = gpu_draw_materials && !p->gi && !p->no_fs &&
         vs_src == p->vi->msl && fs_src == p->fi->msl;
@@ -3179,10 +3480,12 @@ static void compile_program(void *arg) {
         static _Atomic bool logged;
         if (!atomic_exchange(&logged, true)) LOG("[gpu-draw] recognized the rigid instanced vertex shader\n");
     }
+    char *fs_ll = fs_over || p->no_fs ? NULL : light_list_src(fs_src);  // [XCDE] T-LIGHT-LIST (after the hashes above)
+    if (fs_ll) fs_src = fs_ll;
     unsigned miss0 = vk_spirv_tl_misses;
     uint32_t *sv = vk_glsl_to_spirv(vs_src, STAGE_VERTEX, "vs", &nv);
     uint32_t *sf = sv ? vk_glsl_to_spirv(fs_src, STAGE_FRAGMENT, "fs", &nf) : NULL;
-    free(fs_over); free(vs_over); free(fs_char); free(fs_tmaa);
+    free(fs_over); free(vs_over); free(fs_char); free(fs_tmaa); free(fs_ll);
     if (!sv || !sf) { free(sv); free(sf); atomic_store(&p->state, 2); return; }
     p->nbinds = vk_reflect(sv, nv, p->binds, MAX_BIND);
     p->nbinds += vk_reflect(sf, nf, p->binds + p->nbinds, MAX_BIND - p->nbinds);
@@ -6162,8 +6465,10 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
             uint32_t base = 0x110 + 0x100 * (stage == 1 ? 4 : 0);
             for (int i = 0; i < 16; i++) {
                 uint32_t *e = &drv[(base + 16 * i) / 4];
-                e[0] = (uint32_t)st.sbuf[stage][i].addr;
-                e[1] = (uint32_t)(st.sbuf[stage][i].addr >> 32);
+                uint64_t a = st.sbuf[stage][i].addr;
+                if (__builtin_expect(cw_novr != 0, 0) && a) a = cw_remap_storage(a);  // (T-CPU-WRITERS)
+                e[0] = (uint32_t)a;
+                e[1] = (uint32_t)(a >> 32);
                 e[2] = (uint32_t)st.sbuf[stage][i].size;
             }
         }
@@ -6936,7 +7241,11 @@ static uint64_t audit_fs(void);
 // new writer gets none (its readers fetch over PCIe). The counters below put both in the log - how many were made,
 // retired by an overlap, and refused because the table was full, with the live count - to see whether long sessions
 // reach the limit. (An ageing / eviction pass was tried and churned buffers: stutters on the tester's RTX 4060.)
-typedef struct { uint64_t base, size; VkBuffer buf; VmaAllocation mem; bool sb; } XfbShadow;
+typedef struct {
+    uint64_t base, size; VkBuffer buf; VmaAllocation mem; bool sb;
+    // [XCDE] Phase 2B (XCDE_XSH_LAZY=1): the writer pass left [dirty_lo, dirty_hi) unrefreshed; vk_end_pass copies it.
+    bool dirty; uint64_t dirty_lo, dirty_hi;
+} XfbShadow;
 #define NXSH 64
 static XfbShadow xsh[NXSH];
 static int nxsh, nxsh_peak;
@@ -7085,7 +7394,7 @@ static void xsh_retire_overlaps(uint64_t a, uint64_t sz) {
     }
 }
 
-static void xsh_stored(int stage, Range writes, bool slot_zero_only) {
+static void xsh_stored(int stage, Range writes, bool slot_zero_only, bool defer) {
     if (!xsh_store_on()) return;
     static int dedup = -1;
     if (dedup < 0) {
@@ -7150,11 +7459,78 @@ static void xsh_stored(int stage, Range writes, bool slot_zero_only) {
             if (made) made->sb = true;
             continue;
         }
+        if (defer) {  // [XCDE] Phase 2B: the pass stays open; xsh_flush_dirty copies this once when it ends
+            uint64_t lo = writes.size && !s->sb ? writes.addr : a;
+            uint64_t hi = lo + (writes.size && !s->sb ? writes.size : sz);
+            if (!s->dirty) { s->dirty_lo = lo; s->dirty_hi = hi; }
+            else {
+                if (lo < s->dirty_lo) s->dirty_lo = lo;
+                if (hi > s->dirty_hi) s->dirty_hi = hi;
+            }
+            s->dirty = true;
+            xsh_dirty_any = true;
+            continue;
+        }
         if (writes.size && !s->sb)
             xsh_copy(s, vk_cmd(), writes.addr, writes.size);
         else
             xsh_copy(s, vk_cmd(), a, sz);
     }
+}
+
+// [XCDE] Phase 2B: XCDE_XSH_LAZY=1 defers the store-mirror refresh of a writer that stays in the open writer pass and
+// copies it once when that pass ends, instead of ending the pass and copying the whole mirror on every writer draw.
+// Off by default: it changes when the mirror contents become visible, so it is A/B tested against T205 (characters).
+static bool xsh_lazy_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("XCDE_XSH_LAZY");
+        on = e && atoi(e) != 0;
+        if (on) LOG("[vk] store mirrors: deferred until the writer pass ends\n");
+    }
+    return on != 0;
+}
+
+// [XCDE] Phase 2B: called when a render pass ends (no pass is open), so the copies can order against the stores the
+// writer draws of that pass made. Each dirty mirror is copied once, however many writers refreshed it.
+static void xsh_flush_dirty(VkCommandBuffer cb) {
+    xsh_dirty_any = false;
+    for (int i = 0; i < nxsh; i++) {
+        XfbShadow *s = &xsh[i];
+        if (!s->dirty) continue;
+        uint64_t lo = s->dirty_lo, hi = s->dirty_hi;
+        s->dirty = false;
+        if (lo < s->base) lo = s->base;
+        if (hi > s->base + s->size) hi = s->base + s->size;
+        if (lo < hi) xsh_copy(s, cb, lo, hi - lo);
+    }
+}
+
+// [XCDE] Phase 2B: may this writer stay in the open writer pass with its mirror refresh deferred? Only the sparse
+// skinning writer, only when its slot 0 exactly matches an existing mirror (so the range to copy is known), no other
+// bound slot is covered by a mirror (nothing would refresh it), and none of the draw's vertex streams reads a mirror
+// whose contents are still deferred.
+static bool xsh_defer_ok(const Prog *pr, int stage) {
+    if (!xsh_lazy_on() || !xsh_store_on() || !pr || pr->point_writer != WRITER_SPARSE) return false;
+    Range target = st.sbuf[stage][0];
+    if (target.addr < HEAP_BASE || !target.size || target.size > (1ull << 20)) return false;
+    bool exact = false;
+    for (int k = 0; k < nxsh; k++)
+        if (xsh[k].base == target.addr && xsh[k].size == target.size) { exact = true; break; }
+    if (!exact) return false;
+    for (int i = 1; i < 16; i++) {
+        uint64_t a = st.sbuf[stage][i].addr, sz = st.sbuf[stage][i].size;
+        if (a < HEAP_BASE || !sz) continue;
+        for (int k = 0; k < nxsh; k++)
+            if (xsh[k].base < a + sz && a < xsh[k].base + xsh[k].size) return false;
+    }
+    for (int v = 0; v < 16; v++) {
+        uint64_t a = st.vbuf[v].addr, sz = st.vbuf[v].size;
+        if (a < HEAP_BASE || !sz) continue;
+        for (int k = 0; k < nxsh; k++)
+            if (xsh[k].dirty && xsh[k].base < a + sz && a < xsh[k].base + xsh[k].size) return false;
+    }
+    return true;
 }
 
 static Range linear_point_write_range(const Prog *pr, bool indexed, uint32_t mode,
@@ -7226,6 +7602,331 @@ static bool xsh_stage_relevant(int stage) {
     return false;
 }
 
+static uint64_t g_direct_limit;  // (declared again below with its note)
+// [XCDE] T-CPU-WRITERS (cpu_writers.h): the fingerprinted character point writers run on the CPU at translation time;
+// their draws never reach the GPU. Their stores go to the guest heap (the next writer of a morph chain reads them back)
+// and each written window is published as a snapshot that the vertex fetches of later draws read instead of the heap
+// (cw_lookup in guest_direct): the two skinning arenas are reused by every character of a frame, so a draw recorded
+// for character A must keep reading A's matrices although the CPU has written B's over them by the time the GPU runs it.
+// A window is published lazily, at the first fetch from it (a later writer of the same window before any fetch replaced
+// it on the GPU too). Snapshots live for the presented frame: the next frame's fetches before its own writers read the
+// heap, which holds what the last writer stored - as on the GPU. Mirrors (T197) of a written range are retired.
+// Off by default (XCDE_CPU_WRITERS=1 turns it on; =2 verifies against the GPU). Banquet Hall, 4K, RX 6900 XT +
+// Ryzen 7 5700X3D: the LBS writers match the GPU word for word (=2), the morph-delta writer in all but one packed word
+// a draw (off by one unit), and the characters render right; GPU busy drops ~0.27 ms a
+// frame - but running ~23k points (0.35-0.7 ms with 3 helper threads, FMA bodies) and publishing (~0.1 ms) sit on the
+// render worker early in the frame, where the GPU already waits for it: 178 -> 172 fps. It pays off only once the
+// points run off the worker's path (asynchronously, before the submission that reads them).
+typedef struct { uint64_t base, size, slot; } CwOverride;  // guest range [base, base + size) is read at slot
+#define CW_NOVR 128
+#define CW_NPEND 64
+#define CW_SLACK (48ull << 20)  // (the top of the heap import, past the game's heap: 3 frames x 16 MB of snapshots)
+static CwOverride cw_ovr[CW_NOVR];
+static int cw_novr;
+static struct { uint64_t lo, hi; } cw_pend[CW_NPEND];
+static int cw_npend;
+static uint64_t cw_frame = ~0ull, cw_next, cw_end;
+static bool cw_slack_ok;
+static uint64_t cw_stat_draws, cw_stat_points, cw_stat_published, cw_stat_bytes, cw_stat_fallback, cw_ns_run, cw_ns_pub, cw_ns_total;
+// XCDE_CPU_WRITERS=2 (diagnostics): the CPU result goes to a side copy, the GPU still runs the draw, and the draw is
+// flushed and compared word by word (cw_verify_check, after the draw is recorded)
+static bool cw_verify_mode;
+static struct { uint32_t *heap_copy; uint64_t lo, hi; uint64_t vs; bool armed; } cw_ver;
+
+static const void *cw_program(uint64_t fingerprint, uint64_t code) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("XCDE_CPU_WRITERS"); on = e ? atoi(e) : 0; cw_verify_mode = on == 2; }
+    const CwProgram *p = cw_find(fingerprint);
+    static uint64_t logged[16];
+    bool seen = false;
+    for (int i = 0; i < 16; i++) if (logged[i] == code) seen = true;
+    if (!seen) {
+        for (int i = 0; i < 16; i++) if (!logged[i]) { logged[i] = code; break; }
+        LOG("[cw] point writer vs %llx fingerprint %016llx: %s\n", (unsigned long long)code, (unsigned long long)fingerprint,
+            !p ? "GPU (no CPU body)" : on ? "CPU" : "GPU (XCDE_CPU_WRITERS=0)");
+    }
+    return on ? p : NULL;
+}
+
+// the snapshot area: the top CW_SLACK bytes of the imported heap, beyond the heap the game set (SetHeapSize) - mapped,
+// GPU-visible through the same buffer as the heap, and never touched by the game. Frame f writes third f % 3 (the
+// game waits for each frame's GPU work before the next, so a third is free again two frames later).
+static void cw_new_frame(void) {
+    uint64_t f = renderer_present_count();
+    if (f == cw_frame) return;
+    cw_frame = f;
+    cw_novr = 0;
+    cw_npend = 0;
+    uint64_t top = gmem_size < HEAP_MAX ? gmem_size : HEAP_MAX;
+    cw_slack_ok = gmem_buf && top >= CW_SLACK && kernel_heap_size() <= top - CW_SLACK;
+    uint64_t third = CW_SLACK / 3 & ~0xFFFFull;
+    cw_next = HEAP_BASE + top - CW_SLACK + third * (f % 3);
+    cw_end = cw_next + third;
+}
+
+static void cw_bindings_changed(void) {  // (fetches and storage tables resolved before now may name another snapshot)
+    ss.vb_known = 0;
+    g_fast_gen++;
+    g_stage_desc_gen[0]++;
+    g_stage_desc_gen[1]++;
+}
+
+static void cw_publish(uint64_t lo, uint64_t hi) {
+    // the union with the snapshots it overlaps (the heap holds the newest bytes of all of them); those are dropped
+    for (int i = 0; i < cw_novr;) {
+        CwOverride *o = &cw_ovr[i];
+        if (o->base < hi && lo < o->base + o->size) {
+            if (o->base < lo) lo = o->base;
+            if (o->base + o->size > hi) hi = o->base + o->size;
+            *o = cw_ovr[--cw_novr];
+            i = 0;
+            continue;
+        }
+        i++;
+    }
+    uint64_t n = hi - lo, at = (cw_next + 255) & ~255ull;
+    cw_bindings_changed();
+    if (!cw_slack_ok || cw_novr == CW_NOVR || at + n > cw_end) {  // (no room: the heap is read in place)
+        static int nlog;
+        if (nlog++ < 8) LOG("[cw] no room to publish %llx +%llu (%d snapshots, %llu bytes left)\n", (unsigned long long)lo,
+                            (unsigned long long)n, cw_novr, (unsigned long long)(cw_end > at ? cw_end - at : 0));
+        cw_stat_fallback++;
+        return;
+    }
+    uint64_t t0 = plat_now_ns();
+    memcpy((void *)(uintptr_t)at, (const void *)(uintptr_t)lo, n);
+    cw_ns_pub += plat_now_ns() - t0;
+    cw_next = at + n;
+    cw_ovr[cw_novr++] = (CwOverride){lo, n, at};
+    cw_stat_published++;
+    cw_stat_bytes += n;
+}
+
+static void cw_publish_overlapping(uint64_t addr, uint64_t end) {
+    for (int i = 0; i < cw_npend;) {
+        if (cw_pend[i].lo < end && addr < cw_pend[i].hi) {
+            uint64_t lo = cw_pend[i].lo, hi = cw_pend[i].hi;
+            cw_pend[i] = cw_pend[--cw_npend];
+            cw_publish(lo, hi);
+            i = 0;
+            continue;
+        }
+        i++;
+    }
+}
+
+// guest_direct: a vertex / index fetch at [addr, addr + size) of a range the CPU writers stored - publish what is
+// pending there, then read the snapshot
+static bool cw_lookup(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
+    cw_new_frame();
+    uint64_t end = size == ~0ull || addr + size < addr ? addr + 1 : addr + size;
+    cw_publish_overlapping(addr, end);
+    for (int i = 0; i < cw_novr; i++) {
+        CwOverride *o = &cw_ovr[i];
+        if (addr < o->base || addr >= o->base + o->size) continue;
+        *buf = gmem_buf;
+        *off = o->slot - HEAP_BASE + (addr - o->base);
+        g_direct_limit = o->base + o->size - addr;
+        return true;
+    }
+    return false;
+}
+
+// cbuf_info: a storage buffer binding whose start lies in a snapshot reads the snapshot (the character's vertex shaders
+// load their skinning matrices with LDG through storage slot 0)
+static uint64_t cw_remap_storage(uint64_t addr) {
+    for (int i = 0; i < cw_novr; i++)
+        if (addr >= cw_ovr[i].base && addr < cw_ovr[i].base + cw_ovr[i].size) return cw_ovr[i].slot + (addr - cw_ovr[i].base);
+    return addr;
+}
+
+// a draw of a CPU-run writer program: run it here and drop it. false: not possible for this draw - the GPU runs it.
+static bool cw_draw(const Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
+    const CwProgram *cp = pr->cpu_writer;
+    if (indexed || mode != 0 || st.xfb_on || !gmem_size) return false;
+    uint32_t first = (uint32_t)r->x[1], count = (uint32_t)r->x[2], inst = r->x[4] ? (uint32_t)r->x[4] : 1;
+    if (inst != 1 || !count) return false;
+    static CwCtx c;  // (the worker thread only)
+    memset(&c, 0, sizeof c);
+    for (int i = 0; i < 16; i++) {
+        uint32_t *e = &c.drv[(0x110 + 16 * i) / 4];
+        e[0] = (uint32_t)st.sbuf[0][i].addr;
+        e[1] = (uint32_t)(st.sbuf[0][i].addr >> 32);
+        e[2] = (uint32_t)st.sbuf[0][i].size;
+    }
+    // (as cbuf_info: c1 = the compiler constants after the shader code, c3 + i = the game's buffer i, read up to the size
+    // the shader declares - or the whole bound range when indexed by a register - with zeros past a shorter binding)
+    const NvnShaderStage *vss = &st.program->stages[0];
+    if (vss->code_addr) {
+        c.cb[1] = (const uint32_t *)(uintptr_t)(vss->code_addr + vss->const_offset);
+        c.cb_words[1] = pr->vi->cbuf_size[1] / 4;
+    }
+    for (int k = 3; k < 18; k++) {
+        Range u = st.ubuf[0][k - 3];
+        if (!u.addr) continue;
+        uint64_t size = pr->vi->cbuf_size[k] ? pr->vi->cbuf_size[k] : 256;
+        if ((pr->vi->cbuf_dynamic & (1u << k)) && u.size) size = u.size > 0x10000 ? 0x10000 : u.size;
+        c.cb[k] = (const uint32_t *)(uintptr_t)u.addr;
+        c.cb_words[k] = (u.size && u.size < size ? u.size : size) / 4;
+    }
+    const uint8_t *src[2] = {NULL, NULL};
+    uint32_t stride[2] = {0, 0};
+    VkFormat fmt[2] = {VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
+    for (int i = 0; i < 2; i++) {
+        if (!(cp->attr_mask & (1u << i))) continue;
+        uint32_t a = i < st.nattrib ? st.attrib[i] : 0;
+        uint32_t f = a & 0xFF, s = (a >> 8) & 0x1F, o = a >> 13;
+        if (!f || s >= 16) continue;  // unbound: (0, 0, 0, 1)
+        fmt[i] = vertex_format(f);
+        uint32_t bytes = cw_format_bytes(fmt[i]);
+        uint32_t sd = s < (uint32_t)st.nstream ? st.stream[s][0] : 0;
+        uint32_t div = s < (uint32_t)st.nstream ? st.stream[s][1] : 0;
+        Range vb = st.vbuf[s];
+        if (!bytes || div || !vb.addr || vb.addr < HEAP_BASE || vb.addr + vb.size > HEAP_BASE + gmem_size ||
+            (uint64_t)(first + count - 1) * sd + o + bytes > vb.size) {
+            static int nlog;
+            if (nlog++ < 8) LOG("[cw] vs %llx: attribute %d (format %u, stride %u, divisor %u, %llu bytes bound) left to the GPU\n",
+                                (unsigned long long)pr->code[0], i, (unsigned)fmt[i], sd, div, (unsigned long long)vb.size);
+            cw_stat_fallback++;
+            return false;
+        }
+        // GPU-written inputs (a mirrored range) are not final at translation time
+        for (int k = 0; k < nxsh; k++)
+            if (xsh[k].base < vb.addr + vb.size && vb.addr < xsh[k].base + xsh[k].size) { cw_stat_fallback++; return false; }
+        src[i] = (const uint8_t *)(uintptr_t)vb.addr + o;
+        stride[i] = sd;
+        float tf[4];
+        uint32_t tu[4];
+        if (!cw_fetch(fmt[i], src[i], (cp->uint_attr_mask >> i) & 1, tf, tu)) {
+            static int nlog;
+            if (nlog++ < 8) LOG("[cw] vs %llx: attribute %d format %u not handled: left to the GPU\n", (unsigned long long)pr->code[0], i, (unsigned)fmt[i]);
+            cw_stat_fallback++;
+            return false;
+        }
+    }
+    cw_new_frame();
+    // pending windows the writer may load (a chain reads back what the previous writer stored) are in the heap already
+    c.heap = (uint32_t *)(uintptr_t)HEAP_BASE;
+    c.heap_words = gmem_size / 4;
+    Range s0v = st.sbuf[0][0];
+    if (cw_verify_mode) {  // (a private copy of slot 0's range: the GPU's own run must see the heap untouched)
+        if (s0v.addr < HEAP_BASE || !s0v.size || s0v.addr + s0v.size > HEAP_BASE + gmem_size) return false;
+        static uint32_t *side;
+        static uint64_t side_cap;
+        uint64_t words = (s0v.size + 3) / 4 + 64;
+        if (side_cap < words) { free(side); side = malloc(words * 4); side_cap = side ? words : 0; if (!side) return false; }
+        memcpy(side, (const void *)(uintptr_t)s0v.addr, s0v.size);
+        c.heap = side - (s0v.addr - HEAP_BASE) / 4;  // (only slot 0's words are ever touched through it)
+    }
+    c.lo = ~0ull;
+    c.hi = 0;
+    static int fma = -1;  // (cpu_writers.h: the bodies with the FMA instruction where the CPU has it)
+    if (fma < 0) fma = SDL_HasAVX2();
+    CwJob job = {fma ? cp->run_fma : cp->run, &c, {src[0], src[1]}, {fmt[0], fmt[1]}, {stride[0], stride[1]}, first, count};
+    uint64_t t_run = plat_now_ns();
+    cw_run_job(&job, !cp->sparse, &c.lo, &c.hi, &c.bad);  // (sparse: read-modify-write of shared records - in order)
+    if (cw_verify_mode) {
+        cw_ver.heap_copy = c.heap + (s0v.addr - HEAP_BASE) / 4;
+        cw_ver.lo = c.lo; cw_ver.hi = c.hi; cw_ver.vs = pr->code[0]; cw_ver.armed = c.hi > c.lo;
+        return false;  // (the GPU runs it too; compared once it ran)
+    }
+    uint64_t dt_run = plat_now_ns() - t_run;
+    cw_ns_run += dt_run;
+    {   // (per program: ns per point)
+        static uint64_t pns[8], ppts[8];
+        int pi = (int)(cp - cw_programs);
+        if (pi >= 0 && pi < 8) { pns[pi] += dt_run; ppts[pi] += count; }
+        if (((cw_stat_draws + 1) & cw_stat_draws) == 0 && cw_stat_draws > 1000)
+            for (int q = 0; q < (int)(sizeof cw_programs / sizeof cw_programs[0]); q++)
+                if (ppts[q]) LOG("[cw]   %016llx: %llu points, %.1f ns each\n", (unsigned long long)cw_programs[q].fingerprint,
+                                 (unsigned long long)ppts[q], (double)pns[q] / ppts[q]);
+    }
+    cw_stat_draws++;
+    cw_stat_points += count;
+    if ((cw_stat_draws & 4095) == 0) {
+        static uint64_t f0, r0, p0, t0;
+        uint64_t f = renderer_present_count();
+        if (f0 && f > f0)
+            LOG("[cw] per frame: %.3f ms in writer draws (%.3f running, %.3f publishing)\n", (cw_ns_total - t0) / 1e6 / (f - f0),
+                (cw_ns_run - r0) / 1e6 / (f - f0), (cw_ns_pub - p0) / 1e6 / (f - f0));
+        f0 = f; r0 = cw_ns_run; p0 = cw_ns_pub; t0 = cw_ns_total;
+    }
+    if ((cw_stat_draws & (cw_stat_draws - 1)) == 0)
+        LOG("[cw] %llu writer draws on the CPU (%llu points, %.1f ms; %llu windows published, %.1f MB, %.1f ms; %llu left to the GPU)\n",
+            (unsigned long long)cw_stat_draws, (unsigned long long)cw_stat_points, cw_ns_run / 1e6, (unsigned long long)cw_stat_published,
+            cw_stat_bytes / 1048576.0, cw_ns_pub / 1e6, (unsigned long long)cw_stat_fallback);
+    if (c.hi <= c.lo) return true;
+    uint64_t lo = HEAP_BASE + c.lo * 4, hi = HEAP_BASE + c.hi * 4;
+    Range s0 = st.sbuf[0][0];
+    if (s0.addr <= lo && hi <= s0.addr + s0.size) lo = s0.addr;  // (the readers bind the buffer from its start)
+    xsh_retire_overlaps(lo, hi - lo);
+    for (int i = 0; i < cw_npend; i++)
+        if (cw_pend[i].lo <= hi && lo <= cw_pend[i].hi) {
+            if (cw_pend[i].lo < lo) lo = cw_pend[i].lo;
+            if (cw_pend[i].hi > hi) hi = cw_pend[i].hi;
+            cw_pend[i] = cw_pend[--cw_npend];
+            i = -1;
+        }
+    if (cw_npend == CW_NPEND) { cw_publish(cw_pend[0].lo, cw_pend[0].hi); cw_pend[0] = cw_pend[--cw_npend]; }
+    cw_pend[cw_npend].lo = lo;
+    cw_pend[cw_npend].hi = hi;
+    cw_npend++;
+    return true;
+}
+
+// a GPU draw that loads or stores through storage buffers while CPU-written windows are live: what is pending under its
+// bindings is published first (cbuf_info then points the loads at the snapshots); a store into a window drops the
+// snapshots there (later reads see the heap, which the store updates in GPU order)
+static void cw_gpu_access(const Prog *pr, bool stores) {
+    cw_new_frame();
+    for (int stage = 0; stage < 3; stage++) {
+        const ShaderInfo *si = stage == 0 ? pr->vi : stage == 1 ? pr->fi : pr->gi;
+        if (!si || !si->uses_gmem) continue;
+        for (int k = 0; k < 16; k++) {
+            uint64_t a = st.sbuf[stage][k].addr, n = st.sbuf[stage][k].size;
+            if (!a || !n) continue;
+            if (!stores) { cw_publish_overlapping(a, a + n); continue; }
+            for (int i = 0; i < cw_npend; i++)
+                if (cw_pend[i].lo < a + n && a < cw_pend[i].hi) { cw_pend[i] = cw_pend[--cw_npend]; i--; }
+            for (int i = 0; i < cw_novr; i++)
+                if (cw_ovr[i].base < a + n && a < cw_ovr[i].base + cw_ovr[i].size) {
+                    static int nlog;
+                    if (nlog++ < 8) LOG("[cw] GPU store into a CPU-written range %llx +%llu (vs %llx): snapshot dropped\n",
+                                        (unsigned long long)cw_ovr[i].base, (unsigned long long)cw_ovr[i].size, (unsigned long long)pr->code[0]);
+                    cw_ovr[i--] = cw_ovr[--cw_novr];
+                    cw_bindings_changed();
+                }
+        }
+    }
+}
+
+static void cw_verify_check(void) {
+    cw_ver.armed = false;
+    vk_end_pass();
+    st.rt_dirty = true;
+    renderer_flush();
+    const uint32_t *gpu = (const uint32_t *)(uintptr_t)HEAP_BASE;
+    uint64_t base = (st.sbuf[0][0].addr - HEAP_BASE) / 4;
+    uint64_t n = 0, diff = 0, ulp = 0, first = ~0ull;
+    for (uint64_t w = cw_ver.lo; w < cw_ver.hi; w++) {
+        uint32_t a = gpu[w], b = cw_ver.heap_copy[w - base];
+        n++;
+        if (a == b) continue;
+        int64_t d = (int64_t)a - (int64_t)b;
+        if (d >= -64 && d <= 64) { ulp++; continue; }  // (rounding)
+        diff++;
+        if (first == ~0ull) first = w;
+    }
+    static uint64_t checks;
+    checks++;
+    if (diff || (checks & (checks - 1)) == 0) {
+        LOG("[cw] verify vs %llx: %llu words, %llu equal, %llu within 64 ulp, %llu differ", (unsigned long long)cw_ver.vs,
+            (unsigned long long)n, (unsigned long long)(n - diff - ulp), (unsigned long long)ulp, (unsigned long long)diff);
+        if (diff) LOG(" (first at word %llu: gpu %08x cpu %08x)", (unsigned long long)(first - cw_ver.lo), gpu[first], cw_ver.heap_copy[first - base]);
+        LOG("\n");
+    }
+}
+
 static uint64_t g_direct_limit;  // (T175) bytes the buffer guest_direct returned holds from its offset (~0: the rest of it)
 static inline bool guest_direct_with_cache(uint64_t addr, uint64_t size, VkBuffer *buf,
                                            VkDeviceSize *off, bool use_cache) {
@@ -7238,6 +7939,7 @@ static inline bool guest_direct_with_cache(uint64_t addr, uint64_t size, VkBuffe
     }
     if (__builtin_expect(!gmem_buf, 0)) return false;
     g_direct_limit = ~0ull;
+    if (__builtin_expect(cw_novr != 0 || cw_npend != 0, 0) && cw_lookup(addr, size, buf, off)) return true;  // (T-CPU-WRITERS)
     if (__builtin_expect(nxsh != 0, 0)) {  // (T175)
         XfbShadow *s = xsh_find(addr, size);
         static int short_on = -1;
@@ -7916,7 +8618,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     vkCmdDispatch(cb, gx, gy, gz);
     if (gpu_draw_cull && cp->si->uses_gmem_store) cull_note_write(sub(), (Range){0});
     if (cp->si->uses_gmem_map && cp->si->uses_gmem_store) gfast_finish(cb);
-    if (cp->si->uses_gmem_store) { vc_mark_sbufs(5); if (nwant || nxsh) xsh_stored(5, (Range){0}, false); atomic_store(&host_read_pending, true); }
+    if (cp->si->uses_gmem_store) { vc_mark_sbufs(5); if (nwant || nxsh) xsh_stored(5, (Range){0}, false, false); atomic_store(&host_read_pending, true); }
     gmem_stage_finish(cp->si->uses_gmem_store);
     stat_dispatches++;
 }
@@ -9308,6 +10010,12 @@ static void draw_(CmdRec *r, bool indexed) {
                               (unsigned long long)st.program->stages[1].code_addr, (unsigned long long)st.program->stages[0].code_addr, 10);
         SKIPPED(); return;
     }
+    if (__builtin_expect(pr->cpu_writer != NULL, 0)) {  // (T-CPU-WRITERS)
+        uint64_t t0 = plat_now_ns();
+        bool done = cw_draw(pr, r, indexed, mode);
+        cw_ns_total += plat_now_ns() - t0;
+        if (done) { stat_draws++; return; }
+    }
     // [XCDE] T186: the Link's Awakening recomp's per-draw hooks (mirror mode, pot / bottle / heart tints, the pets
     // item cursor, widescreen backdrop detection) ran here on every draw; XCDE has none of them. The fragment
     // program hash is computed only for the debug switches that use it.
@@ -9386,6 +10094,8 @@ static void draw_(CmdRec *r, bool indexed) {
     if (xfb || pr->vi->uses_gmem_store) wst |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
     if (pr->fi->uses_gmem_store) wst |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
     if (pr->gi && pr->gi->uses_gmem_store) wst |= VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT;
+    if (__builtin_expect(cw_novr != 0 || cw_npend != 0, 0) && (pr->vi->uses_gmem || pr->fi->uses_gmem || (pr->gi && pr->gi->uses_gmem)))
+        cw_gpu_access(pr, wst != 0);  // (T-CPU-WRITERS)
     // [XCDE] T-STG-WRITERS: a draw whose only memory writes are vertex-shader stores (no transform-feedback emulation,
     // no fragment/geometry stores) follows NVN's contract: shader stores are unordered against later draws unless the
     // game calls nvnCommandBufferBarrier, and the game does (0x1 before a mesh's skinning writers, 0x21 after). A census
@@ -9403,6 +10113,8 @@ static void draw_(CmdRec *r, bool indexed) {
     // [XCDE] Phase 0: keep the four bail-out reasons apart in the trace instead of one generic "no follow".
     bool stg_vs_store = !xfb && wst == VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
     bool stg_xsh = stg_vs_store && xsh_stage_relevant(0);
+    bool stg_defer = stg_xsh && xsh_defer_ok(pr, 0);  // [XCDE] Phase 2B: refresh the mirror when the writer pass ends
+    if (stg_defer) stg_xsh = false;
     const char *stg_reason = NULL;
     stg_writer = stg_on && stg_vs_store && !stg_xsh;
     int stg_cur_n = 0;
@@ -9441,9 +10153,11 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
     if (stg_trace_on() && stg_trace_room() && (stg_vs_store || stg_writer)) {
-        LOG("[stg] f%llu vs %llx fs %llx count %llu mode %llu inst %llu: %s", (unsigned long long)renderer_present_count(),
+        LOG("[stg] f%llu vs %llx fs %llx count %llu first %lld mode %llu inst %llu pw %d: %s",
+            (unsigned long long)renderer_present_count(),
             (unsigned long long)st.program->stages[0].code_addr, (unsigned long long)g_cur_fs_hash,
-            (unsigned long long)r->x[2], (unsigned long long)r->x[0], (unsigned long long)(indexed ? r->x[6] : r->x[4]),
+            (unsigned long long)r->x[2], indexed ? -1ll : (long long)r->x[1], (unsigned long long)r->x[0],
+            (unsigned long long)(indexed ? r->x[6] : r->x[4]), (int)pr->point_writer,
             stg_writer && stg_follow ? "merged into open writer pass" : stg_reason);
         for (int i = 0; i < 16; i++)
             if (st.sbuf[0][i].addr && st.sbuf[0][i].size)
@@ -10708,9 +11422,10 @@ fast_draw_vtx:;
     // the next draws' vertex fetch; the game issues no barrier in between (Maxwell runs them in order), and Vulkan gives
     // no ordering inside a render pass. Without it the depth prepass drew grass from a half-written vertex buffer, the
     // G-buffer grass then failed its EQUAL depth test: black grass. The next draw starts a new pass behind a full barrier.
-    if (stg_writer && !xsh_stage_relevant(0) && in_pass) {  // [XCDE] T-STG-WRITERS: keep the pass open for a following writer
+    if (stg_writer && in_pass) {  // [XCDE] T-STG-WRITERS: keep the pass open for a following writer
         stg_tail = true;
         stg_tail_seq = pass_seq_no;
+        if (stg_defer) xsh_stored(0, (Range){0}, true, true);  // [XCDE] Phase 2B: copied when this pass ends
     } else if (pr->vi->uses_gmem_store || pr->fi->uses_gmem_store || (pr->gi && pr->gi->uses_gmem_store)) {
         vk_end_pass(); st.rt_dirty = true; pass_untracked = !(mem_track_mode() & 1);
         if (nwant || nxsh) {
@@ -10724,12 +11439,13 @@ fast_draw_vtx:;
                 bool sparse = sparse_slots && pr->point_writer == WRITER_SPARSE && mode == 0 &&
                     target.size && target.addr >= HEAP_BASE && target.addr - HEAP_BASE <= gmem_size &&
                     target.size <= gmem_size - (target.addr - HEAP_BASE);
-                xsh_stored(0, grass_writer_range(pr, use_index, mode, first, count, inst), sparse);
+                xsh_stored(0, grass_writer_range(pr, use_index, mode, first, count, inst), sparse, false);
             }
-            if (pr->fi->uses_gmem_store) xsh_stored(1, (Range){0}, false);
-            if (pr->gi && pr->gi->uses_gmem_store) xsh_stored(2, (Range){0}, false);
+            if (pr->fi->uses_gmem_store) xsh_stored(1, (Range){0}, false, false);
+            if (pr->gi && pr->gi->uses_gmem_store) xsh_stored(2, (Range){0}, false, false);
         }  // (T197)
     }
+    if (__builtin_expect(cw_ver.armed, 0)) cw_verify_check();  // (XCDE_CPU_WRITERS=2)
     if (xfb_bytes || pr->vi->uses_gmem_store || pr->fi->uses_gmem_store || (pr->gi && pr->gi->uses_gmem_store)) atomic_store(&host_read_pending, true);
     gmem_stage_finish(xfb_bytes || pr->vi->uses_gmem_store || pr->fi->uses_gmem_store || (pr->gi && pr->gi->uses_gmem_store));
     if (xfb_bytes) {
@@ -11225,10 +11941,47 @@ static void split_submit(void) {
         }
     }
     if (!every) return;
+    // [XCDE] submission on demand (XCDE_SUBMIT_STARVE=<draws>, default 128, 0 = off): when no more than
+    // XCDE_SUBMIT_DEPTH (default 1) submissions are still running - the GPU works on the last one with nothing queued
+    // behind it - and at least that many draws wait here, hand them over at the next pass boundary instead of holding
+    // them until the threshold. XCDE_FRAME_TL in Banquet Hall (4K, RX 6900 XT): the GPU ran the 400-draw early kick in
+    // ~1 ms, then sat idle ~1 ms while the worker translated the frame's other ~1,100 draws for one submission; with
+    // this ~7.6 submissions a frame, GPU idle 1.35 -> 0.4 ms a frame, 159 -> 178 fps. (Each submission costs the GPU
+    // ~0.04 ms - the full barrier and the driver's flush at its start - so depth 0 (only once idle) gained less: 174.)
+    static int starve = -1, depth = 1;
+    if (starve < 0) {
+        const char *e = getenv("XCDE_SUBMIT_STARVE");
+        starve = e ? atoi(e) : 128;
+        e = getenv("XCDE_SUBMIT_DEPTH");
+        if (e) depth = atoi(e);
+    }
     static uint64_t kick_frame = ~0ull;
     uint64_t fr = renderer_present_count();
     uint32_t thresh = (kick_frame != fr && early > 0) ? (uint32_t)early : (uint32_t)every;
-    if (++split_since < thresh) return;
+    // (XCDE_SUBMIT_FORCE=<draws>, default 0 = off: a starved GPU whose pending submission waits that many more draws
+    // for a pass boundary gets one - a pass break, as the game's own breaks: its attachments are stored and loaded
+    // again. With XCDE_CPU_WRITERS=1 the character G-buffer is no longer broken by the writers' passes, and 64 took it
+    // from 164 to 171 fps; without them the game's own breaks come often enough and 64 cost ~1 fps: 177.9 -> 176.6.)
+    static int force = -1;
+    static uint32_t pending_at;
+    if (force < 0) {
+        const char *e = getenv("XCDE_SUBMIT_FORCE");
+        force = e ? atoi(e) : 0;
+    }
+    if (++split_since < thresh) {
+        if (starve > 0 && !split_pending && split_since >= (uint32_t)starve && !(split_since & 15) &&
+            vk_completed_seq() + (uint64_t)depth >= submit_seq) {
+            split_pending = true;
+            pending_at = split_since;
+            kick_frame = fr;
+            stat_starve_submits++;
+        } else if (force > 0 && split_pending && in_pass && split_since - pending_at >= (uint32_t)force &&
+                   vk_completed_seq() + (uint64_t)depth >= submit_seq) {
+            st.rt_dirty = true;  // (the next draw begins a new pass: begin_pass submits there)
+            pending_at = split_since;
+        }
+        return;
+    }
     kick_frame = fr;
     // at the next pass boundary (no extra pass break: each break stores and reloads every attachment); a run of
     // draws with no boundary for 4x as long is split right here as before
@@ -12047,7 +12800,7 @@ static void exec_list(uint64_t handle, int depth) {
 // first waits for the worker to have run the job that set it (tickets; fences inside lists are found when the list is
 // queued). At most 2 presents queued (the game can't run further ahead). Off in deterministic runs and with
 // XCDE_ASYNC_RENDER=0.
-typedef struct { int kind; uint64_t a, result_seq; } RJob;
+typedef struct { int kind; uint64_t a, result_seq, tl; } RJob;  // (tl: XCDE_FRAME_TL game frame)
 enum { RJ_EXEC, RJ_PRESENT, RJ_FENCE, RJ_DESTROY };
 #define RQ_N 4096
 static RJob rq[RQ_N];
@@ -12119,6 +12872,7 @@ static void *rq_worker(void *arg) {
         fast_mutex_unlock(&rq_lock);
         static const char *const kind_name[] = {"recording a command list", "presenting", "setting a fence", "freeing a texture"};
         vk_rq_at(j.kind >= 0 && j.kind < 4 ? kind_name[j.kind] : "a job");
+        if (vk_tl_on()) { tl_job = j.tl; vk_tl_event(TL_EXEC_BEGIN, j.tl); }
         switch (j.kind) {
         case RJ_EXEC: backend_execute(j.a); break;
         case RJ_PRESENT:
@@ -12136,6 +12890,7 @@ static void *rq_worker(void *arg) {
         }
         }
         vk_rq_at("idle (queue empty)");
+        if (vk_tl_on()) vk_tl_event(TL_EXEC_END, j.tl);
         fast_mutex_lock(&rq_lock);
         rq_head++;
         if (j.kind == RJ_PRESENT) rq_presents--;
@@ -12179,7 +12934,7 @@ static uint64_t rq_push_result(int kind, uint64_t a, uint64_t result_seq) {
     fast_mutex_lock(&rq_lock);
     while (rq_tail - rq_head >= RQ_N || (kind == RJ_PRESENT && rq_presents >= 2)) fast_cond_wait(&rq_done_cv, &rq_lock);
     if (kind == RJ_EXEC) scan_fences(a, rq_tail + 1, 0);  // (under the lock: its syncs carry this job's ticket before anyone waits)
-    rq[rq_tail % RQ_N] = (RJob){kind, a, result_seq};
+    rq[rq_tail % RQ_N] = (RJob){kind, a, result_seq, vk_tl_on() ? vk_tl_frame() : 0};
     uint64_t ticket = ++rq_tail;
     if (kind == RJ_PRESENT) rq_presents++;
     fast_cond_signal(&rq_cv);
@@ -12245,7 +13000,7 @@ static void scan_fences(uint64_t handle, uint64_t ticket, int depth) {
     }
 }
 
-void backend_queue_execute(uint64_t handle) { rq_push(RJ_EXEC, handle); }
+void backend_queue_execute(uint64_t handle) { vk_tl_event(TL_LIST, 0); rq_push(RJ_EXEC, handle); }
 uint64_t backend_queue_fence(uint64_t guest_sync) { return rq_push(RJ_FENCE, guest_sync); }
 void backend_queue_present(NvnTexture *t) { rq_push(RJ_PRESENT, (uint64_t)(uintptr_t)t); }
 void backend_queue_destroy(NvnTexture *t) { rq_push(RJ_DESTROY, (uint64_t)(uintptr_t)t); }
