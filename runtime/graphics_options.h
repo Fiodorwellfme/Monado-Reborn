@@ -21,6 +21,7 @@ typedef struct { int value[GFX_COUNT]; } GraphicsOptions;
 static inline GraphicsOptions gfx_defaults(void) {
     GraphicsOptions o = {{0}};
     o.value[GFX_SHADOW_MASK] = 1;  // full-resolution shadow mask by default (avoids half-res shadow shimmer)
+    o.value[GFX_MOTION_BLUR] = 1;  // motion blur Off by default (every quality preset builds on these defaults)
     return o;
 }
 static const char *const gfx_keys[GFX_COUNT] = {"shadows", "shadow_mask", "effects_resolution", "cloud_shadows", "ambient_occlusion",
