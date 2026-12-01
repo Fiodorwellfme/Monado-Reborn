@@ -2998,7 +2998,8 @@ static bool try_fast_flush_clear(void) {
     }
     memset(&pending_clear, 0, sizeof pending_clear);
     VkCommandBuffer cb = vk_cmd();
-    bool need_bar = false;
+    bool untracked = pass_untracked || pass_dirty || naliases;
+    bool need_bar = untracked;
     for (int i = 0; i < 8; i++) {
         if (!(pc.color_mask & (1u << i)) || i >= st.rt.ncolor || !st.rt.color[i]) continue;
         TexBackend *b = (TexBackend *)st.rt.color[i]->backend;
@@ -3010,7 +3011,8 @@ static bool try_fast_flush_clear(void) {
     }
     if (need_bar) {
         VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
-                               .srcStageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                               .srcStageMask = untracked ? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
+                                                         : VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                                .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT,
                                .dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                                .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT};
@@ -3067,7 +3069,6 @@ static bool try_fast_flush_clear(void) {
         VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
         vkCmdPipelineBarrier2(cb, &di);
     }
-    pass_untracked = false;
     stat_clear_saved++;
     return true;
 }
@@ -4085,6 +4086,18 @@ static inline __attribute__((always_inline)) uint8_t nvn_fmt_flags(uint32_t f) {
     return nvn_fmt_flags_slow(f);
 }
 
+static bool tex_entry_uint(NvnTexEntry *e) {
+    if (__builtin_expect(e->tex_uint_state != 0, 1)) return e->tex_uint_state == 2;
+    if (!e->tex) return false;
+    uint32_t f = e->has_view && (e->view.setmask & 4) ? e->view.format : e->tex->format;
+    uint32_t mode = e->has_view && (e->view.setmask & 16) ? e->view.ds_mode : e->tex->ds_mode;
+    bool u = (nvn_fmt_flags(f) & 1u) || ((nvn_fmt_flags(e->tex->format) & 2u) && mode == 1);
+    e->tex_uint_state = u ? 2 : 1;
+    return u;
+}
+
+static _Atomic bool g_tex_uint_stale;
+
 static uint32_t stencil_unit_mask(int stage) {
     if (!st.tpool) return 0;
     if (stage >= 0 && stage < 6 && !st.tex_uint_dirty[stage]) return st.tex_uint_mask[stage];
@@ -4092,7 +4105,7 @@ static uint32_t stencil_unit_mask(int stage) {
     if (trace_ds < 0) trace_ds = getenv("XCDE_TRACE_DS") != NULL;
     uint32_t mask = 0;
     uint32_t bound = (stage >= 0 && stage < 6) ? st.tex_bound_mask[stage] : 0xffffffffu;
-    const NvnTexEntry *entries = (const NvnTexEntry *)st.tpool->entries;
+    NvnTexEntry *entries = (NvnTexEntry *)st.tpool->entries;
     uint32_t tcount = (uint32_t)st.tpool->count;
     while (bound) {
         int u = __builtin_ctz(bound);
@@ -4100,20 +4113,17 @@ static uint32_t stencil_unit_mask(int stage) {
         uint64_t h = st.tex[stage][u];
         uint32_t tic = h & 0xFFFFF;
         if (!h || tic >= tcount) continue;
-        const NvnTexEntry *e = &entries[tic];
+        NvnTexEntry *e = &entries[tic];
         if (!e->tex) continue;
-        uint32_t f = e->has_view && (e->view.setmask & 4) ? e->view.format : e->tex->format;
-        if (nvn_fmt_flags(f) & 1u) { mask |= 1u << u; continue; }
-        if (!(nvn_fmt_flags(e->tex->format) & 2u)) continue;
-        uint32_t mode = e->has_view && (e->view.setmask & 16) ? e->view.ds_mode : e->tex->ds_mode;
-        if (trace_ds) {
+        if (trace_ds && (nvn_fmt_flags(e->tex->format) & 2u)) {
             static uint32_t seen[8]; static int n;
+            uint32_t mode = e->has_view && (e->view.setmask & 16) ? e->view.ds_mode : e->tex->ds_mode;
             uint32_t sig = e->tex->format << 8 | mode;
             bool dup = false;
             for (int i = 0; i < n; i++) dup |= seen[i] == sig;
             if (!dup && n < 8) { seen[n++] = sig; LOG("[ds] stage %d unit %d fmt %#x view %d mode %u (texture %u)\n", stage, u, e->tex->format, e->has_view ? (int)e->view.ds_mode : -1, mode, e->tex->ds_mode); }
         }
-        if (mode == 1) mask |= 1u << u;
+        if (tex_entry_uint(e)) mask |= 1u << u;
     }
     if (stage >= 0 && stage < 6) {
         st.tex_uint_mask[stage] = mask;
@@ -4488,11 +4498,18 @@ static uint32_t pipe_count(void) { return pipe_tab.n; }
 // target whose alpha isn't written, and the colour ones of a target whose RGB isn't written, give values that are
 // discarded - set to the NVN defaults (ONE, ZERO, ADD). XCDE_CANON=0: off.
 static inline void pipe_key_canon(PipeKey *k) {
+    if (g_vk.eds3) {
+        memset(k->write_mask, 0, sizeof k->write_mask);
+        k->blend_on = 0;
+        memset(k->blend, 0, sizeof k->blend);
+        k->poly_fill = 1;
+        return;
+    }
     static int on = -1;
     if (__builtin_expect(on < 0, 0)) on = !(getenv("XCDE_CANON") && atoi(getenv("XCDE_CANON")) == 0);
     if (__builtin_expect(!on, 0)) return;
     if (__builtin_expect(k->prog && k->prog->no_fs, 0)) {
-        memset(k->write_mask, 0, 8);
+        memset(k->write_mask, 0, sizeof k->write_mask);
         k->blend_on = 0;
         memset(k->blend, 0, sizeof k->blend);
         return;
@@ -10229,7 +10246,7 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
     if (!sparse && (slot + need > cw_end || cw_novr >= CW_NOVR)) { gw_fb[5]++; gw_stat_fallback++; return false; }
     // ---- pipeline (attachment-less, rasterizer discard)
     k.topo_class = cls;
-    k.poly_fill = g_vk.eds3 ? 1 : (st.poly[2] != 1);
+    k.poly_fill = st.poly[2] != 1;
     pipe_key_canon(&k);
     uint64_t ph = hash_words(0xcbf29ce484222325ull, &k, sizeof k);
     if (!ph) ph = 1;
@@ -12857,7 +12874,7 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
             if (st.poly[3] & 3) audit("polygon offset for point/line modes %#x ignored", st.poly[3]);
         }
         k.topo_class = cls;
-        k.poly_fill = g_vk.eds3 ? 1 : (st.poly[2] != 1);
+        k.poly_fill = st.poly[2] != 1;
         pipe_key_canon(&k);  // [XCDE] T195
         uint64_t ph = hash_words(0xcbf29ce484222325ull, &k, sizeof k);
         if (!ph) ph = 1;
@@ -14566,25 +14583,8 @@ static void bind_textures(const CmdRec *r) {
             uint32_t bit = 1u << u;
             if (h) bm |= bit; else bm &= ~bit;
             if (can_inc) {
-                uint32_t is_u = 0;
                 uint32_t tic = (uint32_t)(h & 0xFFFFFu);
-                if (h && tic < tcount) {
-                    NvnTexEntry *e = &entries[tic];
-                    uint8_t ts = e->tex_uint_state;
-                    if (__builtin_expect(ts != 0, 1)) {
-                        is_u = (ts == 2);
-                    } else if (e->tex) {
-                        uint32_t f = e->has_view && (e->view.setmask & 4) ? e->view.format : e->tex->format;
-                        if (nvn_fmt_flags(f) & 1u) {
-                            is_u = 1;
-                        } else if (nvn_fmt_flags(e->tex->format) & 2u) {
-                            uint32_t mode = e->has_view && (e->view.setmask & 16) ? e->view.ds_mode : e->tex->ds_mode;
-                            if (mode == 1) is_u = 1;
-                        }
-                        e->tex_uint_state = (uint8_t)(is_u ? 2 : 1);
-                    }
-                }
-                if (is_u) um |= bit; else um &= ~bit;
+                if (h && tic < tcount && tex_entry_uint(&entries[tic])) um |= bit; else um &= ~bit;
             }
         }
         st.tex_bound_mask[stage] = bm;
@@ -15257,6 +15257,7 @@ static void pool_write_apply(const PoolWrite *w) {
         NvnTexEntry v;
         memcpy(&v, w->data, sizeof v);
         v.prev_target = e->tex ? e->tex->target : 0xff;
+        if (tex_entry_uint(e) != tex_entry_uint(&v)) atomic_store_explicit(&g_tex_uint_stale, true, memory_order_release);
         memcpy(e, &v, sizeof v);
     } else {
         memcpy(w->dst, w->data, w->n);
@@ -15437,6 +15438,10 @@ void backend_queue_destroy(NvnTexture *t) { rq_push(RJ_DESTROY, (uint64_t)(uintp
 
 void backend_execute(uint64_t handle) {
     split_since = 0;
+    if (atomic_exchange_explicit(&g_tex_uint_stale, false, memory_order_acquire)) {
+        memset(st.tex_uint_dirty, 1, sizeof st.tex_uint_dirty);
+        st.skey_gen = ++g_skey_gen;
+    }
     uint64_t exec_t0 = (prof || metrics_on) ? plat_now_ns() : 0;
     exec_list(handle, 0);
     if (prof || metrics_on) {

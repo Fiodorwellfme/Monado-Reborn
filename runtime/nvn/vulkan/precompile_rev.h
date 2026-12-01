@@ -17,4 +17,5 @@
 // 4: Attachment-less rasterizer-discard variants build pre-rasterization-only pipelines.
 // 5: Use the 32-bit guest-heap addressing path in vertex shaders on discrete RADV devices.
 // 6: HDR10 output adds combined SDR/HDR LUT, HUD layout and menu-blur fragment variants to compile_program.
+// 7: EDS3 pipeline keys canonicalize write masks, blend state and polygon mode for every caller.
 #define XCDE_PRECOMPILE_ARTIFACTS_REV 6u
