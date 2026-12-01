@@ -942,8 +942,10 @@ static void create_swapchain(void) {
     if (!ext.width || !ext.height) return;  // minimised
     uint32_t nf = 0;
     vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, g_vk.surface, &nf, NULL);
-    VkSurfaceFormatKHR fmts[64];
-    if (nf > 64) nf = 64;
+    // Read the whole list: RADV on KDE Wayland reports 90 formats, with every HDR10 / ST2084 entry past index 63, so a
+    // fixed 64-entry array never saw them and HDR always fell back to SDR.
+    VkSurfaceFormatKHR *fmts = nf ? calloc(nf, sizeof *fmts) : NULL;
+    if (!fmts) { LOG("[vk] no surface formats (%u)\n", nf); return; }
     vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, g_vk.surface, &nf, fmts);
     // SDR scanout shows the bytes the game wrote (see the raw views in the present pass): a UNORM swapchain like Metal's
     VkSurfaceFormatKHR sf = fmts[0];
@@ -962,6 +964,7 @@ static void create_swapchain(void) {
     if (!hdr_output)
     for (uint32_t i = 0; i < nf; i++)
         if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; break; }
+    free(fmts);
     uint32_t count = caps.minImageCount + 1;
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
     if (count > 8) count = 8;
