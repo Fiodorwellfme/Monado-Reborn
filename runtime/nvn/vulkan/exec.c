@@ -9918,10 +9918,17 @@ static void draw_(CmdRec *r, bool indexed) {
         if (prof) { prof_same_pipe++; prof_same_prog++; }
         goto fast_draw_vtx;
     }
-    {   // [XCDE] debugging: XCDE_SKIP_PROG=<fragment code addr hex>: drop the draws of that program
-        static uint64_t skip = ~0ull;
-        if (skip == ~0ull) skip = getenv("XCDE_SKIP_PROG") ? strtoull(getenv("XCDE_SKIP_PROG"), NULL, 16) : 0;
-        if (skip && st.program->stages[1].code_addr == skip) return;
+    {   // [XCDE] debugging: XCDE_SKIP_PROG=<fragment code addr hex>[,...]: drop the draws of those programs
+        static uint64_t skip[32];
+        static int nskip = -1;
+        if (nskip < 0) {
+            nskip = 0;
+            for (const char *p = getenv("XCDE_SKIP_PROG"); p && *p && nskip < 32;) {
+                skip[nskip++] = strtoull(p, (char **)&p, 16);
+                if (*p == ',') p++; else break;
+            }
+        }
+        for (int i = 0; i < nskip; i++) if (st.program->stages[1].code_addr == skip[i]) return;
         // XCDE_ONLY_VS=<vs code addr hex>[,...]: in the debug frame, G-buffer draws (4+ colour targets) of other
         // programs are dropped - the pass image shows that geometry alone
         static uint64_t only[16];
