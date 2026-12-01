@@ -253,8 +253,8 @@ struct Cfg {
     bool frame_gen = false;
     bool smaa = false;
     bool dof = true;        // the game's depth of field (T183)
-    bool game_blur = true;  // the game's own AA / temporal AA / motion blur (lib_nx.ini)
-    bool taa = true;        // the game's temporal AA alone (lib_nx.ini tmaa; false removes only it)
+    bool game_blur = false; // the game's own AA / temporal AA / motion blur (lib_nx.ini); off by default
+    bool taa = false;       // the game's temporal AA alone (lib_nx.ini tmaa; false removes only it); off by default
     bool vsync = true;      // FIFO presentation at 30 / 60 fps
     int cutscenes = 0;      // T224: 0 at the FPS setting, 1 at 30 (xcde.ini cutscenes = same | 30)
     bool cut_fg = false;    // T224: cutscenes at 30 + frame generation, gameplay without it (xcde.ini cutscenes = 30fg)

@@ -65,7 +65,8 @@ static inline XcdeQuality xcde_quality_values(int preset) {
     q.upscaler = UPSCALE_FSR1;
     q.automatic = true;
     q.upscale_quality = UQ_QUALITY;
-    q.blur = true;
+    q.blur = false;    // the game's AA / motion blur off in every preset (lib_nx.ini AntiAliasing / blur2 / furBlur)
+    q.taa_off = true;  // the game's temporal AA off in every preset
     q.grass_lod = GRASS_DEFAULT;
     if (preset == QUALITY_QUALITY) {
         q.upscale_quality = UQ_NATIVE;
@@ -83,7 +84,6 @@ static inline XcdeQuality xcde_quality_values(int preset) {
         q.upscaler = UPSCALE_FSR3;
         q.automatic = false;
         q.upscale_quality = UQ_PERFORMANCE;
-        q.blur = false;
         q.dof_off = true;
         q.min_h = 540;
         q.max_h = 720;
@@ -92,9 +92,7 @@ static inline XcdeQuality xcde_quality_values(int preset) {
         q.resolution = RES_DYNAMIC;
         q.automatic = false;
         q.upscale_quality = UQ_ULTRA;
-        q.blur = false;
         q.dof_off = true;
-        q.taa_off = true;
         q.min_h = 360;
         q.max_h = 540;
         q.grass_lod = GRASS_LOW;
