@@ -175,6 +175,7 @@ typedef struct {
 typedef struct {
     VkCommandBuffer main, upload;
     bool main_begun, upload_begun, ts, upload_ts;  // ts: GPU timestamps written (profiling)
+    bool skin_open, skin_dyn;  // [XCDE] T-SKIN-HOIST: the upload buffer's writer rendering is open / its dynamic state set
     uint64_t seq;
     uint64_t gpu_frame; // T260: native frame owning this timestamp pair
     uint64_t tl_frame;  // [XCDE] XCDE_FRAME_TL: the game frame this submission belongs to (0: not yet read / none)
@@ -754,6 +755,7 @@ static Sub *sub(void) {
         s->cur_pool = 0;
         s->seq = submit_seq + 1;
         s->main_begun = s->upload_begun = s->upload_ts = false;
+        s->skin_open = s->skin_dyn = false;
         s->cull_unknown_write = false;
         s->cull_writes = s->cull_jobs = s->cull_meshes = s->cull_vertices = 0;
         s->geometry_source = VK_NULL_HANDLE;
@@ -837,8 +839,13 @@ VkCommandBuffer vk_cmd(void) {
     return s->main;
 }
 
+static bool gw_recording;  // [XCDE] T-SKIN-HOIST: a hoisted writer is being recorded into the upload buffer
+static void gw_close(Sub *s) {  // (the writers' attachment-less rendering ends before any other upload command)
+    if (s->skin_open) { vkCmdEndRendering(s->upload); s->skin_open = false; }
+}
 VkCommandBuffer vk_upload_cmd(void) {
     Sub *s = sub();
+    if (!gw_recording) gw_close(s);
     if (!s->upload_begun) {
         begin_cb(&s->upload, &s->upload_begun);
         if (prof_qp && gpu_timing_wanted()) {
@@ -977,6 +984,7 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     flush_pending_clear();
     vk_end_pass();
     Sub *s = sub();
+    gw_close(s);
     if (!s->main_begun && !s->upload_begun && !wait && !signal) return;
     VkCommandBufferSubmitInfo cbs[2];
     int n = 0;
@@ -7632,6 +7640,43 @@ static uint64_t cw_stat_draws, cw_stat_points, cw_stat_published, cw_stat_bytes,
 // flushed and compared word by word (cw_verify_check, after the draw is recorded)
 static bool cw_verify_mode;
 static struct { uint32_t *heap_copy; uint64_t lo, hi; uint64_t vs; bool armed; } cw_ver;
+// [XCDE] T-SKIN-ONCE: the game skins every character mesh again before its shadow draws - the same linear writer with
+// the same bones, model matrix and vertex streams, into the same arena (Banquet Hall: ~1/3 of the writer points). Within
+// a frame those inputs cannot change (the CPU wrote them before the command list ran; an inline uniform update clears
+// the table), so a repeat is served from the snapshot of the first run instead of running again: its bytes are copied
+// back into the arena and the write continues as if computed (same pending / publish path, same heap contents).
+// XCDE_CW_DEDUPE=0 turns it off.
+typedef struct {
+    uint64_t fp;                 // program fingerprint
+    uint32_t first, count;
+    uint64_t s0, s0n;            // output binding (storage slot 0)
+    uint64_t ub[15][2];          // the vertex stage's uniform bindings
+    const uint8_t *src[2];
+    uint32_t stride[2], fmt[2];
+} CwKey;
+typedef struct { CwKey k; uint64_t lo, hi; const uint8_t *snap; bool dead; } CwDone;
+#define CW_NDONE 192
+static CwDone cw_done[CW_NDONE];
+static int cw_ndone;
+static uint64_t cw_stat_dedup, cw_stat_dedup_pts;
+static bool cw_since_barrier;  // (a CPU-run writer since the game's last barrier: T-SKIN-BARRIER)
+static bool cw_dedupe_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("XCDE_CW_DEDUPE"); on = !e || atoi(e) != 0; }
+    return on;
+}
+static void cw_done_published(uint64_t lo, uint64_t hi, uint64_t slot) {  // (a window [lo, hi) now sits at slot)
+    for (int i = 0; i < cw_ndone; i++) {
+        CwDone *d = &cw_done[i];
+        if (!d->dead && !d->snap && lo <= d->lo && d->hi <= hi) d->snap = (const uint8_t *)(uintptr_t)(slot + (d->lo - lo));
+    }
+}
+static void cw_done_overwritten(uint64_t lo, uint64_t hi) {  // (heap bytes [lo, hi) rewritten: unpublished results lost)
+    for (int i = 0; i < cw_ndone; i++) {
+        CwDone *d = &cw_done[i];
+        if (!d->snap && d->lo < hi && lo < d->hi) d->dead = true;
+    }
+}
 
 static const void *cw_program(uint64_t fingerprint, uint64_t code) {
     static int on = -1;
@@ -7657,6 +7702,7 @@ static void cw_new_frame(void) {
     cw_frame = f;
     cw_novr = 0;
     cw_npend = 0;
+    cw_ndone = 0;
     uint64_t top = gmem_size < HEAP_MAX ? gmem_size : HEAP_MAX;
     cw_slack_ok = gmem_buf && top >= CW_SLACK && kernel_heap_size() <= top - CW_SLACK;
     uint64_t third = CW_SLACK / 3 & ~0xFFFFull;
@@ -7698,6 +7744,7 @@ static void cw_publish(uint64_t lo, uint64_t hi) {
     cw_ns_pub += plat_now_ns() - t0;
     cw_next = at + n;
     cw_ovr[cw_novr++] = (CwOverride){lo, n, at};
+    cw_done_published(lo, lo + n, at);
     cw_stat_published++;
     cw_stat_bytes += n;
 }
@@ -7738,6 +7785,78 @@ static uint64_t cw_remap_storage(uint64_t addr) {
     for (int i = 0; i < cw_novr; i++)
         if (addr >= cw_ovr[i].base && addr < cw_ovr[i].base + cw_ovr[i].size) return cw_ovr[i].slot + (addr - cw_ovr[i].base);
     return addr;
+}
+
+// [XCDE] diagnostics: XCDE_NO_CHARS=1 drops the skinned characters - the point writers (the morph / bone-matrix
+// writers, point_writer_program) and every draw whose vertex shader then reads what they wrote, through a vertex stream
+// or storage slot 0 - so an A/B run measures what the characters cost in all (G-buffer, shadows, feedback copies,
+// pass breaks). =2 keeps them and only counts them ([nochars] in the log every 1000 frames).
+static int nochars_mode = -1;
+static bool nochars_on(void) {
+    if (nochars_mode < 0) { const char *e = getenv("XCDE_NO_CHARS"); nochars_mode = e ? atoi(e) : 0; }
+    return nochars_mode != 0;
+}
+static bool nochars_skip(const Prog *pr, const CmdRec *r) {
+    static struct { uint64_t lo, hi; } wr[256];
+    static int nwr;
+    static uint64_t n_writer, n_reader, n_other, frame0 = ~0ull;
+    uint64_t f = renderer_present_count();
+    if (frame0 == ~0ull) frame0 = f;
+    if (f - frame0 >= 1000) {
+        LOG("[nochars] %s: %.1f writer + %.1f reader draws a frame (%d written ranges, %.1f other draws a frame)\n",
+            nochars_mode == 2 ? "counted" : "dropped", n_writer / 1000.0, n_reader / 1000.0, nwr, n_other / 1000.0);
+        n_writer = n_reader = n_other = 0;
+        frame0 = f;
+    }
+    if (pr->point_writer != WRITER_UNKNOWN) {
+        Range s = st.sbuf[0][0];
+        if (nochars_mode == 3 && f == 9500) {  // (trace: are later writers recomputing what an earlier one wrote?)
+            uint64_t h = 1469598103934665603ull;
+            for (int k = 3; k < 18; k++) {
+                if (!(pr->vi->cbuf_mask & (1u << k))) continue;
+                Range u = st.ubuf[0][k - 3];
+                uint64_t n = pr->vi->cbuf_size[k] ? pr->vi->cbuf_size[k] : 256;
+                if ((pr->vi->cbuf_dynamic & (1u << k)) && u.size) n = u.size > 0x10000 ? 0x10000 : u.size;
+                if (u.size && u.size < n) n = u.size;
+                const uint8_t *q = (const uint8_t *)(uintptr_t)u.addr;
+                for (uint64_t b = 0; q && b < n; b++) h = (h ^ q[b]) * 1099511628211ull;
+                h = (h ^ (uint64_t)k) * 1099511628211ull;
+            }
+            uint64_t va[2] = {0, 0};
+            for (int a = 0; a < 2 && a < st.nattrib; a++) { uint32_t sidx = (st.attrib[a] >> 8) & 0x1F; if (sidx < 16) va[a] = st.vbuf[sidx].addr + (st.attrib[a] >> 13); }
+            LOG("[nochars] w vs %llx n %u s0 %llx+%llu in %016llx cb3 %llx cb4 %llx va %llx %llx rt %d depth %d\n",
+                (unsigned long long)pr->code[0], (unsigned)r->x[2], (unsigned long long)s.addr, (unsigned long long)s.size,
+                (unsigned long long)h, (unsigned long long)st.ubuf[0][0].addr, (unsigned long long)st.ubuf[0][1].addr,
+                (unsigned long long)va[0], (unsigned long long)va[1], st.rt.ncolor, st.rt.depth != NULL);
+        }
+        if (s.addr && s.size) {
+            bool known = false;
+            for (int i = 0; i < nwr; i++) if (wr[i].lo == s.addr && wr[i].hi == s.addr + s.size) known = true;
+            if (!known && nwr < 256) { wr[nwr].lo = s.addr; wr[nwr].hi = s.addr + s.size; nwr++; }
+        }
+        n_writer++;
+        return nochars_mode == 1;
+    }
+    bool reads = false;
+    for (int i = 0; i < nwr && !reads; i++) {
+        if (pr->vi->uses_gmem) {  // (the character vertex shaders load their matrices with LDG through storage slot 0)
+            Range s = st.sbuf[0][0];
+            reads = s.addr && s.addr < wr[i].hi && wr[i].lo < s.addr + (s.size ? s.size : 1);
+        }
+        for (int a = 0; a < st.nattrib && a < 32 && !reads; a++) {  // (the morphed vertices: attributes it fetches)
+            if (!(pr->vi->attr_mask & (1u << a)) || !(st.attrib[a] & 0xFF)) continue;
+            uint32_t s = (st.attrib[a] >> 8) & 0x1F;
+            if (s >= 16) continue;
+            Range v = st.vbuf[s];
+            reads = v.addr && v.addr < wr[i].hi && wr[i].lo < v.addr + (v.size ? v.size : 1);
+        }
+    }
+    if (!reads) { n_other++; return false; }
+    n_reader++;
+    if (nochars_mode == 3 && f == 9500)
+        LOG("[nochars] r vs %llx s0 %llx rt %d depth %d\n", (unsigned long long)pr->code[0],
+            (unsigned long long)(pr->vi->uses_gmem ? st.sbuf[0][0].addr : 0), st.rt.ncolor, st.rt.depth != NULL);
+    return nochars_mode == 1;
 }
 
 // a draw of a CPU-run writer program: run it here and drop it. false: not possible for this draw - the GPU runs it.
@@ -7824,7 +7943,41 @@ static bool cw_draw(const Prog *pr, const CmdRec *r, bool indexed, uint32_t mode
     if (fma < 0) fma = SDL_HasAVX2();
     CwJob job = {fma ? cp->run_fma : cp->run, &c, {src[0], src[1]}, {fmt[0], fmt[1]}, {stride[0], stride[1]}, first, count};
     uint64_t t_run = plat_now_ns();
-    cw_run_job(&job, !cp->sparse, &c.lo, &c.hi, &c.bad);  // (sparse: read-modify-write of shared records - in order)
+    CwKey key;
+    CwDone *hit = NULL;
+    bool dedupe = !cw_verify_mode && !cp->sparse && cw_dedupe_on();
+    if (dedupe) {  // [XCDE] T-SKIN-ONCE
+        memset(&key, 0, sizeof key);
+        key.fp = pr->writer_hash;
+        key.first = first;
+        key.count = count;
+        key.s0 = s0v.addr;
+        key.s0n = s0v.size;
+        for (int k = 0; k < 15; k++)  // (only the buffers the program reads: the others differ between the G-buffer and shadow views)
+            if (pr->vi->cbuf_mask & (1u << (k + 3))) { key.ub[k][0] = st.ubuf[0][k].addr; key.ub[k][1] = st.ubuf[0][k].size; }
+        for (int i = 0; i < 2; i++) { key.src[i] = src[i]; key.stride[i] = stride[i]; key.fmt[i] = (uint32_t)fmt[i]; }
+        for (int i = 0; i < cw_ndone && !hit; i++)
+            if (cw_done[i].snap && !cw_done[i].dead && !memcmp(&cw_done[i].k, &key, sizeof key)) hit = &cw_done[i];
+    }
+    if (hit) {
+        memcpy((void *)(uintptr_t)hit->lo, hit->snap, hit->hi - hit->lo);
+        c.lo = (hit->lo - HEAP_BASE) / 4;
+        c.hi = (hit->hi - HEAP_BASE) / 4;
+        c.bad = false;
+        cw_stat_dedup++;
+        cw_stat_dedup_pts += count;
+    } else {
+        cw_run_job(&job, !cp->sparse, &c.lo, &c.hi, &c.bad);  // (sparse: read-modify-write of shared records - in order)
+    }
+    if (!cw_verify_mode && c.hi > c.lo) {
+        uint64_t wlo = HEAP_BASE + c.lo * 4, whi = HEAP_BASE + c.hi * 4;
+        cw_done_overwritten(wlo, whi);
+        if (dedupe && !hit && !c.bad) {
+            if (cw_ndone == CW_NDONE) cw_ndone = 0;  // (full: start over - only the repeats are missed)
+            cw_done[cw_ndone++] = (CwDone){key, wlo, whi, NULL, false};
+        }
+    }
+    cw_since_barrier = true;
     if (cw_verify_mode) {
         cw_ver.heap_copy = c.heap + (s0v.addr - HEAP_BASE) / 4;
         cw_ver.lo = c.lo; cw_ver.hi = c.hi; cw_ver.vs = pr->code[0]; cw_ver.armed = c.hi > c.lo;
@@ -7844,11 +7997,13 @@ static bool cw_draw(const Prog *pr, const CmdRec *r, bool indexed, uint32_t mode
     cw_stat_draws++;
     cw_stat_points += count;
     if ((cw_stat_draws & 4095) == 0) {
-        static uint64_t f0, r0, p0, t0;
+        static uint64_t f0, r0, p0, t0, d0, dp0;
         uint64_t f = renderer_present_count();
         if (f0 && f > f0)
-            LOG("[cw] per frame: %.3f ms in writer draws (%.3f running, %.3f publishing)\n", (cw_ns_total - t0) / 1e6 / (f - f0),
-                (cw_ns_run - r0) / 1e6 / (f - f0), (cw_ns_pub - p0) / 1e6 / (f - f0));
+            LOG("[cw] per frame: %.3f ms in writer draws (%.3f running, %.3f publishing); %.1f repeats served (%.0f points)\n",
+                (cw_ns_total - t0) / 1e6 / (f - f0), (cw_ns_run - r0) / 1e6 / (f - f0), (cw_ns_pub - p0) / 1e6 / (f - f0),
+                (double)(cw_stat_dedup - d0) / (f - f0), (double)(cw_stat_dedup_pts - dp0) / (f - f0));
+        d0 = cw_stat_dedup; dp0 = cw_stat_dedup_pts;
         f0 = f; r0 = cw_ns_run; p0 = cw_ns_pub; t0 = cw_ns_total;
     }
     if ((cw_stat_draws & (cw_stat_draws - 1)) == 0)
@@ -7886,6 +8041,7 @@ static void cw_gpu_access(const Prog *pr, bool stores) {
             uint64_t a = st.sbuf[stage][k].addr, n = st.sbuf[stage][k].size;
             if (!a || !n) continue;
             if (!stores) { cw_publish_overlapping(a, a + n); continue; }
+            cw_done_overwritten(a, a + n);
             for (int i = 0; i < cw_npend; i++)
                 if (cw_pend[i].lo < a + n && a < cw_pend[i].hi) { cw_pend[i] = cw_pend[--cw_npend]; i--; }
             for (int i = 0; i < cw_novr; i++)
@@ -8931,6 +9087,366 @@ static void slot_thumb_fix(void) {
     if (good && xy[0] == 100000.0f && xy[1] == 100000.0f) { xy[0] = 0; xy[1] = 0; }
 }
 
+// ================================================================== T-SKIN-HOIST
+// [XCDE] The character skinning writers (the linear point writers: per-point bone matrices into one of two shared
+// 384,000-byte arenas) stay on the GPU, but each run stores into a private slot of the T-CPU-WRITERS snapshot area
+// (the top of the imported heap) instead of the shared arena: storage slot 0's base in the driver cbuf points there.
+// The arena's readers are already served from that area (cw_override: vertex fetches and storage loads whose binding
+// starts in a written window). Since no two runs share bytes any more nothing orders them against each other or
+// against earlier readers, so they are recorded into the submission's upload buffer - one attachment-less rendering,
+// no barrier between them - which runs before the main buffer and ends with a full barrier. The main buffer never sees
+// a writer: no writer pass, no barrier, and the game's barriers around them keep the pass open (T-SKIN-BARRIER).
+// A repeat run with the same inputs this frame (T-SKIN-ONCE: the shadow views skin each mesh again) records nothing
+// and points the arena at the first run's slot. Inputs written by the GPU (mirrored ranges) fall back to the
+// ordinary draw. XCDE_SKIN_HOIST=0 turns it off.
+static uint64_t gw_stat_draws, gw_stat_points, gw_stat_dedup, gw_stat_fallback;
+static int gw_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("XCDE_SKIN_HOIST"); on = !e || atoi(e) != 0; }
+    return on;
+}
+// guest memory GPU draws stored to this frame (storage slot 0 of the store draws left on the GPU, e.g. the morph
+// chain): a hoisted writer runs before all of them, so it must not read any of it
+#define GW_NWR 1024
+static struct { uint64_t lo, hi; } gw_gpu_wr[GW_NWR];
+static int gw_ngpu_wr = -1;
+static uint64_t gw_gpu_wr_frame = ~0ull;
+static void gw_note_gpu_store(void) {
+    uint64_t f = renderer_present_count();
+    if (f != gw_gpu_wr_frame) { gw_gpu_wr_frame = f; gw_ngpu_wr = 0; }
+    for (int i = 0; i < 16 && gw_ngpu_wr <= GW_NWR; i++) {
+        Range s = st.sbuf[0][i];
+        if (!s.addr || !s.size) continue;
+        bool known = false;  // (the same buffers come back draw after draw: grow an entry instead of adding one)
+        for (int q = gw_ngpu_wr - 1; q >= 0 && !known; q--)
+            if (gw_gpu_wr[q].lo <= s.addr + s.size && s.addr <= gw_gpu_wr[q].hi) {
+                if (s.addr < gw_gpu_wr[q].lo) gw_gpu_wr[q].lo = s.addr;
+                if (s.addr + s.size > gw_gpu_wr[q].hi) gw_gpu_wr[q].hi = s.addr + s.size;
+                known = true;
+            }
+        if (known) continue;
+        if (gw_ngpu_wr < GW_NWR) { gw_gpu_wr[gw_ngpu_wr].lo = s.addr; gw_gpu_wr[gw_ngpu_wr].hi = s.addr + s.size; gw_ngpu_wr++; }
+        else gw_ngpu_wr = GW_NWR + 1;  // (overflow: everything counts as written)
+    }
+}
+static bool gw_range_gpu_written(uint64_t a, uint64_t n) {
+    for (int k = 0; k < nxsh; k++) if (xsh[k].base < a + n && a < xsh[k].base + xsh[k].size) return true;
+    if (gw_gpu_wr_frame == renderer_present_count()) {
+        if (gw_ngpu_wr > GW_NWR) return true;
+        for (int k = 0; k < gw_ngpu_wr; k++) if (gw_gpu_wr[k].lo < a + n && a < gw_gpu_wr[k].hi) return true;
+    }
+    return false;
+}
+// the arena range [base, base + n) is read at slot from now on (drops what was published under it)
+static void gw_install(uint64_t base, uint64_t n, uint64_t slot) {
+    for (int i = 0; i < cw_novr;) {
+        if (cw_ovr[i].base < base + n && base < cw_ovr[i].base + cw_ovr[i].size) { cw_ovr[i] = cw_ovr[--cw_novr]; continue; }
+        i++;
+    }
+    for (int i = 0; i < cw_npend;) {
+        if (cw_pend[i].lo < base + n && base < cw_pend[i].hi) { cw_pend[i] = cw_pend[--cw_npend]; continue; }
+        i++;
+    }
+    cw_done_overwritten(base, base + n);
+    xsh_retire_overlaps(base, n);
+    cw_bindings_changed();
+    if (cw_novr < CW_NOVR) cw_ovr[cw_novr++] = (CwOverride){base, n, slot};
+}
+// [XCDE] T-MORPH-HOIST: the morph / position-history chain (the sparse point writers: 32-byte records indexed by a1.w,
+// read-modify-write, into a ~72 KB record buffer per batch of characters) is hoisted the same way, but in place: its
+// records are read back next frame, so they stay in guest memory. That is safe when the hoisted run still sees and
+// leaves what the ordinary draw would have: no GPU draw left in the main buffer wrote the buffer this frame (its
+// stores would land after), and no draw recorded in this submission's main buffer read it before (it would see the
+// new records). Hoisted runs that touch each other's output get a barrier inside the upload buffer (cheap: no
+// attachments). XCDE_MORPH_HOIST=1 turns it on: Banquet Hall 228 -> 208 passes and 22 -> 6 barriers a frame, but the
+// same fps (173.1 / 173.0 vs 173.1 / 173.1) - the morph runs were cheap once the skinning left the main buffer.
+static int gw_morph_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("XCDE_MORPH_HOIST"); on = e && atoi(e) != 0; }  // (opt-in: measured neutral)
+    return on;
+}
+typedef struct { uint64_t lo, hi, read_seq; } GwTarget;  // a record buffer and the last submission whose main buffer read it
+#define GW_NTGT 16
+static GwTarget gw_tgt[GW_NTGT];
+static int gw_ntgt;
+static uint64_t gw_tgt_lo = ~0ull, gw_tgt_hi;           // (their union, for the per-draw test)
+static struct { uint64_t lo, hi; } gw_hw[64];            // written by hoisted runs since the upload buffer's last barrier
+static int gw_nhw;
+static uint64_t gw_hw_seq = ~0ull;
+static uint64_t gw_stat_morph, gw_stat_ubar, gw_stat_war;
+static void gw_note_main_reads(void) {  // (a draw left in the main buffer: does it read a record buffer?)
+    if (!gw_ntgt) return;
+    #define GW_CHK(R) do { Range r_ = (R); \
+        if (r_.addr && r_.addr < gw_tgt_hi && gw_tgt_lo < r_.addr + (r_.size ? r_.size : 1)) \
+            for (int t = 0; t < gw_ntgt; t++) \
+                if (gw_tgt[t].lo < r_.addr + (r_.size ? r_.size : 1) && r_.addr < gw_tgt[t].hi) gw_tgt[t].read_seq = submit_seq; \
+    } while (0)
+    for (int i = 0; i < 16; i++) GW_CHK(st.vbuf[i]);
+    for (int s = 0; s < 3; s++) {
+        for (int i = 0; i < 16; i++) GW_CHK(st.sbuf[s][i]);
+        for (int i = 0; i < 18; i++) GW_CHK(st.ubuf[s][i]);
+    }
+    #undef GW_CHK
+}
+static bool gw_hw_hit(uint64_t a, uint64_t n) {
+    if (gw_hw_seq != submit_seq) { gw_hw_seq = submit_seq; gw_nhw = 0; }
+    if (gw_nhw > 64) return true;
+    for (int i = 0; i < gw_nhw; i++) if (gw_hw[i].lo < a + n && a < gw_hw[i].hi) return true;
+    return false;
+}
+static void gw_hw_add(uint64_t a, uint64_t n) {
+    if (gw_hw_seq != submit_seq) { gw_hw_seq = submit_seq; gw_nhw = 0; }
+    for (int i = 0; i < gw_nhw && gw_nhw <= 64; i++)
+        if (gw_hw[i].lo <= a + n && a <= gw_hw[i].hi) {
+            if (a < gw_hw[i].lo) gw_hw[i].lo = a;
+            if (a + n > gw_hw[i].hi) gw_hw[i].hi = a + n;
+            return;
+        }
+    if (gw_nhw < 64) { gw_hw[gw_nhw].lo = a; gw_hw[gw_nhw].hi = a + n; gw_nhw++; }
+    else gw_nhw = 65;
+}
+static uint64_t gw_fb[10];
+static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
+    bool sparse = pr->point_writer == WRITER_SPARSE;
+    if (sparse ? !gw_morph_on() : pr->point_writer != WRITER_LINEAR) return false;
+    if (indexed || mode != 0 || st.xfb_on || !gmem_buf || cw_verify_mode) return false;
+    if (pr->fi->uses_gmem_store || pr->gi || pr->has_images) return false;
+    uint32_t first = (uint32_t)r->x[1], count = (uint32_t)r->x[2], inst = r->x[4] ? (uint32_t)r->x[4] : 1;
+    if (inst != 1 || !count) return false;
+    Range s0 = st.sbuf[0][0];
+    uint64_t need = sparse ? s0.size : (uint64_t)(first + count) * 48;
+    if (!s0.addr || s0.addr < HEAP_BASE || !s0.size || need > s0.size || s0.addr + s0.size > HEAP_BASE + gmem_size) return false;
+    bool ubar = false;  // (a barrier inside the upload buffer first: this run touches what an earlier hoisted run wrote)
+    if (sparse) {
+        int t = 0;
+        while (t < gw_ntgt && !(gw_tgt[t].lo == s0.addr && gw_tgt[t].hi == s0.addr + s0.size)) t++;
+        if (t == gw_ntgt) {
+            if (gw_ntgt == GW_NTGT) { gw_fb[7]++; gw_stat_fallback++; return false; }
+            gw_tgt[gw_ntgt++] = (GwTarget){s0.addr, s0.addr + s0.size, ~0ull};
+            if (s0.addr < gw_tgt_lo) gw_tgt_lo = s0.addr;
+            if (s0.addr + s0.size > gw_tgt_hi) gw_tgt_hi = s0.addr + s0.size;
+        }
+        if (gw_tgt[t].read_seq == submit_seq) { gw_stat_war++; gw_fb[8]++; gw_stat_fallback++; return false; }
+        if (gw_range_gpu_written(s0.addr, s0.size) || xsh_stage_relevant(0)) { gw_fb[9]++; gw_stat_fallback++; return false; }
+        for (int i = 0; i < cw_novr; i++)
+            if (cw_ovr[i].base < s0.addr + s0.size && s0.addr < cw_ovr[i].base + cw_ovr[i].size) { gw_fb[9]++; gw_stat_fallback++; return false; }
+        for (int i = 0; i < cw_npend; i++)
+            if (cw_pend[i].lo < s0.addr + s0.size && s0.addr < cw_pend[i].hi) { gw_fb[9]++; gw_stat_fallback++; return false; }
+        if (gw_hw_hit(s0.addr, s0.size)) ubar = true;
+    }
+    // the other storage bindings: nothing else may be written (the writer stores only through slot 0)
+    for (int k = 0; k < 15; k++) {
+        if (!(pr->vi->cbuf_mask & (1u << (k + 3)))) continue;
+        Range u = st.ubuf[0][k];
+        if (u.addr && gw_range_gpu_written(u.addr, u.size ? u.size : 256)) {
+            static int nlog;
+            if (nlog++ < 6) {
+                bool in_xsh = false;
+                for (int q = 0; q < nxsh; q++) if (xsh[q].base < u.addr + (u.size ? u.size : 256) && u.addr < xsh[q].base + xsh[q].size) in_xsh = true;
+                LOG("[skin] fallback: vs %llx cb%d %llx +%llu written by %s (gpu stores this frame %d)\n", (unsigned long long)pr->code[0], k + 3,
+                    (unsigned long long)u.addr, (unsigned long long)u.size, in_xsh ? "xfb shadow" : "a GPU store draw", gw_ngpu_wr);
+            }
+            gw_fb[1]++; gw_stat_fallback++; return false; }
+        if (u.addr && gw_hw_hit(u.addr, u.size ? u.size : 256)) ubar = true;
+    }
+    VkPrimitiveTopology topo;
+    uint8_t cls;
+    if (!topology(mode, &topo, &cls)) return false;
+    // ---- vertex streams (CPU-written: the heap in place)
+    PipeKey k;
+    memset(&k, 0, sizeof k);
+    k.prog = pr;
+    k.raster_discard = 1;
+    k.samples = 1;
+    k.attr_mask = pr->vi->attr_mask;
+    for (uint32_t am = pr->vi->attr_mask; am; ) {
+        int i = __builtin_ctz(am);
+        am &= am - 1u;
+        uint32_t a = i < st.nattrib ? st.attrib[i] : 0x2E;
+        uint32_t fmt = a & 0xFF, stream = (a >> 8) & 0x1F, off = a >> 13;
+        if (i >= st.nattrib || fmt == 0 || stream >= 16) {
+            k.attr_fmt[i] = VK_FORMAT_R32G32B32A32_SFLOAT;
+            k.attr_bind[i] = ZERO_BINDING;
+            k.used_streams |= 1u << ZERO_BINDING;
+            continue;
+        }
+        k.attr_fmt[i] = vertex_format_supported(vertex_format(fmt));
+        k.attr_off[i] = off;
+        k.attr_bind[i] = stream;
+        k.used_streams |= 1u << stream;
+    }
+    VkBuffer vb_bufs[17];
+    VkDeviceSize vb_offs[17], vb_szs[17];
+    for (uint32_t sm = k.used_streams & 0xffffu; sm; ) {
+        int s = __builtin_ctz(sm);
+        sm &= sm - 1u;
+        k.stride[s] = s < st.nstream ? st.stream[s][0] : 0;
+        k.divisor[s] = s < st.nstream && k.stride[s] ? st.stream[s][1] : 0;
+        if (k.divisor[s] > 1 && !g_vk.divisor) k.divisor[s] = 1;
+        Range v = st.vbuf[s];
+        if (!v.addr || !v.size || k.divisor[s] || gw_range_gpu_written(v.addr, v.size)) { gw_fb[2]++; gw_stat_fallback++; return false; }
+        if (v.addr < HEAP_BASE || v.addr + v.size > HEAP_BASE + gmem_size) { gw_fb[3]++; gw_stat_fallback++; return false; }
+        if (s0.addr < v.addr + v.size && v.addr < s0.addr + s0.size) { gw_fb[4]++; gw_stat_fallback++; return false; }  // (reads the arena)
+        if (gw_hw_hit(v.addr, v.size)) ubar = true;
+        vb_bufs[s] = gmem_buf;
+        vb_offs[s] = v.addr - HEAP_BASE;
+        vb_szs[s] = g_vk.robust2 ? v.size : VK_WHOLE_SIZE;
+    }
+    cw_new_frame();
+    if (!cw_slack_ok) { gw_fb[0]++; return false; }
+    // ---- T-SKIN-ONCE: the same run already recorded this frame
+    CwKey key;
+    memset(&key, 0, sizeof key);
+    key.fp = pr->writer_hash;
+    key.first = first;
+    key.count = count;
+    key.s0 = s0.addr;
+    key.s0n = s0.size;
+    for (int q = 0; q < 15; q++)
+        if (pr->vi->cbuf_mask & (1u << (q + 3))) { key.ub[q][0] = st.ubuf[0][q].addr; key.ub[q][1] = st.ubuf[0][q].size; }
+    for (int i = 0, n = 0; i < 17 && n < 2; i++) {
+        if (!(k.used_streams & (1u << i)) || i == ZERO_BINDING) continue;
+        key.src[n] = (const uint8_t *)(uintptr_t)st.vbuf[i].addr;
+        key.stride[n] = k.stride[i];
+        key.fmt[n] = (uint32_t)i;
+        n++;
+    }
+    for (int i = 0; i < 32; i++) if (k.attr_mask & (1u << i)) key.fmt[0] ^= (k.attr_fmt[i] * 131u + k.attr_off[i]) << (i & 7);
+    if (!sparse && cw_dedupe_on())
+        for (int i = 0; i < cw_ndone; i++)
+            if (cw_done[i].snap && !cw_done[i].dead && !memcmp(&cw_done[i].k, &key, sizeof key)) {
+                gw_install(s0.addr, need, (uint64_t)(uintptr_t)cw_done[i].snap);
+                gw_stat_dedup++;
+                cw_since_barrier = true;
+                return true;
+            }
+    // ---- a slot
+    uint64_t slot = sparse ? s0.addr : (cw_next + 255) & ~255ull;
+    if (!sparse && (slot + need > cw_end || cw_novr >= CW_NOVR)) { gw_fb[5]++; gw_stat_fallback++; return false; }
+    // ---- pipeline (attachment-less, rasterizer discard)
+    k.topo_class = cls;
+    k.poly_fill = g_vk.eds3 ? 1 : (st.poly[2] != 1);
+    pipe_key_canon(&k);
+    uint64_t ph = hash_words(0xcbf29ce484222325ull, &k, sizeof k);
+    if (!ph) ph = 1;
+    HEnt *pslot = htab_slot(&pipe_tab, ph);
+    Pipe *pp = pslot->val;
+    if (!pp) {
+        pp = calloc(1, sizeof *pp);
+        pp->k = k;
+        pp->t_new = SDL_GetTicksNS();
+        if (!pslot->key) pipe_tab.n++;
+        pslot->key = ph;
+        pslot->val = pp;
+        atomic_fetch_add(&pp->jobs, 1);
+        run_job_urgent(build_pipeline, pp);
+    } else if (atomic_load(&pp->state) == 3) {
+        pp->how &= 0x80;
+        atomic_store(&pp->state, 0);
+        atomic_fetch_add(&pp->jobs, 1);
+        run_job_urgent(build_pipeline, pp);
+    }
+    pp->last_used = renderer_present_count();
+    if (!wait_ready(&pp->state, pp) || atomic_load(&pp->state) != 1) { gw_fb[6]++; gw_stat_fallback++; return false; }
+    // ---- record into the upload buffer
+    Sub *sb = sub();
+    gw_recording = true;
+    VkCommandBuffer cb = vk_upload_cmd();
+    if (!sb->skin_dyn) {
+        dyn_defaults(cb);
+        VkViewport vp = {0, 0, 16, 16, 0, 1};
+        vkCmdSetViewport(cb, 0, 1, &vp);
+        if (g_vk.eds3) vkCmdSetPolygonModeEXT(cb, VK_POLYGON_MODE_FILL);
+        sb->skin_dyn = true;
+    }
+    if (ubar) {
+        if (sb->skin_open) { vkCmdEndRendering(cb); sb->skin_open = false; }
+        VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+                               .srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                               .dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+                               .dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_UNIFORM_READ_BIT |
+                                                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
+        VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+        vkCmdPipelineBarrier2(cb, &di);
+        gw_nhw = 0;
+        gw_stat_ubar++;
+    }
+    if (!sb->skin_open) {
+        VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {16, 16}}, .layerCount = 1};
+        vkCmdBeginRendering(cb, &ri);
+        VkRect2D z = {{0, 0}, {0, 0}};
+        vkCmdSetScissor(cb, 0, 1, &z);
+        sb->skin_open = true;
+    }
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pp->pipe);
+    vkCmdSetPrimitiveTopology(cb, topo);
+    // descriptor sets: slot 0 names the private slot; the main buffer's state cache is left as it was
+    typeof(ss) ss_saved = ss;
+    bool hr_saved = g_hr.on, hrv_saved = g_hr.vs_hit;
+    g_hr.on = g_hr.vs_hit = false;
+    ss.push_known = 0;
+    ss.descriptor_known = 0;
+    st.sbuf[0][0].addr = slot;
+    float rs0[4] = {1, 1, 0, 0}, tint[8] = {0};
+    VkDescriptorSet sets[2];
+    sets[0] = stage_set_ex(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL,
+                           pr->push_set == 0 ? cb : VK_NULL_HANDLE, VK_PIPELINE_BIND_POINT_GRAPHICS);
+    sets[1] = stage_set_ex(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, NULL,
+                           pr->push_set == 1 ? cb : VK_NULL_HANDLE, VK_PIPELINE_BIND_POINT_GRAPHICS);
+    st.sbuf[0][0].addr = s0.addr;
+    if (pr->push_set == 1) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 0, 1, &sets[0], 0, NULL);
+    else if (pr->push_set == 0) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 1, 1, &sets[1], 0, NULL);
+    else vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 0, 2, sets, 0, NULL);
+    ss = ss_saved;
+    g_hr.on = hr_saved;
+    g_hr.vs_hit = hrv_saved;
+    for (uint32_t sm = k.used_streams & 0x1ffffu; sm; ) {
+        int s = __builtin_ctz(sm);
+        sm &= sm - 1u;
+        if (s == ZERO_BINDING) {
+            static const float zero[4] = {0, 0, 0, 1};
+            VkSpan sp = vk_transient_copy(zero, 16, 16);
+            vb_bufs[s] = sp.buf;
+            vb_offs[s] = sp.off;
+            vb_szs[s] = g_vk.robust2 ? 16 : VK_WHOLE_SIZE;
+        }
+        vkCmdBindVertexBuffers2(cb, (uint32_t)s, 1, &vb_bufs[s], &vb_offs[s], &vb_szs[s], NULL);
+    }
+    vkCmdDraw(cb, count, 1, first, 0);
+    gw_recording = false;
+    cw_since_barrier = true;
+    if (sparse) {
+        gw_hw_add(s0.addr, s0.size);
+        cw_done_overwritten(s0.addr, s0.addr + s0.size);
+        gw_stat_morph++;
+        return true;
+    }
+    gw_hw_add(slot, need);
+    cw_next = slot + need;
+    gw_install(s0.addr, need, slot);
+    if (cw_dedupe_on()) {
+        if (cw_ndone == CW_NDONE) cw_ndone = 0;
+        cw_done[cw_ndone++] = (CwDone){key, s0.addr, s0.addr + need, (const uint8_t *)(uintptr_t)slot, false};
+    }
+    cw_since_barrier = true;
+    gw_stat_draws++;
+    gw_stat_points += count;
+    if ((gw_stat_draws & 16383) == 0) {
+        static uint64_t f0, d0, p0, q0, b0, m0, u0, w0;
+        uint64_t f = renderer_present_count();
+        if (f0 && f > f0)
+            LOG("[skin] per frame: %.1f writer draws hoisted (%.0f points), %.1f repeats served, %.2f fell back; morph: %.1f hoisted, "
+                "%.2f upload barriers, %.2f kept (read earlier in the submission)\n",
+                (double)(gw_stat_draws - d0) / (f - f0), (double)(gw_stat_points - p0) / (f - f0),
+                (double)(gw_stat_dedup - q0) / (f - f0), (double)(gw_stat_fallback - b0) / (f - f0),
+                (double)(gw_stat_morph - m0) / (f - f0), (double)(gw_stat_ubar - u0) / (f - f0), (double)(gw_stat_war - w0) / (f - f0));
+        m0 = gw_stat_morph; u0 = gw_stat_ubar; w0 = gw_stat_war;
+        LOG("[skin] fallbacks by reason: %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu\n", (unsigned long long)gw_fb[0], (unsigned long long)gw_fb[1], (unsigned long long)gw_fb[2], (unsigned long long)gw_fb[3], (unsigned long long)gw_fb[4], (unsigned long long)gw_fb[5], (unsigned long long)gw_fb[6], (unsigned long long)gw_fb[7], (unsigned long long)gw_fb[8], (unsigned long long)gw_fb[9]);
+        f0 = f; d0 = gw_stat_draws; p0 = gw_stat_points; q0 = gw_stat_dedup; b0 = gw_stat_fallback;
+    }
+    return true;
+}
+
 static void draw(CmdRec *r, bool indexed) {
     PROF_T0();
     NvnTexture *thumb = NULL;
@@ -9904,7 +10420,7 @@ static void draw_(CmdRec *r, bool indexed) {
     static int fast_on = -1;
     if (__builtin_expect(fast_on < 0, 0)) {
         const char *e = getenv("XCDE_FAST_DRAW");
-        fast_on = (!e || atoi(e) != 0) ? 1 : 0;
+        fast_on = (!e || atoi(e) != 0) ? 1 : 0;  // (XCDE_NO_CHARS: skipped draws never become the fast path's program)
     }
     if (__builtin_expect(fast_on && fast_ok && fast_gen == g_fast_gen && in_pass && !st.rt_dirty &&
                          !pass_is_discard && pass_seq_no == fast_pass_seq && indexed == fast_indexed &&
@@ -10017,12 +10533,16 @@ static void draw_(CmdRec *r, bool indexed) {
                               (unsigned long long)st.program->stages[1].code_addr, (unsigned long long)st.program->stages[0].code_addr, 10);
         SKIPPED(); return;
     }
+    if (__builtin_expect(nochars_on(), 0) && nochars_skip(pr, r)) { SKIPPED(); return; }
+    if (pr->point_writer != WRITER_UNKNOWN && gw_on() && gw_draw(pr, r, indexed, mode)) { stat_draws++; return; }  // (T-SKIN-HOIST)
     if (__builtin_expect(pr->cpu_writer != NULL, 0)) {  // (T-CPU-WRITERS)
         uint64_t t0 = plat_now_ns();
         bool done = cw_draw(pr, r, indexed, mode);
         cw_ns_total += plat_now_ns() - t0;
         if (done) { stat_draws++; return; }
     }
+    if (pr->vi->uses_gmem_store && !st.xfb_on) gw_note_gpu_store();  // (T-SKIN-HOIST: what hoisted writers must not read)
+    gw_note_main_reads();  // (T-MORPH-HOIST)
     // [XCDE] T186: the Link's Awakening recomp's per-draw hooks (mirror mode, pot / bottle / heart tints, the pets
     // item cursor, widescreen backdrop detection) ran here on every draw; XCDE has none of them. The fragment
     // program hash is computed only for the debug switches that use it.
@@ -12516,6 +13036,7 @@ static void exec_list(uint64_t handle, int depth) {
             // overlapped on the GPU: exploded hair and cloth, run-to-run differences (T124). The next draw starts a
             // new pass, which begins with a full barrier. (bits 0: the list-start marker of BeginRecording)
             if (g_debug_frame) LOG("[barrier] (pass %d) bits %#x in_pass %d\n", debug_pass_no, (unsigned)r->x[0], (int)in_pass);
+            if (nochars_mode == 3 && renderer_present_count() == 9500) LOG("[nochars] b %#x\n", (unsigned)r->x[0]);
             if ((uint32_t)r->x[0]) {
                 uint32_t bits = (uint32_t)r->x[0];
                 if (prof) {
@@ -12532,7 +13053,16 @@ static void exec_list(uint64_t handle, int depth) {
                 }
                 static int bar_filter = -1;
                 if (bar_filter < 0) { const char *e = getenv("XCDE_BARRIER_FILTER"); bar_filter = !e || atoi(e) != 0; }
-                if (!bar_filter || (bits & ~0x7u) != 0 || mem_wr != 0) {
+                // [XCDE] T-SKIN-BARRIER: the game's barriers around a skinning writer (0x1 before it, 0x21 = order primitives
+                // + invalidate shader caches after it) order the writer's GPU stores against the draws that read them.
+                // When the writers since the last barrier ran on the CPU (T-CPU-WRITERS) and nothing on the GPU wrote guest
+                // memory, there is nothing for it to order: the snapshots are written before the submission. The pass
+                // stays open, so the character draws join the pass instead of one pass per mesh. XCDE_CW_BARRIER=0: off.
+                static int skin_bar = -1;
+                if (skin_bar < 0) { const char *e = getenv("XCDE_CW_BARRIER"); skin_bar = !e || atoi(e) != 0; }
+                bool cpu_only = skin_bar && cw_since_barrier && (bits & ~0x21u) == 0 && mem_wr == 0;
+                cw_since_barrier = false;
+                if (!cpu_only && (!bar_filter || (bits & ~0x7u) != 0 || mem_wr != 0)) {
                     flush_pending_clear();
                     if (in_pass) { vk_end_pass(); st.rt_dirty = true; pass_untracked = !(mem_track_mode() & 2); }  // (T162: tracked)
                 }
@@ -12686,6 +13216,7 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         case CMD_UPDATE_UNIFORM_BUFFER:
             watch_mem_note("inline uniform update", r->x[0] + r->x[2], r->x[3]);
+            cw_ndone = 0;  // (T-SKIN-ONCE: a writer's inputs may have changed in place)
             xsh_retire_overlaps(r->x[0] + r->x[2], r->x[3]);
             memcpy((void *)(uintptr_t)(r->x[0] + r->x[2]), x, r->x[3]);
             guest_copy_flush();  // (cbuf copies shared within the submission are stale now)
