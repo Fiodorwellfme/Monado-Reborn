@@ -1169,6 +1169,34 @@ PATCHES[0x700062fa60] = Patch(0xbd784a60, _cloud_dt_scale, 'GH-179',
                               'ldr s0, [x19, #0x3848] -> scale CloudManager dt by Scene+0x37e0 (UpdateInfo+0xc)')
 
 
+# [XCDE] Rain and cloud-shadow scroll speed above 30 FPS (same bug class as GH-179).
+# The scene draw (f_7000631f30, under f_700061bd80) resets Scene+0x3840 to
+# Scene+0x37d4 * Scene+0x3844 - one 30 Hz frame per presented frame, without the
+# per-view elapsed-frames factor Scene+0x37e0 that f_7000631a20 applies during the
+# update. Only two draw-time code paths read it, and both integrate it into a phase:
+#   - f_7000693020 (rain: gTRainDrop / gTRainDepth / gTRainNormal) advances the three
+#     rain layer phases at +0x28/+0x2c/+0x30 by Scene+0x3840 / 30 * speed (+0x3d4);
+#   - f_7000694ac0 (full-screen shadow, gTCloudShadow) adds Scene+0x3840 * the
+#     shadowCloudScrollSpeed vector to the cloud-shadow offset at 0x70012d3440.
+# So at 60 fps the rain fell (and cloud shadows drifted) at 2x, at 120 fps 4x. Multiply
+# the load by Scene+0x37e0: bit-identical at 30 fps (1.0f), still 0 when paused.
+def _scene_step_dt_scaled(scene_reg, dst):
+    def emit(gen, addr):
+        return (f'{{ uint64_t scn_ = c->x[{scene_reg}]; '
+                'uint32_t step_bits_ = LD32(scn_ + 0x3840ull), dt_bits_ = LD32(scn_ + 0x37e0ull), out_bits_; '
+                'float step_, dt_, out_; '
+                'memcpy(&step_, &step_bits_, 4); memcpy(&dt_, &dt_bits_, 4); '
+                'out_ = step_ * dt_; memcpy(&out_bits_, &out_, 4); '
+                f'c->v[{dst}] = out_bits_; }}')
+    return emit
+
+
+PATCHES[0x70006938a4] = Patch(0xbd784106, _scene_step_dt_scaled(8, 6), 'T-RAIN-SPEED',
+                              'ldr s6, [x8, #0x3840] -> rain layer scroll step scaled by Scene+0x37e0')
+PATCHES[0x70006959dc] = Patch(0xbd784101, _scene_step_dt_scaled(8, 1), 'T-RAIN-SPEED',
+                              'ldr s1, [x8, #0x3840] -> cloud-shadow scroll step scaled by Scene+0x37e0')
+
+
 # Native C replacements for hot math/culling kernels (runtime/hle/collision_bvh.c)
 PATCHES[0x70006f5460] = Patch(
     0xb9400828,
