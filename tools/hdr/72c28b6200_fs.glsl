@@ -1,5 +1,7 @@
 #version 460
 // MONADO_HDR_COMBINED
+// PsychoV35 / scene mapper adapted from RenoDX (https://github.com/clshortfuse/renodx @ 59bd6f6),
+// Copyright (C) 2026 Carlos Lopez, MIT license; via NX2navi. See NOTICE.md (HDR tone mapping).
 
 // The runtime appends this HDR entry point to the translated SDR LUT shader.
 layout(std140, set = 1, binding = 21) uniform HDRSettings {
