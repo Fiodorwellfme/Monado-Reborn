@@ -799,12 +799,12 @@ VkImageView tmp_upscale(VkCommandBuffer cb, TexBackend *color, VkImageView color
         ok = fsr4_record(&f);
     } else if (use_dlss()) {
         extern bool dlss_evaluate(VkCommandBuffer cb, const TexBackend *color, const TexBackend *mv, const TexBackend *depth,
-                                  const TexBackend *out, const TexBackend *hud, const float jitter[2], bool reset, const TmpCamera *cam,
+                                  const TexBackend *out, const TexBackend *hud, const float jitter[2], bool reset, bool hdr_input, const TmpCamera *cam,
                                   const double reproj[16]);
         // [XCDE] T260: img[5] = the reactive mask (moving pixels, see tmp_prep.frag): DLSS's "bias current colour" hint
         vkq_drain();
         ok = dlss_evaluate(cb, &img[0].b, &img[1].b, &img[2].b, &img[3].b, env_int("XCDE_TMP_NO_REACTIVE") ? NULL : &img[5].b, jit_out, reset,
-                           cam, reproj);
+                           pq, cam, reproj);
     } else if (ffx_load() && fsr_context(ow, oh, lin)) {
 #ifdef __linux__
         // [XCDE] T-LINUX-FSR3: the SDK rotates its transient descriptors / constant buffers through four frames
