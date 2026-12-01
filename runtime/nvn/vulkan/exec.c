@@ -641,9 +641,11 @@ static void cq_resolve(int i) {  // (cq_lock held) submission slot i is done: it
 typedef struct { uint64_t *out; uint32_t from, to; } OccRep;
 typedef struct { VkQueryPool pool; uint32_t n, nrep; uint64_t seq; OccRep rep[OQ_REPORTS]; } OccQ;
 static OccQ oq[SUBS];
-static bool oq_counting;  // a samples counter was reset (counting continues past reports)
+static bool oq_counting;  // a samples counter was reset in this submission (counting continues past reports)
+static bool oq_skipped;   // a draw was skipped while counting (leave the report OQ_VISIBLE instead of 0)
 static int oq_open = -1;  // the query open in the current render pass
 static int oq_slot = -1;  // submission slot of the reset
+static uint64_t oq_seq;   // submission sequence of the reset (prevents ring-slot wraparound aliasing)
 static uint32_t oq_from;  // its first segment
 static uint64_t stat_occ_reports, stat_occ_hidden;
 
@@ -658,15 +660,7 @@ static bool oq_enabled(void) {
         } else if (diag_deterministic()) {
             on = false;  // (T029: GPU results must not steer the game; captures stay comparable)
         } else {
-            // [XCDE][FSR3] GitHub #14 (user's Ryzen 5 Pro 5650U, Vega iGPU): the visibility counters (this file, T139)
-            // resolve late on a slow GPU while FSR 3 lengthens the frame: the game reads the counter before our
-            // resolve lands or with an unlucky partial result and culls large ground chunks for a while ("the floor
-            // disappears and comes back", all resolutions, not on dedicated GPUs; measured with the FSR3-diagnostics
-            // bat: FSR 3 OFF = fine, occlusion OFF = fine, FSR 3 ON with occlusion OFF = fine). Automatic (the
-            // default): occlusion culling stays ON on dedicated GPUs; an AMD integrated card starts with it off,
-            // overridable there from the GPU/Vulkan menu or xcde.ini occlusion = on/off.
-            on = !(g_vk.props.vendorID == 0x1002 && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
-            if (!on) LOG("[occlusion] AMD integrated GPU: sample counters off (the floor-vanishing class of bug; the GPU/Vulkan menu turns it back on)\n");
+            on = true;
         }
     }
     return on;
@@ -689,6 +683,7 @@ static void oq_resolve(int i) {  // (cq_lock held) slot i is done: each report g
     static uint64_t r[OQ_MAX];
     if (q->nrep && q->n && vkGetQueryPoolResults(g_vk.dev, q->pool, 0, q->n, sizeof(uint64_t) * q->n, r, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
         for (uint32_t k = 0; k < q->nrep; k++) {
+            if (!q->rep[k].out || q->rep[k].from >= q->rep[k].to) continue;
             uint64_t sum = 0;
             for (uint32_t s = q->rep[k].from; s < q->rep[k].to; s++) sum += r[s];
             q->rep[k].out[0] = sum;
@@ -1039,6 +1034,10 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     submit_seq++;
     cur_sub = (cur_sub + 1) % SUBS;
     pthread_mutex_unlock(&seq_lock);
+    oq_counting = false;
+    oq_skipped = false;
+    oq_slot = -1;
+    oq_seq = 0;
     stat_flushes++;
     cum_submits++;
     ring_retire();
@@ -1521,11 +1520,6 @@ static bool wait_ready(_Atomic int *state, void *arg) {
 // workers keep building them and they appear a few frames later. XCDE_PIPE_WAIT_MS=0 gives the old behaviour.
 uint64_t renderer_present_count(void);
 static uint64_t pb_frame, pb_used_ns;
-// [AMD-IGPU-FIX] Three fragment shaders (hashes 53329ef60c533b43, 36580ad1389195c3 -> small 224..360 targets, ~80-120 ms
-// each, and 071492ad778cf10c -> a 1208x680 target, ~1000 ms) are each drawn as a single 36-vertex box (volume effects, only
-// in some areas). On AMD integrated GPUs (Ryzen Vega, Beelink EQR5) they cost ~1.2-1.4 us per pixel and dropped the game
-// from 30 fps to 5 fps or even 0.4 fps (GPU profiles). Skipping them restored 30 fps and the missing effects were not
-// noticeable. Off for everything that is not an AMD integrated GPU. XCDE_AMD_KEEP_HEAVY=1 draws them anyway.
 // [FIX-TEX] Una textura nula, vacia o de un tipo que el shader no puede leer se sustituye por una textura "dummy". Antes solo se
 // avisaba con XCDE_GLITCH_WATCH=1; ahora cada combinacion distinta (shader + ranura) queda en last_game.log una vez, para
 // saber que shader dibuja con texturas sustitutas. Cuesta una busqueda en una tabla de 128 entradas, solo en ese caso raro.
@@ -1611,14 +1605,6 @@ static bool hunt_draw(uint64_t h) {
     return hunt_target && h == hunt_target;
 }
 
-static int amd_igpu_heavy_skip(void) {
-    static int v = -1;
-    if (v < 0) {
-        const char *e = getenv("XCDE_AMD_KEEP_HEAVY");
-        v = !(e ? atoi(e) : g_settings.gpu_keep_heavy) && g_vk.props.vendorID == 0x1002 && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-    }
-    return v;
-}
 static uint64_t pipe_wait_budget_ns(void) {
     static int64_t lim_ms = -1;
     if (lim_ms < 0) {
@@ -6550,7 +6536,7 @@ static VkExtent2D feedback_extent(Prog *program, int stage, int slot, const NvnT
 //    until the next guest visibility boundary (feedback_visibility: barrier, storage-image write, host upload). The
 //    previous "one copy per texture and frame" reuse ignored writes in between and could bind stale pixels;
 //  - depth, vertex-stage reads, storage-bound images and devices without the extension: copies, as before.
-// XCDE_FEEDBACK_CACHE=0: no cached copies (native reads only). LARECOMP_FEEDBACK_DIRECT=0 or amd_fix = on: copies only.
+// XCDE_FEEDBACK_CACHE=0: no cached copies (native reads only). LARECOMP_FEEDBACK_DIRECT=0: copies only.
 static bool copy_barrier_full(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("XCDE_COPY_BARRIER_FULL"); on = e && atoi(e) != 0; }
@@ -6603,9 +6589,8 @@ static bool resolve_feedback(Prog *pr, NvnTexture **out_tex) {
             static int direct = -1;  // 1: native feedback layout allowed for colour; 0: copies only
             if (direct < 0) {
                 const char *e = getenv("LARECOMP_FEEDBACK_DIRECT");
-                if (e) direct = atoi(e) != 0;                            // diagnostics: env wins
-                else direct = g_settings.amd_fix != AMD_FIX_ON;          // amd_fix = on: copies on every draw that reads back
-                LOG("[vk] colour attachment feedback: %s\n", !direct ? "copies (amd_fix = on / LARECOMP_FEEDBACK_DIRECT=0)" :
+                direct = e ? atoi(e) != 0 : 1;
+                LOG("[vk] colour attachment feedback: %s\n", !direct ? "copies (LARECOMP_FEEDBACK_DIRECT=0)" :
                     g_vk.feedback_loop ? "native feedback layout" : "copies (no VK_EXT_attachment_feedback_loop_layout)");
             }
             bool storage_bound = false;
@@ -11110,6 +11095,7 @@ static void draw_(CmdRec *r, bool indexed) {
         static int nlog_;
         if ((nlog_++ & 255) == 0) LOG("[vk] program not ready: %s state %d fs %llx vs %llx""%c", pr ? "present" : "NULL", pr ? (int)atomic_load(&pr->state) : -1,
                               (unsigned long long)st.program->stages[1].code_addr, (unsigned long long)st.program->stages[0].code_addr, 10);
+        if (oq_counting) oq_skipped = true;
         SKIPPED(); return;
     }
     if (__builtin_expect(nochars_on(), 0) && nochars_skip(pr, r)) { SKIPPED(); return; }
@@ -11126,7 +11112,7 @@ static void draw_(CmdRec *r, bool indexed) {
     // item cursor, widescreen backdrop detection) ran here on every draw; XCDE has none of them. The fragment
     // program hash is computed only for the debug switches that use it.
     static int fsh = -1;
-    if (fsh < 0) fsh = getenv("LARECOMP_SKIP_FSHASH") || getenv("LARECOMP_LOG_FSHASH") || getenv("XCDE_WATCH_FS") || ct_on() || amd_igpu_heavy_skip() || hunt_on() || getenv("XCDE_DUMP_FS_HASH") || getenv("XCDE_BLUE_FIX");
+    if (fsh < 0) fsh = getenv("LARECOMP_SKIP_FSHASH") || getenv("LARECOMP_LOG_FSHASH") || getenv("XCDE_WATCH_FS") || ct_on() || hunt_on() || getenv("XCDE_DUMP_FS_HASH") || getenv("XCDE_BLUE_FIX");
     if (fsh || g_settings.dof_off) {  // (depth of field: the F1 menu turns it off and on while playing)
         static uint64_t last_fs, last_hash;
         uint64_t fs = st.program->stages[1].code_addr;
@@ -11139,12 +11125,6 @@ static void draw_(CmdRec *r, bool indexed) {
             for (const char *p = getenv("LARECOMP_SKIP_FSHASH"); p && *p && g_nskipfs < 64;) {
                 g_skipfs[g_nskipfs++] = strtoull(p, (char **)&p, 16);
                 while (*p == ',') p++;
-            }
-            // [AMD-IGPU-FIX] heavy volume effect: see amd_igpu_heavy_skip()
-            if (amd_igpu_heavy_skip()) {
-                static const uint64_t heavy[] = { 0x53329ef60c533b43ull, 0x36580ad1389195c3ull, 0x071492ad778cf10cull };
-                for (size_t h = 0; h < sizeof heavy / sizeof heavy[0] && g_nskipfs < 64; h++) g_skipfs[g_nskipfs++] = heavy[h];
-                LOG("[vk] AMD integrated GPU: %d heavy volume-effect fragment shaders skipped (XCDE_AMD_KEEP_HEAVY=1 keeps them)%c", (int)(sizeof heavy / sizeof heavy[0]), 10);
             }
             hunt_load_file();
         }
@@ -11795,6 +11775,7 @@ static void draw_(CmdRec *r, bool indexed) {
     if (!pp_ok) {
         static int nlog2_;
         if (nlog2_++ < 8) LOG("[vk] pipeline not ready: state %d""%c", (int)atomic_load(&pp->state), 10);
+        if (oq_counting) oq_skipped = true;
         SKIPPED(); return;
     }
     if (indexed) cliff_batch_pending = cliff_batch_try(r, pr);  // [XCDE] T-CLIFF-BATCH (generalized)
@@ -13620,7 +13601,9 @@ static void exec_list(uint64_t handle, int depth) {
                 VkCommandBuffer cb = vk_cmd();
                 oq_end(cb);
                 oq_counting = true;
+                oq_skipped = false;
                 oq_slot = cur_sub;
+                oq_seq = subs[cur_sub].seq;
                 oq_from = oq[cur_sub].n;
                 if (in_pass) oq_begin(cb);
             }
@@ -13843,13 +13826,24 @@ static void exec_list(uint64_t handle, int depth) {
             if (type == 1) {  // [XCDE] T137 / T139: samples passed - "visible" until the queries are resolved (oq_resolve)
                 out[0] = OQ_VISIBLE;
                 out[1] = ns_to_gpu_ticks(diag_deterministic() ? kernel_vnow(0) : plat_now_ns());  // (not a frame-timing pair)
-                if (oq_enabled() && oq_counting && oq_slot == cur_sub) {
+                if (oq_enabled()) {
+                    // Supersede any stale pending report from an earlier submission targeting the same guest slot.
+                    pthread_mutex_lock(&cq_lock);
+                    for (int s = 0; s < SUBS; s++) {
+                        if (s == cur_sub) continue;
+                        for (uint32_t k = 0; k < oq[s].nrep; k++)
+                            if (oq[s].rep[k].out == out) oq[s].rep[k].out = NULL;
+                    }
+                    pthread_mutex_unlock(&cq_lock);
+                }
+                if (oq_enabled() && oq_counting && oq_slot == cur_sub && oq_seq == subs[cur_sub].seq && !oq_skipped) {
                     VkCommandBuffer cb = vk_cmd();
                     bool reopen = oq_open >= 0;
                     oq_end(cb);  // (the segment so far counts; counting goes on in a new one)
                     OccQ *q = &oq[cur_sub];
                     pthread_mutex_lock(&cq_lock);
-                    if (q->pool && q->nrep < OQ_REPORTS && q->n < OQ_MAX) q->rep[q->nrep++] = (OccRep){out, oq_from, q->n};
+                    if (q->pool && q->nrep < OQ_REPORTS && q->n < OQ_MAX && oq_from < q->n)
+                        q->rep[q->nrep++] = (OccRep){out, oq_from, q->n};
                     pthread_mutex_unlock(&cq_lock);
                     if (reopen) oq_begin(cb);
                 }
@@ -14040,24 +14034,15 @@ static void *rq_worker(void *arg) {
 // [XCDE] decided and started once, whichever game thread asks first: an unguarded "on < 0" let two first callers start
 // two render workers (LASRecomp bd76094: two render threads on one queue = a driver deadlock, a boot hang with no log)
 static bool g_async_on;
-// [XCDE] issue #25: 1 = session_fix auto turns the async worker off for every GPU.
-// 0 = auto leaves everything as it was; the launcher/menu toggle still works.
-// Left at 0: the v9 workaround no longer fixes v11 (pityooka) and costs ~20-25 %.
-#define SESSION_FIX_AUTO_ON 0
-static bool session_safe(void) {
-    if (g_settings.session_fix == SESSION_FIX_ON) return true;
-    if (g_settings.session_fix == SESSION_FIX_OFF) return false;
-    return SESSION_FIX_AUTO_ON != 0;
-}
 static void backend_async_init(void) {
     const char *e = getenv("XCDE_ASYNC_RENDER");
-    bool want = e ? atoi(e) != 0 : !session_safe();   // env wins: XCDE_ASYNC_RENDER=1 beats session_fix = on
+    bool want = !e || atoi(e) != 0;
     g_async_on = !diag_deterministic() && want;
     if (g_async_on) {
         pthread_t th;
         pthread_create(&th, NULL, rq_worker, NULL);
         LOG("[vk] async render worker on\n");
-    } else LOG("[vk] async render worker off (session_fix)\n");
+    } else LOG("[vk] async render worker off\n");
 }
 bool backend_async(void) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;

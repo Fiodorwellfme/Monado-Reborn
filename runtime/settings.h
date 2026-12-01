@@ -36,13 +36,6 @@ enum { LANG_AUTO = 0, N_LANGUAGES = 14 };
 enum { GPU_PROFILE_AUTO = 0, GPU_PROFILE_COMPATIBILITY = 1 };
 enum { GPU_GPL_AUTO = -1, GPU_GPL_OFF = 0, GPU_GPL_ON = 1 };
 enum { OCCL_AUTO = -1, OCCL_OFF = 0, OCCL_ON = 1 };  // [XCDE] occlusion-culling override (see oq_enabled, exec.c)
-// [XCDE] issue #7: AMD RDNA 3 1-2 px multicoloured dots (the game samples the render target
-// it is writing; snapshots are the path the RDNA 3 driver handles correctly).
-// auto = on for AMD RDNA 3 (Navi 31/32/33 and Phoenix iGPUs), off everywhere else.
-enum { AMD_FIX_AUTO = -1, AMD_FIX_OFF = 0, AMD_FIX_ON = 1 };
-// [XCDE] issue #25: long-session corruption. auto = off (SESSION_FIX_AUTO_ON 0 in exec.c): the async
-// worker stays on as today; on/off override from xcde.ini / launcher / the in-game menu.
-enum { SESSION_FIX_AUTO = -1, SESSION_FIX_OFF = 0, SESSION_FIX_ON = 1 };
 extern const char *const g_language_codes[N_LANGUAGES];  // what the game is told: "ja", "en-US", "es", ...
 extern const char *const g_language_names[N_LANGUAGES];  // for the menu ("Auto", "Japanese", ..., "Spanish")
 enum { FPS_OVERLAY_DETAILED = 0, FPS_OVERLAY_SIMPLE = 1 };  // [XCDE] GitHub #39
@@ -119,12 +112,9 @@ typedef struct {
     int quality_preset;   // T259: balanced/performance/potato/custom, applied explicitly by either UI
     int dynamic_min_height, dynamic_max_height; // 0: legacy window-relative limits; otherwise absolute pixel heights
     unsigned effects_off; // T259: opt-in cosmetic switches, original game files are never changed
-    bool gpu_keep_heavy; // restore the three expensive AMD volume-effect shaders (restart)
     int gpu_profile;     // GPU_PROFILE_*; compatibility disables optional pipeline-library, host-import and frame-generation paths
     int gpu_gpl;         // GPU_GPL_*; explicit graphics-pipeline-library override, restart required
-    int occlusion;       // OCCL_*; occlusion-culling override (restart): auto = off on AMD iGPUs, GitHub #14
-    int amd_fix;         // AMD_FIX_*; RDNA 3 glitch mitigation (restart), GitHub #7
-    int session_fix;     // SESSION_FIX_*; no async render worker (restart), GitHub #25
+    int occlusion;       // OCCL_*; occlusion-culling override (restart): auto = on, GitHub #14
     int grass_lod;       // [XCDE] GRASS_*: grass draw distance, applied on the next guest foliage pass (no restart)
     GraphicsOptions graphics;  // [XCDE] T-GRAPHICS-SCALABILITY: 0 = original everywhere; most apply live
     bool gpu_memory_budget; // use VK_EXT_memory_budget when exposed; informational allocator support

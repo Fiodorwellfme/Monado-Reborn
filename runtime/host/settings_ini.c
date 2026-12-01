@@ -21,7 +21,7 @@ const char *const g_language_codes[N_LANGUAGES] = {"", "ja", "en-US", "fr", "de"
 const char *const g_language_names[N_LANGUAGES] = {"Auto", "Japanese", "English", "French", "German", "Italian", "Spanish",
                                                    "Chinese", "Korean", "Dutch", "Portuguese", "Russian",
                                                    "Chinese (Simplified)", "Chinese (Traditional)"};
-Settings g_settings = {.fps = 30, .fps_overlay = true, .upscaler_auto = true, .volume = 1.0f, .display_index = -1, .hotkey_menu = XCDE_KEY_F1, .menu_pad_combo = true, .hotkey_party = XCDE_KEY_F2, .hotkey_screenshot = XCDE_KEY_F12, .hotkey_hud = XCDE_KEY_F4, .movie_audio = true, .res_mode = RES_MATCH, .upscaler = UPSCALE_FSR1, .upscale_quality = UQ_QUALITY, .upscale_sharpness = -1.0f, .game_blur = false, .taa_off = true, .vsync = true, .ui_lang = 1, .gpu_index = -1, .gpu_profile = GPU_PROFILE_AUTO, .gpu_gpl = GPU_GPL_AUTO, .occlusion = OCCL_AUTO, .amd_fix = AMD_FIX_AUTO, .session_fix = SESSION_FIX_AUTO, .gpu_memory_budget = true, .input_rumble = true, .grass_lod = GRASS_DEFAULT, .run_speed = 1.0f, .ui_scale = 100,
+Settings g_settings = {.fps = 30, .fps_overlay = true, .upscaler_auto = true, .volume = 1.0f, .display_index = -1, .hotkey_menu = XCDE_KEY_F1, .menu_pad_combo = true, .hotkey_party = XCDE_KEY_F2, .hotkey_screenshot = XCDE_KEY_F12, .hotkey_hud = XCDE_KEY_F4, .movie_audio = true, .res_mode = RES_MATCH, .upscaler = UPSCALE_FSR1, .upscale_quality = UQ_QUALITY, .upscale_sharpness = -1.0f, .game_blur = false, .taa_off = true, .vsync = true, .ui_lang = 1, .gpu_index = -1, .gpu_profile = GPU_PROFILE_AUTO, .gpu_gpl = GPU_GPL_AUTO, .occlusion = OCCL_AUTO, .gpu_memory_budget = true, .input_rumble = true, .grass_lod = GRASS_DEFAULT, .run_speed = 1.0f, .ui_scale = 100,
     .cheat_damage_dealt_percent = 100, .cheat_damage_received_percent = 100, .cheat_exp_percent = 100, .cheat_ap_percent = 100,
     .cheat_sp_percent = 100, .cheat_gold_percent = 100, .cheat_enemy_health_percent = 100, .save_slots_99 = true,
     .graphics = {.value = {[GFX_SHADOW_MASK] = 1, [GFX_MOTION_BLUR] = 1}}};
@@ -171,12 +171,9 @@ void settings_load(void) {
         else if (!strcmp(k, "dynamic_min_height")) g_settings.dynamic_min_height = atoi(v);
         else if (!strcmp(k, "dynamic_max_height")) g_settings.dynamic_max_height = atoi(v);
         else if (!strcmp(k, "effects_off")) g_settings.effects_off = (unsigned)strtoul(v, NULL, 10) & 31u;
-        else if (!strcmp(k, "gpu_keep_heavy")) g_settings.gpu_keep_heavy = atoi(v) != 0;
         else if (!strcmp(k, "gpu_profile")) g_settings.gpu_profile = !strcmp(v, "compatibility") ? GPU_PROFILE_COMPATIBILITY : GPU_PROFILE_AUTO;
         else if (!strcmp(k, "gpu_gpl")) g_settings.gpu_gpl = !strcmp(v, "on") ? GPU_GPL_ON : !strcmp(v, "off") ? GPU_GPL_OFF : GPU_GPL_AUTO;
         else if (!strcmp(k, "occlusion")) g_settings.occlusion = !strcmp(v, "on") ? OCCL_ON : !strcmp(v, "off") ? OCCL_OFF : OCCL_AUTO;
-        else if (!strcmp(k, "amd_fix")) g_settings.amd_fix = !strcmp(v, "on") ? AMD_FIX_ON : !strcmp(v, "off") ? AMD_FIX_OFF : AMD_FIX_AUTO;
-        else if (!strcmp(k, "session_fix")) g_settings.session_fix = !strcmp(v, "on") ? SESSION_FIX_ON : !strcmp(v, "off") ? SESSION_FIX_OFF : SESSION_FIX_AUTO;
         else if (!strcmp(k, "gpu_memory_budget")) g_settings.gpu_memory_budget = atoi(v) != 0;
         else if (!strcmp(k, "rumble")) g_settings.input_rumble = atoi(v) != 0;
         else if (!strcmp(k, "grass_lod")) g_settings.grass_lod = grass_lod_parse(v);  // [XCDE]
@@ -270,12 +267,10 @@ void settings_save(void) {
     fprintf(f, "launcher_lang = %s\n", g_settings.ui_lang ? "en" : "es");  // (the launcher's key: kept when the game saves)
     fprintf(f, "skip_launcher = %d\n", g_settings.skip_launcher);
     fprintf(f, "cutscenes = %s\n", g_settings.cutscene_mode == 1 ? "30" : g_settings.cutscene_mode == 2 ? "30fg" : "same");
-    fprintf(f, "gpu_index = %d\ngpu_profile = %s\ngpu_gpl = %s\nocclusion = %s\namd_fix = %s\nsession_fix = %s\ngpu_memory_budget = %d\n",
+    fprintf(f, "gpu_index = %d\ngpu_profile = %s\ngpu_gpl = %s\nocclusion = %s\ngpu_memory_budget = %d\n",
             g_settings.gpu_index, g_settings.gpu_profile == GPU_PROFILE_COMPATIBILITY ? "compatibility" : "auto",
             g_settings.gpu_gpl == GPU_GPL_ON ? "on" : g_settings.gpu_gpl == GPU_GPL_OFF ? "off" : "auto",
             g_settings.occlusion == OCCL_ON ? "on" : g_settings.occlusion == OCCL_OFF ? "off" : "auto",
-            g_settings.amd_fix == AMD_FIX_ON ? "on" : g_settings.amd_fix == AMD_FIX_OFF ? "off" : "auto",
-            g_settings.session_fix == SESSION_FIX_ON ? "on" : g_settings.session_fix == SESSION_FIX_OFF ? "off" : "auto",
             g_settings.gpu_memory_budget);
     fprintf(f, "rumble = %d\n", g_settings.input_rumble);
     fprintf(f, "grass_lod = %s\n", grass_lod_ini[grass_lod_valid(g_settings.grass_lod)]);  // [XCDE]
@@ -296,8 +291,8 @@ void settings_save(void) {
     fprintf(f, "fps_overlay_style = %s\n", g_settings.fps_overlay_style == FPS_OVERLAY_SIMPLE ? "simple" : "detailed");
     fprintf(f, "fps_overlay_scale = %d\nfps_overlay_position = %s\n", perf_overlay_scale_percent(g_settings.fps_overlay_scale),  // GitHub #147
             perf_overlay_pos_ini[perf_overlay_pos_valid(g_settings.fps_overlay_pos)]);
-    fprintf(f, "gpu_uuid = %s\ngpu_preset = %s\ngpu_keep_heavy = %d\n", g_settings.gpu_uuid,
-            xcde_quality_name(g_settings.quality_preset), g_settings.gpu_keep_heavy);
+    fprintf(f, "gpu_uuid = %s\ngpu_preset = %s\n", g_settings.gpu_uuid,
+            xcde_quality_name(g_settings.quality_preset));
     fprintf(f, "low_memory = %d\ndynamic_min_height = %d\ndynamic_max_height = %d\neffects_off = %u\n",
             g_settings.gpu_performance, g_settings.dynamic_min_height, g_settings.dynamic_max_height, g_settings.effects_off);
     fprintf(f, "volume = %d\naudio_channels = %s\naudio_device = %s\nmute_unfocused = %d\nbg_fps = %d\nmovie_audio = %d\nshow_fps = %d\n",

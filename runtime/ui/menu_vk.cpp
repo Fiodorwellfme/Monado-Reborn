@@ -333,12 +333,8 @@ static const char *const k_en[][2] = {
      "Integrated GPU: system memory is shared; the Vulkan heap size is not dedicated VRAM."},
     {"Selección y compatibilidad (al reiniciar)", "Selection and compatibility (after a restart)"},
     {"Culling por oclusión (al reiniciar)", "Occlusion culling (after a restart)"},
-    {"Fix de parpadeo AMD (al reiniciar)", "AMD flicker fix (after a restart)"},
-    {"Compatibilidad de sesión larga (al reiniciar)", "Long-session compatibility (after a restart)"},
-    {"Automático (AMD integrada: apagada)", "Automatic (AMD integrated: off)"},
-    {"Automático (RDNA 3: activado)", "Automatic (RDNA 3: on)"},
-    {"Automático (desactivado)", "Automatic (off)"},
-    {"Desactivada", "Off"}, {"Desactivado", "Off"}, {"Activada", "On"}, {"Activado", "On"},
+    {"Automático (activada)", "Automatic (on)"},
+    {"Desactivada", "Off"}, {"Activada", "On"},
     {"Salida de audio", "Audio output"},
     {"Automático (5.1 si es compatible)", "Auto (5.1 if supported)"},
     {"Estéreo (2.0)", "Stereo (2.0)"},
@@ -680,10 +676,6 @@ static void ui(void) {
             ImGui::Text(g_settings.ui_lang ? "Active route: Vulkan %u.%u" : "Ruta activa: Vulkan %u.%u",
                         VK_API_VERSION_MAJOR(g_vk.api_version), VK_API_VERSION_MINOR(g_vk.api_version));
             ImGui::TextWrapped("DLSS: %s", dlss_status());
-            ImGui::Checkbox(g_settings.ui_lang ? "Restore heavy AMD volume effects (restart)" : "Restaurar efectos volumétricos AMD (reiniciar)", &g_settings.gpu_keep_heavy);
-            if (g_vk.props.vendorID == 0x1002 && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
-                ImGui::TextWrapped(g_settings.ui_lang ? "Three expensive volume effects are disabled by default on AMD integrated GPUs." :
-                    "Tres efectos volumétricos costosos se desactivan por defecto en las GPU integradas AMD.");
             static const char *profiles[] = {"Automático (recomendado)", "Compatibilidad (desactiva rutas opcionales rápidas)"};
             int profile = g_settings.gpu_profile == GPU_PROFILE_COMPATIBILITY ? 1 : 0;
             if (monado_combo(T("Perfil gráfico"), &profile, TL(profiles, 2).p, 2))
@@ -692,23 +684,11 @@ static void ui(void) {
             int gpl = g_settings.gpu_gpl == GPU_GPL_OFF ? 1 : g_settings.gpu_gpl == GPU_GPL_ON ? 2 : 0;
             if (monado_combo(T("Bibliotecas de pipelines"), &gpl, TL(gpl_modes, 3).p, 3))
                 g_settings.gpu_gpl = gpl == 1 ? GPU_GPL_OFF : gpl == 2 ? GPU_GPL_ON : GPU_GPL_AUTO;
-            // [XCDE][FSR3] GitHub #14: occlusion culling misresolves on AMD integrated GPUs (the floor-vanishing
-            // class of bug, oq_enabled in exec.c); automatic = off there, on elsewhere, overridable from here.
-            static const char *occl_modes[] = {"Automático (AMD integrada: apagada)", "Desactivada", "Activada"};
+            // [XCDE] Occlusion culling override (oq_enabled in exec.c): automatic = on, overridable here.
+            static const char *occl_modes[] = {"Automático (activada)", "Desactivada", "Activada"};
             int occl = g_settings.occlusion == OCCL_OFF ? 1 : g_settings.occlusion == OCCL_ON ? 2 : 0;
             if (monado_combo(T("Culling por oclusión (al reiniciar)"), &occl, TL(occl_modes, 3).p, 3))
                 g_settings.occlusion = occl == 1 ? OCCL_OFF : occl == 2 ? OCCL_ON : OCCL_AUTO;
-            // [XCDE] issue #7: confirmed on RDNA 3 (RX 7800 XT and Ryzen 8600G iGPU); automatic engages the
-            // feedback-snapshot path only there (see LARECOMP_FEEDBACK_DIRECT handling in exec.c).
-            static const char *amd_modes[] = {"Automático (RDNA 3: activado)", "Desactivado", "Activado"};
-            int amdfix = g_settings.amd_fix == AMD_FIX_OFF ? 1 : g_settings.amd_fix == AMD_FIX_ON ? 2 : 0;
-            if (monado_combo(T("Fix de parpadeo AMD (al reiniciar)"), &amdfix, TL(amd_modes, 3).p, 3))
-                g_settings.amd_fix = amdfix == 1 ? AMD_FIX_OFF : amdfix == 2 ? AMD_FIX_ON : AMD_FIX_AUTO;
-            // [XCDE] issue #25: long-session corruption. Conservative mode: no async render worker.
-            static const char *ss_modes[] = {"Automático (desactivado)", "Desactivado", "Activado"};
-            int ssfix = g_settings.session_fix == SESSION_FIX_OFF ? 1 : g_settings.session_fix == SESSION_FIX_ON ? 2 : 0;
-            if (monado_combo(T("Compatibilidad de sesión larga (al reiniciar)"), &ssfix, TL(ss_modes, 3).p, 3))
-                g_settings.session_fix = ssfix == 1 ? SESSION_FIX_OFF : ssfix == 2 ? SESSION_FIX_ON : SESSION_FIX_AUTO;
             ImGui::Checkbox(T("Presupuesto de memoria Vulkan"), &g_settings.gpu_memory_budget);
             ImGui::TextDisabled(T("Estos cambios requieren reiniciar el juego."));
             ImGui::EndTabItem();
