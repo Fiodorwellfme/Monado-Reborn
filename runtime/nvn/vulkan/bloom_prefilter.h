@@ -9,7 +9,7 @@
 // broad highlights, whose taps share similar weights, keep their bloom.
 // [XCDE] T283: Enhanced uses the physical destination footprint at half resolution.
 // XCDE_BLOOM_PREFILTER=0 restores the game's filter, =1 keeps the full footprint without the weighting,
-// =3 keeps the weighting and footprint but uses at most four taps per axis at high render scales.
+// =2 keeps the weighting and full 8x8 footprint, =3 (default) caps at 4x4 taps per axis at high render scales.
 #pragma once
 #define MONADO_BLOOM_PREFILTER_BODY \
     "layout(location=0) in vec4 v0;\n" \
