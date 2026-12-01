@@ -293,23 +293,26 @@ else()
   set(LAUNCHER_FLAGS -O2 ${MARCH} -std=c++17 -D_GNU_SOURCE)
   set(LAUNCHER_LIBS PkgConfig::LAUNCHER_DEPS ${CMAKE_DL_LIBS})
   set(LAUNCHER_LINK_OPTIONS)
-
-  # [XCDE] T-LINUX-FSR3 / T-FSR4-LITE: the optional native upscaler components (their own scripts; a failure only
-  # leaves that upscaler unavailable)
-  option(MONADO_NATIVE_FSR "Build the optional native FSR 3 / FSR 4 Lite components" ON)
-  if(MONADO_NATIVE_FSR)
-    add_custom_target(native_fsr ALL
-      COMMAND bash -c "scripts/build_fsr3_linux.sh || echo 'warning: native FSR 3 not built (see third_party/fsr3_native/README.md)' >&2"
-      COMMAND bash -c "scripts/build_fsr4_linux.sh || echo 'warning: native FSR 4 (fsr4up-vk) not built (needs git, cmake, python3)' >&2"
-      COMMAND bash -c "scripts/build_dlss_linux.sh || echo 'warning: native Linux DLSS not built (run python3 tools/package/setup_linux_dlss.py)' >&2"
-      WORKING_DIRECTORY "${ROOT}" USES_TERMINAL VERBATIM)
-  endif()
 endif()
 
 # A/B builds (docs/guides/PGO.md): put this configuration's executables in another folder than the default one
 set(MONADO_OUT_DIR "" CACHE PATH "Folder for the game executable and launcher (default: build/ or build/linux/)")
 if(MONADO_OUT_DIR)
   set(OUT "${MONADO_OUT_DIR}")
+endif()
+
+if(NOT WIN32)
+  # [XCDE] T-LINUX-FSR3 / T-FSR4-LITE / LINUX-017: the optional native upscaler components (their own scripts; a
+  # failure only leaves that upscaler unavailable). They go beside this configuration's executable (OUT): the runtime
+  # loads them from the executable's folder, so an A/B build in MONADO_OUT_DIR gets its own copies.
+  option(MONADO_NATIVE_FSR "Build the optional native FSR 3 / FSR 4 Lite / DLSS components" ON)
+  if(MONADO_NATIVE_FSR)
+    add_custom_target(native_fsr ALL
+      COMMAND bash -c "scripts/build_fsr3_linux.sh --output '${OUT}/libmonado_fsr3.so' || echo 'warning: native FSR 3 not built (see third_party/fsr3_native/README.md)' >&2"
+      COMMAND bash -c "scripts/build_fsr4_linux.sh --output '${OUT}/amd_fidelityfx_upscaler_vk.so' || echo 'warning: native FSR 4 (fsr4up-vk) not built (needs git, cmake, python3)' >&2"
+      COMMAND bash -c "MONADO_NATIVE_OUT='${OUT}' scripts/build_dlss_linux.sh || echo 'warning: native Linux DLSS not built (run python3 tools/package/setup_linux_dlss.py)' >&2"
+      WORKING_DIRECTORY "${ROOT}" USES_TERMINAL VERBATIM)
+  endif()
 endif()
 
 if(MONADO_RUNTIME_ONLY)
