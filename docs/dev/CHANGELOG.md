@@ -534,3 +534,31 @@ Review follow-ups on the two commits above (the Windows runtime is still not exe
   unprotected save. `copy_tree()` treats read errors and partial writes as failures.
 - Added `tests/native/test_fs_commit.c` (short writes, ENOSPC, failed fsync, journal kept on a failed commit), wired into
   `scripts/native_tests_linux.sh`, `scripts/native_tests.sh` and the Windows validation suite.
+
+
+## 2026-11-29 — T283 Enhanced bloom
+
+- F1 switches live among Off, Original and Enhanced. Existing `bloom = on` settings load as Enhanced.
+- Enhanced starts its own bloom pyramid at half the render width and height and applies normalized 13-tap
+  filtering to each reduction. The overlapping filter uses the design described in
+  [Jorge Jimenez's SIGGRAPH 2014 presentation](https://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare/).
+- Ordinary quarter-resolution targets follow the render scale by default. An explicit
+  `XCDE_QRES_SCALE_CAP` still overrides the default.
+- The Linux CMake release build and local CI passed, along with the focused native graphics-options and
+  shader-signature tests. A deterministic `load_walk.txt` replay on a Radeon RX 7900 XTX (RADV, Vulkan 1.4)
+  compared frames 2079–2081 against base `4e1a943`, with 3840×2160 internal rendering and a 2560×1440
+  capture. The local frame-2080 draw logs showed a first bloom target of 320×180 on the base with its
+  default cap and 1920×1080 with Enhanced and the new default. Both reconstructed bloom at 1920×1080.
+  Local logs and game-derived captures are excluded. Visual jitter reduction and GPU cost remain unmeasured.
+
+## 2026-11-30 — T284 Enhanced bloom falloff
+
+- Enhanced Bloom uses the Original target extent as a reference for its overlapping reductions.
+  Normalized tent sampling at combine and reconstruction retains the guest's level weights and
+  colour processing.
+- Fixed Enhanced tuning uses 300% blur radius, 50% horizontal spread, 50% vertical spread, and
+  200% combine spread. F1 and the launcher expose the existing bloom mode selector.
+- Replayed `tests/routes/load_walk.txt` from the same save in the Clang Release PR build and the
+  prior adjustable build at the fixed values. At frame 2083 (2560×1440, RX 7900 XTX, Mesa RADV
+  26.2.7), mean absolute RGB differences were below 0.005 per channel in 8-bit units. This
+  checks the fixed preset at one field frame. Camera-motion stability was not measured.

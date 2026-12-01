@@ -324,3 +324,17 @@ and `audren:u` always downmixed to a 2-channel SDL stream.
   Stereo 2.0 / Surround 5.1).
 - `tests/native/test_audio_options.c` (new), `tests/native/test_settings_roundtrip.c`, `scripts/native_tests.sh`,
   `scripts/native_tests_linux.sh`, `tests/unit/test_audio_surround.py` (new): native C11 and source-contract coverage.
+
+
+## T283 — Enhanced bloom
+
+- `runtime/nvn/vulkan/exec.c`, `textures.c`, `vk.h`: identify bloom draws and scale their Vulkan targets with
+  the live Enhanced mode. `bloom.h` and `bloom_prefilter.h` provide the filtering, and `precompile_sig.c`
+  includes the shader override in the precompile signature.
+- `runtime/graphics_options.h`, `runtime/hle/graphics.c`, `runtime/ui/quality_controls.h`: preserve packed
+  setting values and publish the live selection to the renderer.
+
+## T284 — Enhanced bloom falloff
+
+- `runtime/nvn/vulkan/bloom.h`, `exec.c`, `textures.c`, and `vk.h` implement the Original reference grid
+  and fixed tuning for Enhanced filtering. Original keeps the guest shader path.

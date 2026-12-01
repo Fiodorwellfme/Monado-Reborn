@@ -31,6 +31,9 @@ uint32_t g_vk_adapter_count;
 static SDL_Window *window;
 static atomic_bool ui_ready;
 static VkDebugUtilsMessengerEXT messenger;
+#ifdef __linux__
+static bool selected_gpu_has_drm;
+#endif
 
 // ================================================================== instance / device
 static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT type,
@@ -285,6 +288,7 @@ static void create_device(void) {
     if (g_vk.host_import) ext[n_ext++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
 #ifdef __linux__
     // [XCDE] T-LINUX-GTT: import the driver-owned guest heap (exec.c gmem_import_dma) instead of a userptr host import
+    selected_gpu_has_drm = has_ext(ep, ne, VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME);
     g_vk.dmabuf_import = has_ext(ep, ne, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
                          has_ext(ep, ne, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
     if (g_vk.dmabuf_import) {
@@ -2037,6 +2041,32 @@ void ui_window_init(void) {
     vk_exec_init();
     vk_shaders_init();
 }
+
+#ifdef __linux__
+void ui_prepare_guest_heap(void) {
+    const char *setting = getenv("XCDE_GPU_BO");
+    if ((setting && !strcmp(setting, "0")) ||
+        g_settings.gpu_profile == GPU_PROFILE_COMPATIBILITY || getenv("LARECOMP_VK_NO_GMEM"))
+        return;
+
+    ui_window_init();
+    if (g_settings.gpu_profile == GPU_PROFILE_COMPATIBILITY || !g_vk.dmabuf_import ||
+        !selected_gpu_has_drm || g_vk.props.vendorID != 0x1002)
+        return;
+
+    VkPhysicalDeviceDrmPropertiesEXT drm = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
+    VkPhysicalDeviceProperties2 props = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drm};
+    vkGetPhysicalDeviceProperties2(g_vk.phys, &props);
+    if (!drm.hasRender || !plat_gpu_heap_prepare((unsigned)drm.renderMajor, (unsigned)drm.renderMinor))
+        return;
+
+    extern bool vk_guest_heap_import(void);
+    if (!vk_guest_heap_import()) {
+        LOG("[vk] selected GPU could not import its driver-owned heap; using anonymous guest memory\n");
+        plat_gpu_heap_discard();
+    }
+}
+#endif
 
 SDL_Window *ui_window(void) { return window; }
 

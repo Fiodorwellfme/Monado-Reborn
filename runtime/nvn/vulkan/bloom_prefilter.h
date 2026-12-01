@@ -7,6 +7,7 @@
 // footprint at any render scale (identical taps at native scale). The default also weights each tap by
 // 1/(1+luma) (Karis average), so one isolated glint cannot dominate its bloom texel ("fireflies") while
 // broad highlights, whose taps share similar weights, keep their bloom.
+// [XCDE] T283: Enhanced uses the physical destination footprint at half resolution.
 // XCDE_BLOOM_PREFILTER=0 restores the game's filter, =1 keeps the full footprint without the weighting,
 // =3 keeps the weighting and footprint but uses at most four taps per axis at high render scales.
 #pragma once
@@ -15,6 +16,7 @@
     "layout(location=0) out vec4 c0;\n" \
     "layout(set=1,binding=1,std140) uniform CB1 { uvec4 cb1[16]; };\n" \
     "layout(set=1,binding=3,std140) uniform CB3 { uvec4 cb3[16]; };\n" \
+    "layout(std140,set=1,binding=18) uniform RScale { vec4 rscale[130]; };\n" \
     "layout(set=1,binding=32) uniform sampler2D t0;\n" \
     "layout(set=1,binding=33) uniform sampler2D t1;\n" \
     "#define K(i,j) uintBitsToFloat(cb3[i][j])\n" \
@@ -24,8 +26,11 @@
     " vec2 ctr=uv+vec2(dot(ox,vec4(0.25)),dot(oy,vec4(0.25)));\n" \
     " vec2 d=0.5*vec2(max(max(ox.x,ox.y),max(ox.z,ox.w))-min(min(ox.x,ox.y),min(ox.z,ox.w)),\n" \
     "                 max(max(oy.x,oy.y),max(oy.z,oy.w))-min(min(oy.x,oy.y),min(oy.z,oy.w)));\n" \
+    " vec2 pixel=abs(vec2(dFdx(uv.x),dFdy(uv.y)));\n" \
+    " bool halfRes=rscale[129].x!=0.0;\n" \
+    " if (halfRes) d=0.25*pixel;\n" \
     " vec2 fp=4.0*d*vec2(textureSize(t0,0));\n" \
-    " ivec2 n=clamp(ivec2(ceil(fp*0.5-0.01)),ivec2(1),ivec2(MAX_TAPS));\n" \
+    " ivec2 n=clamp(ivec2(ceil(fp*0.5-0.01)),ivec2(halfRes ? 2 : 1),ivec2(MAX_TAPS));\n" \
     " vec2 st=4.0*d/vec2(n), o=ctr-2.0*d+0.5*st;\n" \
     " vec4 s0=vec4(0.0), s1=vec4(0.0);\n" \
     " float w0=0.0;\n" \
