@@ -8016,7 +8016,8 @@ static bool menu_blur_vertex_opacity(const CmdRec *draw, float *opacity) {
 // The current UI draw's anchor (guest pixels) from its element box: the clip-space transform at the start of vertex
 // cbuf 3 applied to the vertex positions (attribute 0, two floats) of a small single-instance draw, or to its
 // origin alone (instanced text: the string's start). false: not a 2D UI element, or it covers the frame.
-static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float *ay) {
+static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax, float *ay) {
+    int ntex = fi->ntex;
     if (!st.rt.color[0]) return false;
     float fw = (float)st.rt.color[0]->width, fh = (float)st.rt.color[0]->height;
     uint64_t frame = renderer_present_count();
@@ -8106,6 +8107,17 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
     static uint64_t enemy_plate_frame = UINT64_MAX;
     static float enemy_plate[4];
     const unsigned sprite_w = tex_wh[1][0][0], sprite_h = tex_wh[1][0][1];
+    // Both halves of the bottom HUD strip follow the Arts palette anchor.
+    if (sprite && indexed && r->x[0] == 4 && count == 6 && inst == 1 &&
+        sprite_w == 640 && sprite_h == 80 && (st.color_state[0] & 1) &&
+        st.blend[0][1] == 2 && st.blend[0][2] == 6 && st.blend[0][5] == 1) {
+        NvnTexture *strip = shader_texture_object(1, &fi->tex[0]);
+        if (strip && strip->format == 0x4d) {
+            *ax = 0.5f * fw;
+            *ay = fh;
+            return true;
+        }
+    }
     if (have_box && affinity_portrait_frame == frame && sprite && indexed &&
         r->x[0] == 4 && count == 6 && inst == 1 && sprite_w == 32 && sprite_h == 32 &&
         fabsf(0.5f * (box[0] + box[2]) - affinity_portrait_center[0]) < 1.0f &&
@@ -9552,7 +9564,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 if (n <= 127) wide_ui = (uint8_t)(n | (along_y ? 0x80 : 0));
             }
             // [XCDE] #121: the HUD only - menus are whole-screen layouts and stay as the game draws them
-            if ((ui_s != 1.0f || g_settings.hide_hud) && !ui_menu) ui_s_draw = ui_scale_element(r, indexed, pr->fi->ntex, &ui_s_ax, &ui_s_ay);
+            if ((ui_s != 1.0f || g_settings.hide_hud) && !ui_menu) ui_s_draw = ui_scale_element(r, indexed, pr->fi, &ui_s_ax, &ui_s_ay);
             if (g_settings.hide_hud && !ui_menu && ui_s_draw) return;
             else if (ui_s != 1.0f && g_debug_frame && getenv("XCDE_UI_SCALE_LOG"))
                 LOG("[ui-scale] vs %llx: menu open (not scaled)\n", (unsigned long long)st.program->stages[0].code_addr);
