@@ -18,3 +18,5 @@ Water Ether Deposit frame 15130	Image	System Menu HUD after field split	47633	22
 Expanded minimap frame 3828	Image	Expanded minimap route dots	32713	218		build/pass_3828_218.png	3840x2160
 Expanded minimap frame 3828	Image	Expanded minimap route dots	32774	219		build/pass_3828_219.png	3840x2160
 Expanded minimap frame 3828	Image	Expanded minimap route dots	33116	220		build/pass_3828_220.png	3840x2160
+Monado V2 Affinity Change	Draw	Affinity Change portrait ring	345273	5932		pass_5932.png	1704x960	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	t0 32x32/0x4d @72894af000
+Monado V2 Main Menu frame 12331	Draw	Main Menu opening trim	104679	717		pass_717.png	1280x720	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	t0 368x8/0x4d @728b803000
