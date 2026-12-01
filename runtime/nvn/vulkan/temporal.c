@@ -120,6 +120,7 @@ static bool ffx_load(void) {
 
 static int env_int(const char *k) { const char *e = getenv(k); return e ? atoi(e) : 0; }
 
+static uint32_t fsr4_out_w, fsr4_out_h;  // (post.c: the last reconstruction size; 0 = not presented yet)
 bool tmp_enabled(void) {
     // T250: vendor temporal SDKs use additional 1.3 features. The legacy backend uses spatial scaling.
     if (g_vk.api_version < VK_API_VERSION_1_3) return false;
@@ -137,8 +138,12 @@ bool tmp_enabled(void) {
             if (on == 1) LOG("[tmp] DLSS unavailable: FSR 3 instead\n");
         }
     }
-    return on != 0 && (g_settings.upscaler != UPSCALE_FSR4_LITE || fsr4_available());  // (output size can change: resize)
+    // (output size can change: resize) FSR 4 also needs the reconstruction size post.c presents within its limits:
+    // otherwise the frame takes the spatial path, and the temporal state (HUD split, camera, jitter) must stay off too.
+    return on != 0 && (g_settings.upscaler != UPSCALE_FSR4_LITE ||
+                       (fsr4_available() && (!fsr4_out_w || fsr4_supports_output(fsr4_out_w, fsr4_out_h))));
 }
+void tmp_set_output_size(uint32_t w, uint32_t h) { fsr4_out_w = w; fsr4_out_h = h; }
 static bool use_dlss(void) {
     extern bool dlss_available(void);
     return g_settings.upscaler == UPSCALE_DLSS && dlss_available();

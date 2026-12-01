@@ -14,6 +14,7 @@ typedef struct {
 } TmpCamera;
 
 bool tmp_enabled(void);         // the option is on, a temporal upscaler is usable and this run isn't deterministic
+void tmp_set_output_size(uint32_t w, uint32_t h);  // the reconstruction size this frame (FSR 4 output limits)
 bool tmp_uses_linear_fp16(void);  // true when tmp_upscale inputs/outputs are linear R16G16B16A16_SFLOAT (post.c encodes to sRGB)
 float tmp_lod_bias(void);
 bool tmp_lod_bias_forced(void);
