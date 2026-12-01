@@ -69,3 +69,7 @@ In Save frame 36688, the one-input Menu blurred backdrop produces `pass_854.png`
 ### HDR save thumbnail capture
 
 Save frame 2422 uses the shared post-processing blit `964ede7b65a2ef30` / `67f9fe4b5f734db1` for the four-index capture draw (`last_game.log`, lines 51103–51107). The save trace hash is `b515bb7fd9974090`. Slot 0 samples the 1280×720 PQ scene target after the scene grade, writing a 320×180 RGBA8 thumbnail before guest writeback. For PQ inputs the blit now decodes PQ, converts Rec. 2020 primaries to Rec. 709, and encodes SDR relative to HDR Paper White. Frame 13459 image 020 and frame 13460 image 012 show the slot before and after the thumbnail refresh. Both use the same list display path.
+
+### Windows DLSS and DLAA input encoding
+
+The temporal prepare pass decodes PQ to linear FP16 for HDR scene frames. Its Windows Streamline dispatch sets `colorBuffersHDR` from the actual scene input encoding passed by `tmp_upscale`. SDR input retains its SDR declaration, including when HDR output is configured but the scene input is SDR. See `runtime/nvn/vulkan/temporal.c` and `runtime/nvn/vulkan/dlss.cpp`.
