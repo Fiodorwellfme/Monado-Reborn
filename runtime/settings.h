@@ -135,6 +135,7 @@ typedef struct {
     int hdr_peak_nits;
     int hdr_ui_nits;
     int hdr_paper_white_nits;
+    bool hdr_visions_paper_white;
     int hdr_saturation_percent;
     int hdr_gamma_percent;
     // [XCDE] Optional gameplay cheats (ported from Monado II; runtime/cheats_options.h): each off by default, live from F1.

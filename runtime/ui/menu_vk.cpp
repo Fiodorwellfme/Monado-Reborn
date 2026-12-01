@@ -504,6 +504,8 @@ static void ui(void) {
                 ImGui::SetItemTooltip("%s", g_settings.ui_lang
                     ? "Diffuse white level for the experimental scene tone map. Takes effect live; click Apply to save it."
                     : "Nivel de blanco difuso para el mapeo experimental de escena. Se aplica al instante; pulsa Aplicar para guardarlo.");
+                ImGui::Checkbox(en ? "Visions use Paper White brightness" : "Las visiones usan el brillo de blanco papel",
+                                &g_settings.hdr_visions_paper_white);
                 ImGui::SliderInt(en ? "UI brightness" : "Brillo de la interfaz",
                                  &g_settings.hdr_ui_nits, 80, 500, "%d nits", ImGuiSliderFlags_AlwaysClamp);
             }

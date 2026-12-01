@@ -193,6 +193,7 @@ void settings_load(void) {
         else if (!strcmp(k, "hdr_saturation_percent")) { int n = atoi(v); g_settings.hdr_saturation_percent = n < 0 ? 0 : n > 200 ? 200 : n; }
         else if (!strcmp(k, "hdr_peak_nits")) { int n = atoi(v); g_settings.hdr_peak_nits = n < 400 ? 400 : n > 4000 ? 4000 : n; }
         else if (!strcmp(k, "hdr_ui_nits")) { int n = atoi(v); g_settings.hdr_ui_nits = n < 80 ? 80 : n > 500 ? 500 : n; }
+        else if (!strcmp(k, "hdr_visions_paper_white")) g_settings.hdr_visions_paper_white = atoi(v) != 0;
         else if (!strcmp(k, "hdr_paper_white_nits")) { int n = atoi(v); g_settings.hdr_paper_white_nits = n < 80 ? 80 : n > 500 ? 500 : n; }
         else if (!strcmp(k, "launcher_lang")) g_settings.ui_lang = !strcmp(v, "es") ? 0 : 1;
         else if (!strcmp(k, "skip_launcher")) g_settings.skip_launcher = atoi(v) != 0 || !strcmp(v, "true");
@@ -289,6 +290,7 @@ void settings_save(void) {
             g_settings.hdr_saturation_percent, g_settings.hdr_gamma_percent);
     fprintf(f, "hdr_peak_nits = %d\nhdr_ui_nits = %d\nhdr_paper_white_nits = %d\n",
             g_settings.hdr_peak_nits, g_settings.hdr_ui_nits, g_settings.hdr_paper_white_nits);
+    fprintf(f, "hdr_visions_paper_white = %d\n", g_settings.hdr_visions_paper_white);
     fprintf(f, "stick_deadzone = %d\n", g_settings.stick_deadzone);
     fprintf(f, "launcher_lang = %s\n", g_settings.ui_lang ? "en" : "es");  // (the launcher's key: kept when the game saves)
     fprintf(f, "skip_launcher = %d\n", g_settings.skip_launcher);
