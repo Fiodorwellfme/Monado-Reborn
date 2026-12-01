@@ -35,6 +35,7 @@ extern "C" {
 #include "menu.h"
 extern bool g_party_switch;
 bool vk_imgui_backend_init(void);
+void vk_imgui_backend_shutdown(void);
 void input_reset(void);
 void vk_request_swapchain_recreate(void);
 bool dlss_available(void);
@@ -479,6 +480,43 @@ static void ui(void) {
                     hud_preview_begin();
                 ImGui::Checkbox(en ? "Hide HUD (screenshot mode)" : "Ocultar HUD (modo captura)", &g_settings.hide_hud);
             }
+            ImGui::SeparatorText("HDR");
+            ImGui::Checkbox(en ? "Enable HDR" : "Activar HDR", &g_settings.hdr_enabled);
+            if (g_settings.hdr_enabled) {
+                if (!g_vk.hdr_output)
+                    ImGui::TextDisabled("%s", en ? "Current output is SDR" : "La salida actual es SDR");
+                const char *tone_mappers[] = {"Neutwo", "PsychoV35"};
+                ImGui::Combo(en ? "HDR tone mapper" : "Mapeo tonal HDR",
+                             &g_settings.hdr_tonemapper, tone_mappers, IM_ARRAYSIZE(tone_mappers));
+                float gamma = g_settings.hdr_gamma_percent / 100.0f;
+                if (ImGui::SliderFloat(en ? "HDR gamma" : "Gamma HDR", &gamma, 0.50f, 2.00f,
+                                       "%.2f", ImGuiSliderFlags_AlwaysClamp))
+                    g_settings.hdr_gamma_percent = (int)lroundf(gamma * 100.0f);
+                ImGui::SetItemTooltip("%s", en
+                    ? "Above 1.00 darkens HDR scene and UI midtones. Black and reference whites are preserved."
+                    : "Por encima de 1,00 oscurece los tonos medios de la escena y la interfaz en HDR. Conserva el negro y los blancos de referencia.");
+                ImGui::SliderInt(en ? "HDR saturation" : "Saturación HDR",
+                                 &g_settings.hdr_saturation_percent, 0, 200, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+                if (ImGui::SliderInt(g_settings.ui_lang ? "Maximum brightness" : "Brillo máximo",
+                                     &g_settings.hdr_peak_nits, 400, 4000, "%d nits")) {
+                    if (g_settings.hdr_peak_nits < g_settings.hdr_paper_white_nits)
+                        g_settings.hdr_peak_nits = g_settings.hdr_paper_white_nits;
+                }
+                ImGui::SetItemTooltip("%s", g_settings.ui_lang
+                    ? "HDR display peak used by the experimental scene tone map. Takes effect live; click Apply to save it."
+                    : "Pico HDR usado por el mapeo experimental de escena. Se aplica al instante; pulsa Aplicar para guardarlo.");
+                ImGui::SliderInt(g_settings.ui_lang ? "Paper white brightness" : "Brillo de blanco papel",
+                                 &g_settings.hdr_paper_white_nits, 80, 500, "%d nits");
+                if (g_settings.hdr_paper_white_nits > g_settings.hdr_peak_nits)
+                    g_settings.hdr_paper_white_nits = g_settings.hdr_peak_nits;
+                ImGui::SetItemTooltip("%s", g_settings.ui_lang
+                    ? "Diffuse white level for the experimental scene tone map. Takes effect live; click Apply to save it."
+                    : "Nivel de blanco difuso para el mapeo experimental de escena. Se aplica al instante; pulsa Aplicar para guardarlo.");
+                ImGui::Checkbox(en ? "Visions use Paper White brightness" : "Las visiones usan el brillo de blanco papel",
+                                &g_settings.hdr_visions_paper_white);
+                ImGui::SliderInt(en ? "UI brightness" : "Brillo de la interfaz",
+                                 &g_settings.hdr_ui_nits, 80, 500, "%d nits", ImGuiSliderFlags_AlwaysClamp);
+            }
             ImGui::SeparatorText(T("Resolución y escalado"));
             int ri = 0;
             for (int i = 0; i < 8; i++) if (k_res_mode[i] == g_settings.res_mode) ri = i;
@@ -524,6 +562,9 @@ static void ui(void) {
                 static const char *uq[] = {"Nativo (solo antialiasing)", "Calidad (67 %)", "Equilibrado (59 %)", "Rendimiento (50 %)",
                                            "Ultra rendimiento (33 %)"};
                 monado_combo(T("Calidad del escalado"), &g_settings.upscale_quality, TL(uq, 5).p, 5);
+                ImGui::SetItemTooltip("%s", g_settings.ui_lang
+                    ? "With FSR 3.1 or FSR 4, a fixed scale sets the output resolution. Quality sets the render percentage."
+                    : "Con FSR 3.1 o FSR 4, la escala fija define la salida. La calidad define el porcentaje renderizado.");
                 ImGui::BeginDisabled(g_settings.upscaler != UPSCALE_FSR3);
                 ImGui::Checkbox(T("Generación de frames (FSR 3; activarla por primera vez: al reiniciar)"), &g_settings.frame_gen);
                 ImGui::EndDisabled();
@@ -875,9 +916,53 @@ static void draw_toast(float s, uint64_t now) {
     ImGui::PopStyleVar(2);
 }
 
+static float overlay_srgb_to_linear(float value) {
+    return value <= 0.04045f ? value / 12.92f : powf((value + 0.055f) / 1.055f, 2.4f);
+}
+
+static ImU32 overlay_pq_byte(float normalized_luminance) {
+    float p = powf(normalized_luminance, 0.1593017578125f);
+    float pq = powf((0.8359375f + 18.8515625f * p) / (1.0f + 18.6875f * p), 78.84375f);
+    return (ImU32)lroundf(255.0f * pq);
+}
+
+static void overlay_encode_hdr(ImDrawData *draw_data) {
+    // These overlays use vertex RGB and the font atlas for coverage. Convert
+    // the palette into the swapchain color space and leave coverage intact.
+    const float white = g_settings.hdr_ui_nits / 10000.0f;
+    for (ImDrawList *list : draw_data->CmdLists) {
+        ImU32 previous = 0;
+        ImU32 encoded = 0;
+        bool have_previous = false;
+        for (ImDrawVert &vertex : list->VtxBuffer) {
+            ImU32 rgb = vertex.col & ~IM_COL32_A_MASK;
+            if (!have_previous || rgb != previous) {
+                float r = overlay_srgb_to_linear(((rgb >> IM_COL32_R_SHIFT) & 255u) / 255.0f);
+                float g = overlay_srgb_to_linear(((rgb >> IM_COL32_G_SHIFT) & 255u) / 255.0f);
+                float b = overlay_srgb_to_linear(((rgb >> IM_COL32_B_SHIFT) & 255u) / 255.0f);
+                float y = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                if (y > 0.0f && y < 1.0f) {
+                    float gain = powf(y, g_settings.hdr_gamma_percent / 100.0f - 1.0f);
+                    r *= gain;
+                    g *= gain;
+                    b *= gain;
+                }
+                encoded =
+                    (overlay_pq_byte(white * (0.6274040f * r + 0.3292820f * g + 0.0433136f * b)) << IM_COL32_R_SHIFT) |
+                    (overlay_pq_byte(white * (0.0690970f * r + 0.9195400f * g + 0.0113612f * b)) << IM_COL32_G_SHIFT) |
+                    (overlay_pq_byte(white * (0.0163916f * r + 0.0880132f * g + 0.8955950f * b)) << IM_COL32_B_SHIFT);
+                previous = rgb;
+                have_previous = true;
+            }
+            vertex.col = encoded | (vertex.col & IM_COL32_A_MASK);
+        }
+    }
+}
+
 extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
     static ImGuiContext *ctx;
     static float font_h;
+    static VkFormat backend_format;
     static uint64_t t_last;
     bool show_counter = g_settings.fps_overlay && !diag_deterministic();
     uint64_t now = SDL_GetTicksNS();
@@ -949,10 +1034,14 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
         monado_launcher_theme(font_h / 16.0f);
         ImGui::GetStyle().WindowRounding = 12.0f * font_h / 16.0f;
         ImGui::GetStyle().WindowBorderSize = 1.0f;
-        if (!vk_imgui_backend_init()) { ImGui::DestroyContext(ctx); ctx = nullptr; open_ = false; hint_done = true; return; }
-        ImGui_ImplVulkan_CreateFontsTexture();
     }
     ImGui::SetCurrentContext(ctx);
+    if (backend_format != g_vk.sc_format || !ImGui::GetIO().BackendRendererUserData) {
+        vk_imgui_backend_shutdown();
+        if (!vk_imgui_backend_init()) return;
+        ImGui_ImplVulkan_CreateFontsTexture();
+        backend_format = g_vk.sc_format;
+    }
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float)w, (float)h);
     io.DeltaTime = t_last ? (float)((now - t_last) / 1e9) : 1.0f / 60;
@@ -968,5 +1057,7 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
     if (!hint_done && !open_ && !show_toast) launch_hint(font_h / 16.0f, now);
     if (show_toast) draw_toast(font_h / 16.0f, now);
     ImGui::Render();
-    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)cmd);
+    ImDrawData *draw_data = ImGui::GetDrawData();
+    if (g_vk.hdr_output) overlay_encode_hdr(draw_data);
+    ImGui_ImplVulkan_RenderDrawData(draw_data, (VkCommandBuffer)cmd);
 }

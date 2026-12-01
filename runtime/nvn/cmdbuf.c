@@ -340,7 +340,7 @@ NVN(nvnCommandBufferBindStorageBuffer) {
     memcpy(r->extra, &s.x[3], 16);
 }
 // (cmd, stage, first, count, const handle*)
-NVN(nvnCommandBufferBindTextures) {
+static void bind_textures(Cpu *c) {
     NvnCmdBuf *cb = cb_of(A(0));
     uint32_t stg = (uint32_t)A(1), first = (uint32_t)A(2), cnt = (uint32_t)A(3);
     const uint64_t *src = (const uint64_t *)(uintptr_t)A(4);
@@ -354,7 +354,7 @@ NVN(nvnCommandBufferBindTextures) {
     }
     record_copy(c, CMD_BIND_TEXTURES, 4, cnt * 8);
 }
-NVN(nvnCommandBufferBindTexture) {
+static void bind_texture(Cpu *c) {
     Snap s = snap(c);
     NvnCmdBuf *cb = cb_of(s.x[0]);
     if (s.x[1] < 6 && s.x[2] < 32 && cmdbuf_elide_on()) {
@@ -367,6 +367,8 @@ NVN(nvnCommandBufferBindTexture) {
     r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
     memcpy(r->extra, &s.x[3], 8);
 }
+NVN(nvnCommandBufferBindTextures) { bind_textures(c); }
+NVN(nvnCommandBufferBindTexture) { bind_texture(c); }
 NVN(nvnCommandBufferBindImages) { record_copy(c, CMD_BIND_IMAGES, 4, (uint32_t)A(3) * 8); }
 NVN(nvnCommandBufferBindImage) {
     Snap s = snap(c);
@@ -374,13 +376,8 @@ NVN(nvnCommandBufferBindImage) {
     r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
     memcpy(r->extra, &s.x[3], 8);
 }
-NVN(nvnCommandBufferBindSeparateTextures) { record_copy(c, CMD_BIND_TEXTURES, 4, (uint32_t)A(3) * 8); }
-NVN(nvnCommandBufferBindSeparateTexture) {
-    Snap s = snap(c);
-    CmdRec *r = record(c, CMD_BIND_TEXTURES, 8, &s);
-    r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
-    memcpy(r->extra, &s.x[3], 8);
-}
+NVN(nvnCommandBufferBindSeparateTextures) { bind_textures(c); }
+NVN(nvnCommandBufferBindSeparateTexture) { bind_texture(c); }
 NVN(nvnCommandBufferBindSeparateSamplers) { (void)c; }
 NVN(nvnCommandBufferBindSeparateSampler) { (void)c; }
 // [XCDE] T134: transform feedback - (cmd, first, count, const NVNbufferRange*) and (cmd, index, address, size)
@@ -546,9 +543,22 @@ NVN(nvnCommandBufferDiscardColor) {
 }
 NVN(nvnCommandBufferDiscardDepthStencil) { (void)c; }
 
+// Direct draw calls carry their guest return address only during inventory runs.
+static CmdRec *record_draw(Cpu *c, uint32_t op, Snap *s) {
+    static _Thread_local int enabled = -1;
+    if (enabled < 0) {
+        const char *value = getenv("XCDE_UI_INVENTORY");
+        enabled = value && atoi(value) != 0;
+    }
+    uint64_t caller = c->x[30];
+    CmdRec *r = record(c, op, enabled ? sizeof caller : 0, s);
+    if (enabled) memcpy(r->extra, &caller, sizeof caller);
+    return r;
+}
+
 // ---- draws (all integer arguments fit in x1..x7)
-NVN(nvnCommandBufferDrawArrays) { Snap s = snap(c); CmdRec *r = record(c, CMD_DRAW_ARRAYS, 0, &s); r->x[3] = 0; r->x[4] = 1; }
-NVN(nvnCommandBufferDrawArraysInstanced) { Snap s = snap(c); record(c, CMD_DRAW_ARRAYS, 0, &s); }
+NVN(nvnCommandBufferDrawArrays) { Snap s = snap(c); CmdRec *r = record_draw(c, CMD_DRAW_ARRAYS, &s); r->x[3] = 0; r->x[4] = 1; }
+NVN(nvnCommandBufferDrawArraysInstanced) { Snap s = snap(c); record_draw(c, CMD_DRAW_ARRAYS, &s); }
 // Debug: LARECOMP_TRACE_COUNT=<n> logs the guest call chain of indexed draws with n indices.
 static void trace_draw(Cpu *c, uint64_t count) {
     static long want = -2;
@@ -570,16 +580,16 @@ static void trace_draw(Cpu *c, uint64_t count) {
 NVN(nvnCommandBufferDrawElements) {
     trace_draw(c, c->x[3]);
     Snap s = snap(c);
-    CmdRec *r = record(c, CMD_DRAW_ELEMENTS, 0, &s);
+    CmdRec *r = record_draw(c, CMD_DRAW_ELEMENTS, &s);
     r->x[4] = 0; r->x[5] = 0; r->x[6] = 1;  // base vertex, base instance, instances
 }
 NVN(nvnCommandBufferDrawElementsBaseVertex) {
     trace_draw(c, c->x[3]);
     Snap s = snap(c);
-    CmdRec *r = record(c, CMD_DRAW_ELEMENTS, 0, &s);
+    CmdRec *r = record_draw(c, CMD_DRAW_ELEMENTS, &s);
     r->x[5] = 0; r->x[6] = 1;
 }
-NVN(nvnCommandBufferDrawElementsInstanced) { trace_draw(c, c->x[3]); Snap s = snap(c); record(c, CMD_DRAW_ELEMENTS, 0, &s); }
+NVN(nvnCommandBufferDrawElementsInstanced) { trace_draw(c, c->x[3]); Snap s = snap(c); record_draw(c, CMD_DRAW_ELEMENTS, &s); }
 PLAIN(nvnCommandBufferDrawArraysIndirect, CMD_DRAW_ARRAYS_INDIRECT)
 PLAIN(nvnCommandBufferDrawElementsIndirect, CMD_DRAW_ELEMENTS_INDIRECT)
 NVN(nvnCommandBufferMultiDrawArraysIndirectCount) { (void)c; }

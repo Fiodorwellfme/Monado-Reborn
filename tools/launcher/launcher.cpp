@@ -255,6 +255,13 @@ struct Cfg {
     bool dof = true;        // the game's depth of field (T183)
     bool game_blur = true;  // the game's own AA / temporal AA / motion blur (lib_nx.ini)
     bool taa = true;        // the game's temporal AA alone (lib_nx.ini tmaa; false removes only it)
+    bool hdr_enabled = false;
+    int hdr_tonemapper = 1;
+    int hdr_gamma_percent = 120;
+    int hdr_saturation_percent = 100;
+    int hdr_peak_nits = 1000;
+    int hdr_paper_white_nits = 350;
+    int hdr_ui_nits = 250;
     bool vsync = true;      // FIFO presentation at 30 / 60 fps
     int cutscenes = 0;      // T224: 0 at the FPS setting, 1 at 30 (xcde.ini cutscenes = same | 30)
     bool cut_fg = false;    // T224: cutscenes at 30 + frame generation, gameplay without it (xcde.ini cutscenes = 30fg)
@@ -372,10 +379,12 @@ static const char *const k_en[][2] = {
     {"Nativo (solo antialiasing: DLAA / FSR Native AA)", "Native (anti-aliasing only: DLAA / FSR Native AA)"},
     {"Calidad (67 %)", "Quality (67 %)"}, {"Equilibrado (59 %)", "Balanced (59 %)"}, {"Rendimiento (50 %)", "Performance (50 %)"},
     {"Ultra rendimiento (33 %)", "Ultra performance (33 %)"}, {"Calidad del escalado", "Upscaling quality"},
-    {"Con 'Resolución interna' en 'Igual que la ventana': la resolución a la que se renderiza\n"
-     "antes de reconstruir (porcentaje del lado de la ventana).",
-     "With 'Internal resolution' on 'Match the window': the resolution rendered\n"
-     "before reconstruction (percentage of the window's side)."},
+    {"Con FSR 3.1 o FSR 4, una escala fija (por ejemplo, 3x) define la resolución de salida.\n"
+     "La calidad define el porcentaje de esa resolución que se renderiza.\n"
+     "Con 'Igual que la ventana', la ventana define la salida (también para DLSS).",
+     "With FSR 3.1 or FSR 4, a fixed scale (for example, 3x) sets the output resolution.\n"
+     "Quality sets the percentage of that resolution to render.\n"
+     "'Match the window' uses the window size as the output (also for DLSS)."},
     {"Generación de frames (FSR 3)", "Frame generation (FSR 3)"},
     {"Inserta un frame interpolado entre cada dos del juego en todo el juego: el doble de imágenes\n"
      "por segundo (p. ej. FPS 30 -> 60 en pantalla). La de AMD: funciona con FSR 3.1 y con DLSS.\n"
@@ -805,6 +814,13 @@ static void load() {
         else if (!strcmp(k, "depth_of_field")) g.dof = atoi(v) != 0;
         else if (!strcmp(k, "game_blur")) g.game_blur = atoi(v) != 0;
         else if (!strcmp(k, "taa")) g.taa = atoi(v) != 0;
+        else if (!strcmp(k, "hdr_enabled")) g.hdr_enabled = atoi(v) != 0;
+        else if (!strcmp(k, "hdr_tonemapper")) g.hdr_tonemapper = atoi(v);
+        else if (!strcmp(k, "hdr_gamma_percent")) g.hdr_gamma_percent = atoi(v);
+        else if (!strcmp(k, "hdr_saturation_percent")) g.hdr_saturation_percent = atoi(v);
+        else if (!strcmp(k, "hdr_peak_nits")) g.hdr_peak_nits = atoi(v);
+        else if (!strcmp(k, "hdr_paper_white_nits")) g.hdr_paper_white_nits = atoi(v);
+        else if (!strcmp(k, "hdr_ui_nits")) g.hdr_ui_nits = atoi(v);
         else if (!strcmp(k, "vsync")) g.vsync = atoi(v) != 0;
         else if (!strcmp(k, "cutscenes")) { g.cutscenes = !strcmp(v, "30") || !strcmp(v, "30fg") ? 1 : 0; g.cut_fg = !strcmp(v, "30fg"); }
         else if (!strcmp(k, "party_switch")) g.party_switch = atoi(v) != 0;
@@ -925,6 +941,10 @@ static bool save() {
     fprintf(f, "depth_of_field = %d\n", g.dof);
     fprintf(f, "game_blur = %d\n", g.game_blur);
     fprintf(f, "taa = %d\n", g.taa);
+    fprintf(f, "hdr_enabled = %d\nhdr_tonemapper = %d\nhdr_gamma_percent = %d\nhdr_saturation_percent = %d\n",
+            g.hdr_enabled, g.hdr_tonemapper, g.hdr_gamma_percent, g.hdr_saturation_percent);
+    fprintf(f, "hdr_peak_nits = %d\nhdr_paper_white_nits = %d\nhdr_ui_nits = %d\n",
+            g.hdr_peak_nits, g.hdr_paper_white_nits, g.hdr_ui_nits);
     fprintf(f, "vsync = %d\n", g.vsync);
     fprintf(f, "cutscenes = %s\n", g.cut_fg ? "30fg" : g.cutscenes ? "30" : "same");
     fprintf(f, "party_switch = %d\n", g.party_switch);
@@ -2561,8 +2581,9 @@ static void tab_graphics() {
                             "Rendimiento (50 %)", "Ultra rendimiento (33 %)"};
         ImGui::SetNextItemWidth(320 * g_scale);
         monado_combo(T("Calidad del escalado"), &g.uquality, TL(uq, 5).p, 5);
-        ImGui::SetItemTooltip(T("Con 'Resolución interna' en 'Igual que la ventana': la resolución a la que se renderiza\n"
-                              "antes de reconstruir (porcentaje del lado de la ventana)."));
+        ImGui::SetItemTooltip("%s", T("Con FSR 3.1 o FSR 4, una escala fija (por ejemplo, 3x) define la resolución de salida.\n"
+                                      "La calidad define el porcentaje de esa resolución que se renderiza.\n"
+                                      "Con 'Igual que la ventana', la ventana define la salida (también para DLSS)."));
         ImGui::Checkbox(T("Generación de frames (FSR 3)"), &g.frame_gen);
         ImGui::SetItemTooltip(T("Inserta un frame interpolado entre cada dos del juego en todo el juego: el doble de imágenes\n"
                               "por segundo (p. ej. FPS 30 -> 60 en pantalla). La de AMD: funciona con FSR 3.1 y con DLSS.\n"
@@ -2603,6 +2624,8 @@ static void tab_graphics() {
     monado_gfx_group(&g.graphics, gfx_ui_effects, en, 260 * g_scale);
     ImGui::TextDisabled("%s", en ? "Original keeps the game's (and mods') own values. Also in F1 (live, except \"restart\")."
                                  : "Original conserva los valores del juego (y de los mods). También en F1 (en vivo, salvo \"al reiniciar\").");
+    ImGui::SeparatorText("HDR");
+    ImGui::Checkbox(en ? "Enable HDR" : "Activar HDR", &g.hdr_enabled);
     ImGui::SeparatorText(en ? "Indicators" : "Indicadores");
     {   // [XCDE] GitHub #39: off / simple (FPS + frame time) / detailed (frame-time graph, lows, GPU / CPU / memory)
         const char *modes_en[] = {"Off", "Simple", "Detailed"}, *modes_es[] = {"Desactivado", "Simple", "Detallado"};

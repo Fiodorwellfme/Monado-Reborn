@@ -138,6 +138,12 @@ endforeach()
 
 # ---- generated sources ----
 set(GEN_INC "${CMAKE_BINARY_DIR}/inc")
+add_custom_command(OUTPUT "${GEN_INC}/hdr_lut.inc"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${GEN_INC}"
+  COMMAND "${Python3_EXECUTABLE}" tools/build/gen_smaa_inc.py tools/hdr/72c28b6200_fs.glsl "${GEN_INC}/hdr_lut.inc"
+  DEPENDS tools/build/gen_smaa_inc.py tools/hdr/72c28b6200_fs.glsl WORKING_DIRECTORY "${ROOT}" VERBATIM)
+set_source_files_properties(runtime/nvn/vulkan/exec.c PROPERTIES
+  OBJECT_DEPENDS "${GEN_INC}/hdr_lut.inc" INCLUDE_DIRECTORIES "${GEN_INC}")
 add_custom_command(OUTPUT "${GEN_INC}/smaa_hlsl.inc"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${GEN_INC}"
   COMMAND "${Python3_EXECUTABLE}" tools/build/gen_smaa_inc.py third_party/smaa/SMAA.hlsl "${GEN_INC}/smaa_hlsl.inc"
@@ -157,7 +163,8 @@ file(GLOB_RECURSE SHADER_SIG_SOURCES CONFIGURE_DEPENDS
      "${ROOT}/runtime/cache_validation.h" "${ROOT}/runtime/services/game_files.c" "${ROOT}/runtime/services/game_files.h"
      "${ROOT}/runtime/host/utf8_path.h" "${ROOT}/runtime/platform/dir_utf8.h"
      "${ROOT}/runtime/nvn/vulkan/bloom_prefilter.h" "${ROOT}/runtime/nvn/vulkan/bloom.h"
-     "${ROOT}/runtime/nvn/vulkan/gtao.h")
+     "${ROOT}/runtime/nvn/vulkan/gtao.h"
+    "${ROOT}/tools/hdr/72c28b6200_fs.glsl")
 foreach(_sig_source IN LISTS SHADER_SIG_SOURCES)
   if(IS_DIRECTORY "${_sig_source}")
     list(REMOVE_ITEM SHADER_SIG_SOURCES "${_sig_source}")

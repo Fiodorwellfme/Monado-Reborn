@@ -48,6 +48,7 @@ SOURCES = (
     'runtime/nvn/vulkan/bloom_prefilter.h',
     'runtime/nvn/vulkan/bloom.h',
     'runtime/nvn/vulkan/gtao.h',
+    'tools/hdr/72c28b6200_fs.glsl',
     # [XCDE] T282 review: the content hash precompile.c duplicates (objects.c set_shaders) is what matches the seed /
     # variant records, and cache_validation.h decides whether the runtime accepts a precompiled SPIR-V entry.
     'runtime/nvn/objects.c',
