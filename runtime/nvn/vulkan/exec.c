@@ -7929,7 +7929,8 @@ static void draw(CmdRec *r, bool indexed) {
 static uint64_t prof_tp_;
 static VkCliffBatch cliff_batch_try(CmdRec *r, Prog *pr);
 // [XCDE] GitHub #121: HUD scale (runtime/ui_scale.h). XCDE_UI_SCALE=<0.5..1> overrides the setting.
-static uint64_t ui_scale_menu_frame = ~0ull;  // (the last frame a menu's blurred backdrop was drawn)
+static uint64_t ui_scale_menu_feedback_frame = ~0ull;
+static uint64_t ui_scale_menu_frame = ~0ull;  // Last frame a menu sizing boundary was drawn.
 static float ui_scale_factor(void) {
     static float env = -2;
     if (env == -2) { const char *e = getenv("XCDE_UI_SCALE"); env = e && *e ? (float)atof(e) : -1; }
@@ -8015,7 +8016,8 @@ static bool menu_blur_vertex_opacity(const CmdRec *draw, float *opacity) {
 // The current UI draw's anchor (guest pixels) from its element box: the clip-space transform at the start of vertex
 // cbuf 3 applied to the vertex positions (attribute 0, two floats) of a small single-instance draw, or to its
 // origin alone (instanced text: the string's start). false: not a 2D UI element, or it covers the frame.
-static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float *ay) {
+static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax, float *ay) {
+    int ntex = fi->ntex;
     if (!st.rt.color[0]) return false;
     float fw = (float)st.rt.color[0]->width, fh = (float)st.rt.color[0]->height;
     uint64_t frame = renderer_present_count();
@@ -8036,10 +8038,33 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
         warning_frame = frame;
         return true;
     }
+    uint32_t count = (uint32_t)r->x[2], inst = (uint32_t)(indexed ? r->x[6] : r->x[4]);
+    // The white affinity ring follows its portrait and shares its bottom-right anchor.
+    static uint64_t affinity_portrait_frame = UINT64_MAX;
+    static float affinity_portrait_center[2];
+    if (vs == 0x4fc8fb32ce0e7f7eull && fs == 0xe306e8d82c797fe4ull &&
+        indexed && r->x[0] == 7 && ntex == 2 && inst == 1 && count == 4 &&
+        tex_wh[1][0][0] == 576 && tex_wh[1][0][1] == 192 &&
+        tex_wh[1][1][0] == 32 && tex_wh[1][1][1] == 32 &&
+        st.viewport[0][2] == 32 && st.viewport[0][3] == 32) {
+        affinity_portrait_frame = frame;
+        affinity_portrait_center[0] = st.viewport[0][0] + 16;
+        affinity_portrait_center[1] = st.viewport[0][1] + 16;
+        *ax = fw;
+        *ay = fh;
+        return true;
+    }
     if (!st.ubuf[0][0].addr || st.ubuf[0][0].size < 32) return false;
     const float *m = (const float *)(uintptr_t)st.ubuf[0][0].addr;
     float lx0 = 0, ly0 = 0, lx1 = 0, ly1 = 0;
-    uint32_t count = (uint32_t)r->x[2], inst = (uint32_t)(indexed ? r->x[6] : r->x[4]);
+    if (indexed && r->x[0] == 4 && count == 384 && inst == 1 && ntex == 1 &&
+        vs == 0x667acba11fccef3full && fs == 0xb46dac89bce794eaull &&
+        tex_wh[1][0][0] == 32 && tex_wh[1][0][1] == 32 &&
+        (st.color_state[0] & 1) && st.blend[0][1] == 5 && st.blend[0][2] == 6) {
+        *ax = 0.5f * fw;
+        *ay = 0.5f * fh;
+        return true;
+    }
     bool layout_text = vs == 0x1ab787fcb8842a77ull || vs == 0xebabf577426310baull ||
                        vs == 0x6e9cb8abbdb6526aull;
     bool glyph_text = inst >= 1 && inst <= 4096 && st.nattrib > 2 && (st.attrib[2] & 0xFF) == 0x2e;
@@ -8090,6 +8115,36 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
     static uint64_t enemy_plate_frame = UINT64_MAX;
     static float enemy_plate[4];
     const unsigned sprite_w = tex_wh[1][0][0], sprite_h = tex_wh[1][0][1];
+    // Both halves of the bottom HUD strip follow the Arts palette anchor.
+    if (sprite && indexed && r->x[0] == 4 && count == 6 && inst == 1 &&
+        sprite_w == 640 && sprite_h == 80 && (st.color_state[0] & 1) &&
+        st.blend[0][1] == 2 && st.blend[0][2] == 6 && st.blend[0][5] == 1) {
+        NvnTexture *strip = shader_texture_object(1, &fi->tex[0]);
+        if (strip && strip->format == 0x4d) {
+            *ax = 0.5f * fw;
+            *ay = fh;
+            return true;
+        }
+    }
+    // The timing prompt's background and button share the ring's center.
+    if (have_box && sprite && indexed && r->x[0] == 4 && count == 6 && inst == 1 &&
+        sprite_w == sprite_h && (sprite_w == 224 || sprite_w == 96) &&
+        fabsf(box[0] + box[2] - fw) < 0.04f * fw &&
+        fabsf(box[1] + box[3] - fh) < 0.04f * fh) {
+        *ax = 0.5f * fw;
+        *ay = 0.5f * fh;
+        return true;
+    }
+    if (have_box && affinity_portrait_frame == frame && sprite && indexed &&
+        r->x[0] == 4 && count == 6 && inst == 1 && sprite_w == 32 && sprite_h == 32 &&
+        fabsf(0.5f * (box[0] + box[2]) - affinity_portrait_center[0]) < 1.0f &&
+        fabsf(0.5f * (box[1] + box[3]) - affinity_portrait_center[1]) < 1.0f &&
+        box[2] - box[0] >= 24 && box[2] - box[0] <= 40 &&
+        box[3] - box[1] >= 24 && box[3] - box[1] <= 40) {
+        *ax = fw;
+        *ay = fh;
+        return true;
+    }
     bool enemy_backdrop = vs == 0x81502cc47d5be13eull && fs == 0x2ce1fef6d2fe4bd0ull &&
         ntex == 3 && count == 4 && inst == 1 && sprite_w == 544 && sprite_h == 80;
     if (have_box && sprite && inst == 1 && count == 6 &&
@@ -8136,6 +8191,7 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
             ((sprite_h == 16 && (sprite_w == 24 || sprite_w == 120 || sprite_w == 176)) ||
              (sprite_w == 872 && sprite_h == 56) || (sprite_w == 584 && sprite_h == 104) ||
              (sprite_w == 40 && sprite_h == 296) || (sprite_w == 288 && sprite_h == 288) ||
+             (sprite_w == 1280 && sprite_h == 240) ||
              (sprite_w == sprite_h && (sprite_w == 48 || sprite_w == 88 || sprite_w == 96)));
         bool title_text = have_box && glyph_text && layout_text && fs == 0x8cb487e7c14cf9bbull &&
                           box[1] >= 0.42f * fh && box[3] <= 0.60f * fh;
@@ -8211,6 +8267,20 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
         minimap_left = box[0];
         minimap_bottom = box[3];
     }
+    // The day/night icon and location name can sit below the minimap bounds.
+    static uint64_t minimap_caption_frame = UINT64_MAX;
+    bool caption_bounds = box[0] >= 0.80f * fw && box[2] <= 1.02f * fw &&
+                          box[1] >= 0.18f * fh && box[3] <= 0.34f * fh;
+    bool caption_icon = minimap_frame == frame && caption_bounds && sprite &&
+                        indexed && r->x[0] == 4 && count == 6 && inst == 1 &&
+                        sprite_w == 56 && sprite_h == 56;
+    if (caption_icon) minimap_caption_frame = frame;
+    if (caption_icon || (minimap_caption_frame == frame && caption_bounds && layout_text && glyph_text)) {
+        *ax = fw;
+        *ay = 0;
+        return true;
+    }
+    minimap_caption_frame = UINT64_MAX;
     if (minimap_frame == frame) {
         if (box[0] >= minimap_left - 0.015f * fw && box[2] <= fw + 0.025f * fw &&
             box[1] >= -0.04f * fh && box[3] <= minimap_bottom + 0.045f * fh) {
@@ -8254,7 +8324,35 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
     bool memo_card = memo_sprite && tex_wh[1][0][0] == 616 && tex_wh[1][0][1] == 184 &&
                      ui_scale_story_memo_piece(box, fw, fh);
     if (memo_backdrop || memo_card) story_memo_frame = frame;
-    if (story_memo_frame == frame && (memo_backdrop || ui_scale_story_memo_piece(box, fw, fh))) {
+    // The Area bubble uses three panel slices followed by the name and label.
+    static uint64_t area_bubble_frame = UINT64_MAX;
+    static unsigned area_bubble_slices, area_bubble_labels;
+    if (area_bubble_frame != frame) {
+        area_bubble_frame = frame;
+        area_bubble_slices = area_bubble_labels = 0;
+    }
+    bool area_bubble_panel = story_memo_frame == frame &&
+        vs == 0xf39db69c7fec4b72ull && fs == 0xe3e86ad310e794eaull &&
+        ntex == 1 && count == 6 && inst == 1 && sprite_h == 80 &&
+        (sprite_w == 80 || sprite_w == 96);
+    if (area_bubble_panel) {
+        area_bubble_slices++;
+        area_bubble_labels = sprite_w == 96 && area_bubble_slices == 3 ? 2 : 0;
+        *ax = fw;
+        *ay = fh;
+        return true;
+    }
+    if (area_bubble_labels && glyph_text && layout_text && fs == 0x8cb487e7c14cf9bbull) {
+        area_bubble_labels--;
+        *ax = fw;
+        *ay = fh;
+        return true;
+    }
+    area_bubble_slices = area_bubble_labels = 0;
+    bool memo_arrow = memo_sprite && sprite_w == 64 && sprite_h == 64 &&
+        box[0] >= 0.44f * fw && box[2] <= 1.03f * fw &&
+        box[1] >= 0.69f * fh && box[3] <= 1.02f * fh;
+    if (story_memo_frame == frame && (memo_backdrop || memo_arrow || ui_scale_story_memo_piece(box, fw, fh))) {
         *ax = fw;
         *ay = fh;
         return true;
@@ -8264,26 +8362,6 @@ static bool ui_scale_element(CmdRec *r, bool indexed, int ntex, float *ax, float
                         (tex_wh[1][0][1] == 56 || tex_wh[1][0][1] == 72);
     bool action_panel = sprite && count == 6 &&
         ((sprite_w == 224 && sprite_h == 48) || (sprite_w == 456 && sprite_h == 72));
-    // The white affinity ring follows its portrait and fills the portrait viewport.
-    static uint64_t affinity_portrait_frame = UINT64_MAX;
-    static float affinity_portrait_xy[2];
-    if (vs == 0x4fc8fb32ce0e7f7eull && fs == 0xe306e8d82c797fe4ull &&
-        ntex == 2 && inst == 1 && count == 4 &&
-        tex_wh[1][0][0] == 576 && tex_wh[1][0][1] == 192 &&
-        tex_wh[1][1][0] == 32 && tex_wh[1][1][1] == 32 &&
-        st.viewport[0][2] == 32 && st.viewport[0][3] == 32) {
-        affinity_portrait_frame = frame;
-        memcpy(affinity_portrait_xy, st.viewport[0], sizeof affinity_portrait_xy);
-    }
-    if (affinity_portrait_frame == frame && sprite && count == 6 && inst == 1 &&
-        tex_wh[1][0][0] == 32 && tex_wh[1][0][1] == 32 &&
-        fabsf(box[0] - affinity_portrait_xy[0]) < 0.5f &&
-        fabsf(box[1] - affinity_portrait_xy[1]) < 0.5f &&
-        fabsf(box[2] - box[0] - 32) < 0.5f && fabsf(box[3] - box[1] - 32) < 0.5f) {
-        *ax = fw;
-        *ay = fh;
-        return true;
-    }
     // The dimmed action selector dots can precede the action panel.
     bool action_dot = sprite && count == 6 && tex_wh[1][0][0] == 32 && tex_wh[1][0][1] == 32 &&
                       fabsf(box[2] - box[0] - 32) < 0.5f && fabsf(box[3] - box[1] - 32) < 0.5f;
@@ -9045,6 +9123,8 @@ static void draw_(CmdRec *r, bool indexed) {
                 hdr_menu_dimmer = frontend_backdrop && r->x[0] == 4 && pr->fi->ntex == 0 &&
                     !st.ds[0] && !st.ds[3] && st.blend[0][1] == 2 &&
                     st.blend[0][2] == 6 && st.blend[0][5] == 1;
+                if (hdr_menu_dimmer && !hdr_panel_fill)
+                    ui_scale_menu_frame = fr_;
             }
             bool hdr_area_map = false;
             bool hdr_banner_line = false;
@@ -9419,7 +9499,18 @@ static void draw_(CmdRec *r, bool indexed) {
             uint64_t h = st.program->stages[1].code_hash;
             if ((composite && h == 0xb46dac89bce794eaull) || (!composite && h == 0xccc3653e158b51c9ull))
                 menu_frame = renderer_present_count();
-            // Only the one-input menu backdrop hands off from the field HUD.
+            // Main Menu entry starts with these trim sprites after the feedback blur.
+            // Wait for the menu draw so field widgets can still fade at their HUD scale.
+            if (ui_scale_menu_feedback_frame == renderer_present_count() &&
+                h == 0x2f27feadc02db328ull &&
+                st.program->stages[0].code_hash == 0x667acba11fccef3full &&
+                indexed && r->x[0] == 4 && r->x[2] == 6 && draw_inst == 1 &&
+                (st.color_state[0] & 1) && pr->fi->ntex == 1) {
+                NvnTexture *trim = shader_texture_object(1, &pr->fi->tex[0]);
+                if (trim && trim->width == 368 && trim->height == 8 && trim->format == 0x4d)
+                    ui_scale_menu_frame = renderer_present_count();
+            }
+            // The one-input backdrop also marks the handoff from the field HUD.
             // The feedback fade can draw before the game redraws field widgets.
             if (fullscreen_quad && h == 0xb46dac89bce794eaull &&
                 st.program->stages[0].code_hash == 0x667acba11fccef3full &&
@@ -9504,7 +9595,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 if (n <= 127) wide_ui = (uint8_t)(n | (along_y ? 0x80 : 0));
             }
             // [XCDE] #121: the HUD only - menus are whole-screen layouts and stay as the game draws them
-            if ((ui_s != 1.0f || g_settings.hide_hud) && !ui_menu) ui_s_draw = ui_scale_element(r, indexed, pr->fi->ntex, &ui_s_ax, &ui_s_ay);
+            if ((ui_s != 1.0f || g_settings.hide_hud) && !ui_menu) ui_s_draw = ui_scale_element(r, indexed, pr->fi, &ui_s_ax, &ui_s_ay);
             if (g_settings.hide_hud && !ui_menu && ui_s_draw) return;
             else if (ui_s != 1.0f && g_debug_frame && getenv("XCDE_UI_SCALE_LOG"))
                 LOG("[ui-scale] vs %llx: menu open (not scaled)\n", (unsigned long long)st.program->stages[0].code_addr);
@@ -10258,7 +10349,8 @@ fast_draw_vtx:;
         pass_dbg_rt->hdr_menu_blur_linear = menu_blur_linear_output;
     // Keep later feedback blurs on the scene after UI routing has begun.
     if (in_pass && pass_dbg_rt && !pass_hdr_hud && (menu_backdrop || menu_feedback_blur)) {
-        ui_scale_menu_frame = renderer_present_count();
+        if (menu_backdrop) ui_scale_menu_frame = renderer_present_count();
+        if (menu_feedback_blur) ui_scale_menu_feedback_frame = renderer_present_count();
         if (g_vk.hdr_output) {
             TexBackend *scene = pass_dbg_rt;
             vk_hdr_note_menu_weight(scene, menu_fade_mask, menu_blur_opacity, menu_backdrop);
