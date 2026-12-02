@@ -2550,6 +2550,7 @@ static void tab_graphics() {
         ImGui::SetItemTooltip("%s", T("Con FSR 3.1 o FSR 4, una escala fija (por ejemplo, 3x) define la resolución de salida.\n"
                                       "La calidad define el porcentaje de esa resolución que se renderiza.\n"
                                       "Con 'Igual que la ventana', la ventana define la salida (también para DLSS)."));
+#ifndef __linux__  // [XCDE] no frame generation on Linux (the runtime ignores frame_gen / cutscenes = 30fg there)
         ImGui::Checkbox(T("Generación de frames (FSR 3)"), &g.frame_gen);
         ImGui::SetItemTooltip("%s", T("Inserta un frame interpolado entre cada dos del juego en todo el juego: el doble de imágenes\n"
                               "por segundo (p. ej. FPS 30 -> 60 en pantalla). La de AMD: funciona con FSR 3.1 y con DLSS.\n"
@@ -2560,6 +2561,7 @@ static void tab_graphics() {
         ImGui::SetItemTooltip("%s", T("El juego va a tus FPS sin generación de frames; en las cinemáticas (donde el juego anima a\n"
                               "los personajes a 30) baja a 30 parejos y la generación las lleva a 60 en pantalla.\n"
                               "Pensado para jugar a 60 en un monitor de 60 Hz. Se aplica al iniciar el juego."));
+#endif
     } else {
         ImGui::TextDisabled("%s", T("Se aplica cuando la resolución interna es menor que la ventana."));
     }

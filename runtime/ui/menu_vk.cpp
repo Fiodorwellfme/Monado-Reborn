@@ -588,9 +588,11 @@ static void ui(void) {
                 ImGui::SetItemTooltip("%s", g_settings.ui_lang
                     ? "With FSR 3.1 or FSR 4, a fixed scale sets the output resolution. Quality sets the render percentage."
                     : "Con FSR 3.1 o FSR 4, la escala fija define la salida. La calidad define el porcentaje renderizado.");
+#ifndef __linux__  // [XCDE] no frame generation on Linux (temporal_fg.inc tmp_frame_gen_wanted)
                 ImGui::BeginDisabled(g_settings.upscaler != UPSCALE_FSR3);
                 ImGui::Checkbox(T("Generación de frames (FSR 3; activarla por primera vez: al reiniciar)"), &g_settings.frame_gen);
                 ImGui::EndDisabled();
+#endif
             }
             // [XCDE] One place per option, grouped as in the launcher: anti-aliasing, shadows, detail, effects, indicators.
             ImGui::SeparatorText("Antialiasing");
@@ -673,7 +675,13 @@ static void ui(void) {
                 const char *cut_en[] = {"Same as game", "Steady 30 FPS (like Switch)", "30 FPS + Frame Gen (restart)"};
                 const char *cut_es[] = {"Como el resto del juego", "30 estables (como en Switch)", "30 FPS + Frame Gen (al reiniciar)"};
                 int cm = g_settings.cutscene_mode < 0 || g_settings.cutscene_mode > 2 ? 0 : g_settings.cutscene_mode;
-                if (monado_combo(en ? "Cutscenes" : "Cinemáticas", &cm, en ? cut_en : cut_es, 3)) g_settings.cutscene_mode = cm;
+#ifdef __linux__  // [XCDE] no frame generation on Linux: 30fg runs as plain 30, so list (and show) it as that
+                const int ncut = 2;
+                if (cm == 2) cm = 1;
+#else
+                const int ncut = 3;
+#endif
+                if (monado_combo(en ? "Cutscenes" : "Cinemáticas", &cm, en ? cut_en : cut_es, ncut)) g_settings.cutscene_mode = cm;
             }
             {   // [XCDE] Background FPS cap when unfocused
                 const char *bg_en[] = {"Off (uncapped)", "15 FPS", "30 FPS"};

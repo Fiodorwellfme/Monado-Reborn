@@ -51,6 +51,7 @@ upscaler is just unavailable (`XCDE_NATIVE_FSR=0` skips both).
   Vulkan backend from the official SDK 1.1.4 (fetched at build time, pinned commit; needs `git` and
   `glslangValidator`). `third_party/fsr3_native/compat.h` supplies the float `abs` overloads the SDK expects:
   without them its Lanczos table was half 1.0 and stationary detail blurred (`tests/native/test_fsr3_temporal.cpp`).
+  It is the upscaler only: frame generation (`frame_gen`, `cutscenes = 30fg`) is Windows-only and ignored on Linux.
 - **AMD FSR 4 Lite INT8** (`build/linux/libmonado_fsr4.so`, `scripts/build_fsr4_linux.sh`): a native Vulkan
   implementation of FSR 4.1.2's Lite graph (GPL-2.0-or-later, `third_party/fsr4_native/`, ADR 0012). It needs the
   Lite model assets, prepared once with the preparation tool (`tools/package/fsr4_prepare.py`, packaged by
