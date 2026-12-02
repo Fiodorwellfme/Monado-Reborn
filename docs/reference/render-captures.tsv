@@ -106,3 +106,8 @@ Monado HUD preview frame 151841	Draw	Battle timing flash	24364	220		pass_151841_
 Monado HUD preview frame 153227	Draw	Block combat result	40229	215		pass_153227_219.png	2560x1440	72d7bebe00	72d7bec100	1ab787fcb8842a77	8cb487e7c14cf9bb		yes	7	4	5	1852x2196/1
 Monado HUD preview frame 26424	Draw	Battle timing flare first layer	13126	169		pass_26424_169.png	2560x1440	72d764f900	72d764fc00	6471a01cb01ab300	e5045f7ea32dd918		yes	7	4	1	32x32/25
 Monado HUD preview frame 26424	Draw	Battle timing flare second layer	13130	170		pass_26424_170.png	2560x1440	72d764f900	72d764fc00	6471a01cb01ab300	e5045f7ea32dd918		yes	7	4	1	64x64/25
+Monado HUD preview frame 136610	Draw	Enemy rose timer cap	6306	198		pass_136610_198.png	3840x2160	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	24x24/4d
+Monado HUD preview frame 136610	Draw	Enemy rose timer glow	6310	198		pass_136610_198.png	3840x2160	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	48x48/4d
+Monado HDR frame 154866	Draw	Transparent menu feedback fade	24343	195		pass_154866_195.png	3840x2160	72d7bcc400	72d7bcc700	667acba11fccef3f	6800de7120f4d600		yes	7	4	1	640x360/29,1280x720/25
+Monado HDR frame 185272	Draw	Transparent menu feedback fade	92387	191		pass_185272_191.png	3840x2160	72d7bcc400	72d7bcc700	667acba11fccef3f	6800de7120f4d600		yes	7	4	1	640x360/29,1280x720/25
+Monado HDR frame 189242	Draw	Transparent menu feedback fade	109121	193		pass_189242_193.png	3840x2160	72d7bcc400	72d7bcc700	667acba11fccef3f	6800de7120f4d600		yes	7	4	1	640x360/29,1280x720/25

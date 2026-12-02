@@ -11138,13 +11138,18 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         box[0] >= enemy_plate[0] - 48 && box[2] <= enemy_plate[2] + 48 &&
         box[1] >= -32 && 0.5f * (box[1] + box[3]) <= enemy_plate[1] + 8;
     bool rose_strip = sprite && inst == 1 && count == 6 && sprite_w == 96 && sprite_h == 32;
-    if (above_enemy && rose_strip) {
+    bool rose_follow = sprite && inst == 1 && count == 6 &&
+        rose_strip_frame == frame && serial == rose_strip_serial + 1;
+    const NvnTexture *rose_cap = rose_follow && sprite_w == 24 && sprite_h == 24
+        ? shader_texture_object(1, &fi->tex[0]) : NULL;
+    bool rose_timer_cap = rose_cap && rose_cap->format == 0x4d && rose_cap->addr == 0x7288eac000ull;
+    bool rose_glow = rose_follow && sprite_w == 48 && sprite_h == 48;
+    bool rose_timer = (above_enemy && rose_strip) || rose_timer_cap || rose_glow;
+    if (have_box && rose_timer) {
         rose_strip_frame = frame;
         rose_strip_serial = serial;
     }
-    bool rose_glow = sprite && inst == 1 && count == 6 && sprite_w == 48 && sprite_h == 48 &&
-        rose_strip_frame == frame && serial == rose_strip_serial + 1;
-    if (have_box && ((above_enemy && (rose_atlas || rose_strip || rose_glow)) ||
+    if (have_box && ((above_enemy && rose_atlas) || rose_timer ||
         (status_atlas && box[0] >= 0.26f * fw && box[2] <= 0.75f * fw &&
         box[1] >= -0.04f * fh && 0.5f * (box[1] + box[3]) < 0.06f * fh))) {
         *ax = 0.5f * fw;
@@ -14853,7 +14858,10 @@ fast_draw_vtx:;
         pass_dbg_rt->hdr_menu_blur_linear = menu_blur_linear_output;
     // Keep later feedback blurs on the scene after UI routing has begun.
     if (in_pass && pass_dbg_rt && !pass_hdr_hud && (menu_backdrop || menu_feedback_blur)) {
-        ui_scale_menu_frame = renderer_present_count();
+        // The feedback blur can precede the fading field HUD. Only the actual
+        // menu backdrop ends field scaling; the feedback fade arms trim detection.
+        if (menu_backdrop) ui_scale_menu_frame = renderer_present_count();
+        if (menu_feedback_blur) ui_scale_menu_feedback_frame = renderer_present_count();
         if (g_vk.hdr_output) {
             TexBackend *scene = pass_dbg_rt;
             vk_hdr_note_menu_weight(scene, menu_fade_mask, menu_blur_opacity, menu_backdrop);
