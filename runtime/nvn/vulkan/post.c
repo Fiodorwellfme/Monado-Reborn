@@ -14,6 +14,7 @@
 #error "runtime/nvn/vulkan/post.c must include vkq.h after vk.h: its recording has to go through the ordered worker"
 #endif
 #include "temporal.h"
+#include "fsr4.h"
 #include "../renderer.h"
 #include "../../settings.h"
 #include "../../env_cache.h"  // [XCDE] cached getenv
@@ -248,19 +249,22 @@ static void post_pass(VkCommandBuffer cb, const char *fs, const VkImageView *src
 }
 
 // The view the present samples: the game image, or its anti-aliased / upscaled version. ow x oh: the whole image's
-// size in the window (its crop is drawn into the viewport).
+// reconstruction size. The present draw scales its crop into the viewport.
 static VkImageView fg_scene;  // [XCDE] this frame's upscaled scene before the HUD composite (frame generation's HUD-less copy)
 float vk_frame_clear[4];       // (device.c: the window image's clear colour this frame)
-static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, double ow_d, double oh_d) {
+static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, double ow_d, double oh_d, bool fixed_fsr) {
     VkImageView v = raw_view(b);
     fg_scene = VK_NULL_HANDLE;
     bool smaa = g_settings.antialias == AA_SMAA;
     uint32_t ow = (uint32_t)lround(ow_d), oh = (uint32_t)lround(oh_d);
     if (ow > 16384) ow = 16384;
     if (oh > 16384) oh = 16384;
-    bool tmp_on = tmp_enabled();
-    bool fsr = (g_settings.upscaler == UPSCALE_FSR1 || (!tmp_on && g_settings.upscaler == UPSCALE_FSR3)) &&
-               (ow > b->width + 1 || oh > b->height + 1);  // (an upscale only; FSR 3 falls back to FSR 1 when unavailable)
+    bool fsr4 = g_settings.upscaler == UPSCALE_FSR4_LITE;
+    bool fsr4_size_ok = !fsr4 || fsr4_supports_output(ow, oh);
+    bool tmp_on = fsr4_size_ok && tmp_enabled();
+    bool fsr = (g_settings.upscaler == UPSCALE_FSR1 ||
+                (!tmp_on && (g_settings.upscaler == UPSCALE_FSR3 || fixed_fsr || !fsr4_size_ok))) &&
+               (ow > b->width + 1 || oh > b->height + 1);  // Spatial fallback only when it can upscale.
     bool upscaled = false;  // [XCDE] v12 #29: v is already at the output size (the SMAA below then runs at ow x oh)
     // [XCDE] v12 #29: XCDE_SMAA_AFTER_UPSCALE=0 restores the behaviour before the change (no SMAA under FSR 3 / DLSS,
     // SMAA at the render resolution under FSR 1), so a tester can A/B without rebuilding.
@@ -384,9 +388,12 @@ static VkImageView rp_src;  // (vk_present_redraw) the last final image and its 
 static VkViewport rp_vp;
 static float rp_pv[8];
 // Inside the window image's rendering (device.c vk_frame_begin): the game image into (vx, vy, vw, vh).
-void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8]) {
+void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8],
+                     unsigned fsr_w, unsigned fsr_h) {
     if (!b || !b->image || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return;
-    VkImageView src = post_process(cb, b, pv[6] > 0 ? vw / pv[6] : vw, pv[7] > 0 ? vh / pv[7] : vh);
+    double ow = fsr_w ? fsr_w : (pv[6] > 0 ? vw / pv[6] : vw);
+    double oh = fsr_h ? fsr_h : (pv[7] > 0 ? vh / pv[7] : vh);
+    VkImageView src = post_process(cb, b, ow, oh, fsr_w != 0);
     vk_gp_mark(cb, "post: present %ux%u", g_vk.sc_extent.width, g_vk.sc_extent.height);
     VkPipeline p = present_pipeline(g_vk.sc_format);
     {   // [XCDE] FSR 3 frame generation: the same frame without the HUD, drawn the same way (temporal_fg.inc). Without a
