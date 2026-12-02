@@ -420,13 +420,6 @@ static inline bool ui_scale_frame_anchor(UiScaleFrame *f, const float box[4], fl
         if (ui_scale_in_bubble_(box, f->bx, f->by, w, h)) return false;
         f->bubble = false;
     }
-    // The party gauge, rows and reward text share the upper-left anchor.
-    // Reward glyphs and their effects can sit outside the narrow edge band.
-    if (box[0] >= -0.025f * w && box[2] <= 0.18f * w &&
-        box[1] >= -0.025f * h && box[3] <= 0.59f * h) {
-        *ax = 0; *ay = 0;
-        return true;
-    }
     // GitHub #241: non-cutscene bottom dialogue (speaker bar + speaker name + Line 1/2 text + "A" icon) scales
     // immediately around bottom-center (w/2, h) from frame 1 instead of staying at 100% until Line 2 wraps.
     if (ui_scale_is_dlg_bar_(box, w, h)) {
@@ -560,6 +553,13 @@ static inline bool ui_scale_frame_anchor(UiScaleFrame *f, const float box[4], fl
                 }
             }
         }
+    }
+    // The party gauge, rows and reward text share the upper-left anchor.
+    // Keep them in f->cur[] so adjacent party HUD pieces extending past 0.18*w can chain.
+    if (box[0] >= -0.025f * w && box[2] <= 0.18f * w &&
+        box[1] >= -0.025f * h && box[3] <= 0.59f * h) {
+        *ax = 0; *ay = 0;
+        res = true;
     }
     // The Arts palette uses the same transform with or without the bottom strip.
     // Keep its geometry in the frame groups for the neighbouring HUD pieces.
