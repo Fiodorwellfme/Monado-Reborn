@@ -15,3 +15,6 @@ Water Ether Deposit frame 15129	Image	System Menu late Examine and Story HUD	420
 Water Ether Deposit frame 15129	Image	Opening System Menu HUD with field widgets	42129	212		build/pass_15129_212.png	3840x2160
 Water Ether Deposit frame 15130	Image	Field HUD before System Menu blur	47528	211		build/pass_15130_211.png	3840x2160
 Water Ether Deposit frame 15130	Image	System Menu HUD after field split	47633	222		build/pass_15130_222.png	3840x2160
+Expanded minimap frame 3828	Image	Expanded minimap route dots	32713	218		build/pass_3828_218.png	3840x2160
+Expanded minimap frame 3828	Image	Expanded minimap route dots	32774	219		build/pass_3828_219.png	3840x2160
+Expanded minimap frame 3828	Image	Expanded minimap route dots	33116	220		build/pass_3828_220.png	3840x2160

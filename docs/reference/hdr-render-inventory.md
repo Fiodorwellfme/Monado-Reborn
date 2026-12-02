@@ -10,6 +10,7 @@ Pass numbers refer to the named capture. Shader hashes below are content hashes.
 |---|---|---|
 | Route Warning stripes | `81502cc47d5be13e` / `22d2d0ca8e135fe4` | Two 232×40 textures in format 0x4d and a Warning panel viewport. |
 | Minimap route dots | `1683e251045be13e` / `8b0e20708e135fe4` | 16×16 dot and 144×144 mask, both format 0x4d. |
+| Expanded minimap route dots | `1683e251045be13e` / `8b0e20708e135fe4` | 16×16 dot textures and a 696×696 mask, all format 0x4d. Frame 3828 in `build/ui-f9-20261130-154150.log`, lines 32709–32712 and 32717–32720, records two source-alpha blended twelve-index draws on the scene. The yellow path is visible in `pass_3828_219.png`. Monado HDR now accepts the larger mask in the route-dot match so the path follows HUD brightness. |
 | Battle timing ring | `667acba11fccef3f` / `b46dac89bce794ea` | 384-index alpha-blended mesh with a 32×32 mask in format 0x4d. |
 | Autosave icon and glow | `667acba11fccef3f` / `2f27feadc02db328` | Bottom-left six-index quads with 144×144 or 80×80 format 0x4d textures. Frame 6563, draw lines 13434–13468 in `build/monado_hdr.log`, output pass 224. The captured loading dimmer leaves them on the scene. The Monado HDR match routes the standard sprites to the HUD and additive sprites to its glow attachment. |
 
