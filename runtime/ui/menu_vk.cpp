@@ -550,6 +550,9 @@ static void ui(void) {
                 static const char *uq[] = {"Nativo (solo antialiasing)", "Calidad (67 %)", "Equilibrado (59 %)", "Rendimiento (50 %)",
                                            "Ultra rendimiento (33 %)"};
                 monado_combo(T("Calidad del escalado"), &g_settings.upscale_quality, TL(uq, 5).p, 5);
+                ImGui::SetItemTooltip("%s", g_settings.ui_lang
+                    ? "With FSR 3.1 or FSR 4, a fixed scale sets the output resolution. Quality sets the render percentage."
+                    : "Con FSR 3.1 o FSR 4, la escala fija define la salida. La calidad define el porcentaje renderizado.");
                 ImGui::BeginDisabled(g_settings.upscaler != UPSCALE_FSR3);
                 ImGui::Checkbox(T("Generación de frames (FSR 3; activarla por primera vez: al reiniciar)"), &g_settings.frame_gen);
                 ImGui::EndDisabled();

@@ -56,5 +56,37 @@ int main(void) {
     output_scale(5760,1080,true,42,5,&o);
     assert(lround(o.sx*1280)==3840 && lround(o.sy*720)==720);
     assert(fabs(o.vw-5760)<.001 && fabs(o.vh-1080)<.001);
-    puts("output scale: absolute limits, CPU bottleneck, profile switching, 1.5x, 48:9 and the 8-pixel grid passed"); return 0;
+    // Fixed FSR targets are independent of the presentation box.
+    const int fsr[] = {UPSCALE_FSR3, UPSCALE_FSR4_LITE};
+    const int expected[][2] = {{3840,2160}, {2560,1440}, {2256,1272}, {1920,1080}, {1280,720}};
+    for (int u = 0; u < 2; ++u) {
+        g_settings.upscaler = fsr[u];
+        g_settings.res_mode = 3;
+        for (int q = UQ_NATIVE; q <= UQ_ULTRA; ++q) {
+            g_settings.upscale_quality = q;
+            output_scale(1920,1080,false,43,5,&o);
+            assert(o.fsr_w == 3840 && o.fsr_h == 2160);
+            assert(lround(o.sx * 1280) == expected[q][0] && lround(o.sy * 720) == expected[q][1]);
+            assert(o.vw == 1920 && o.vh == 1080);
+        }
+        g_settings.res_mode = RES_1_5;
+        output_scale(3840,2160,false,44,5,&o);
+        assert(o.fsr_w == 1920 && o.fsr_h == 1080);
+        assert(lround(o.sx * 1280) == 640 && lround(o.sy * 720) == 360);
+        g_settings.res_mode = 2;
+        output_scale(3840,1080,true,45,5,&o);
+        assert(o.fsr_w == 5120 && o.fsr_h == 1440);
+        assert(lround(o.sx * 1280) == 1704 && lround(o.sy * 720) == 480);
+        g_settings.res_mode = RES_Q50;
+        output_scale(1920,1080,false,46,5,&o);
+        assert(!o.fsr_w && !o.fsr_h && lround(o.sy * 720) == 540);
+    }
+    g_settings.res_mode = 3;
+    g_settings.upscaler = UPSCALE_DLSS;
+    output_scale(1920,1080,false,47,5,&o);
+    assert(!o.fsr_w && !o.fsr_h && lround(o.sy * 720) == 2160);
+    g_settings.upscaler = UPSCALE_BILINEAR;
+    output_scale(1920,1080,false,48,5,&o);
+    assert(!o.fsr_w && !o.fsr_h && lround(o.sy * 720) == 2160);
+    puts("output scale: absolute limits, CPU bottleneck, profile switching, 1.5x, 48:9, fixed FSR targets and the 8-pixel grid passed"); return 0;
 }
