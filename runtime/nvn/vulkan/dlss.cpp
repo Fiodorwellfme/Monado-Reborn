@@ -322,7 +322,7 @@ static bool inv4(const double m[16], double o[16]) {
 
 // reproj: the previous clip position from this frame's (column vectors), as temporal.c computed it.
 extern "C" bool dlss_evaluate(VkCommandBuffer cb, const TexBackend *color, const TexBackend *mv, const TexBackend *depth,
-                              const TexBackend *out, const TexBackend *hud, const float jitter[2], bool reset, const TmpCamera *cam,
+                              const TexBackend *out, const TexBackend *hud, const float jitter[2], bool reset, bool hdr_input, const TmpCamera *cam,
                               const double reproj[16]) {
     if (!dlss_ok) return false;
     static uint32_t frame;
@@ -367,7 +367,7 @@ extern "C" bool dlss_evaluate(VkCommandBuffer cb, const TexBackend *color, const
     o.outputWidth = out->width;
     o.outputHeight = out->height;
     o.useAutoExposure = sl::Boolean::eTrue;
-    o.colorBuffersHDR = sl::Boolean::eFalse;  // (the game image: gamma-encoded LDR)
+    o.colorBuffersHDR = hdr_input ? sl::Boolean::eTrue : sl::Boolean::eFalse;
     if (p_slDLSSSetOptions(vp, o) != sl::Result::eOk) return false;
     sl::Resource rc = tex(color, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     sl::Resource rd = tex(depth, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
@@ -684,9 +684,9 @@ static DlssImage ngx_image(const TexBackend *b) {
 }
 
 extern "C" bool dlss_evaluate(VkCommandBuffer cb, const TexBackend *color, const TexBackend *mv, const TexBackend *depth,
-                              const TexBackend *out, const TexBackend *hud, const float jitter[2], bool reset, const TmpCamera *cam,
+                              const TexBackend *out, const TexBackend *hud, const float jitter[2], bool reset, bool hdr_input, const TmpCamera *cam,
                               const double reproj[16]) {
-    (void)cam; (void)reproj;
+    (void)hdr_input; (void)cam; (void)reproj;
     if (!ngx_ok || !p_ngx_evaluate || !color || !mv || !depth || !out || !jitter) return false;
     DlssFrame f{};
     f.color = ngx_image(color);
@@ -733,9 +733,9 @@ bool dlss_create_surface(void *sdl_window, VkInstance instance, VkPhysicalDevice
 PFN_vkVoidFunction dlss_proxy(VkDevice dev, const char *name) { (void)dev; (void)name; return NULL; }
 bool dlss_available(void) { return false; }
 bool dlss_evaluate(VkCommandBuffer cb, const TexBackend *color, const TexBackend *mv, const TexBackend *depth,
-                   const TexBackend *out, const TexBackend *hud, const float jitter[2], bool reset, const TmpCamera *cam,
+                   const TexBackend *out, const TexBackend *hud, const float jitter[2], bool reset, bool hdr_input, const TmpCamera *cam,
                    const double reproj[16]) {
-    (void)cb; (void)color; (void)mv; (void)depth; (void)out; (void)hud; (void)jitter; (void)reset; (void)cam; (void)reproj;
+    (void)cb; (void)color; (void)mv; (void)depth; (void)out; (void)hud; (void)jitter; (void)reset; (void)hdr_input; (void)cam; (void)reproj;
     return false;
 }
 void dlss_reset(void) {}
