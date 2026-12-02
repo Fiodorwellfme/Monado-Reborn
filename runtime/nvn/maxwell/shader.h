@@ -36,6 +36,14 @@ enum { STAGE_VERTEX = 0, STAGE_FRAGMENT = 1, STAGE_GEOMETRY = 2, STAGE_TESS_CTRL
 enum { TEXTYPE_1D, TEXTYPE_2D, TEXTYPE_3D, TEXTYPE_CUBE, TEXTYPE_2D_ARRAY, TEXTYPE_CUBE_ARRAY, TEXTYPE_1D_ARRAY,
        TEXTYPE_BUFFER, TEXTYPE_2D_MS };
 
+// Per-slot fragment texture UV provenance recorded by maxwell_translate().
+enum {
+    TEX_UV_UNKNOWN = 0,
+    TEX_UV_FRAGCOORD = 1,     // proven own-pixel from gl_FragCoord.xy
+    TEX_UV_VARYING_BASE = 2,  // 2 + k (0..31): proven screen UV from varying vK
+    TEX_UV_CONFLICT = 0xFF,   // distorted, offset, or mixed UV sources
+};
+
 typedef struct {
     uint8_t attr_kind[32];  // vertex inputs: 0 float, 1 signed int, 2 unsigned int
     uint8_t rt_kind[8];     // fragment outputs: 0 float, 1 signed int, 2 unsigned int
@@ -99,6 +107,12 @@ typedef struct {
     uint32_t num_insts;
     char error[256];        // set when translation fails
     bool xfb_only_store;    // GLSL: the generated transform-feedback epilogue is the only guest heap writer
+    // [XCDE] Static shader metadata populated during translation (zero-cost lookup in exec.c).
+    uint64_t sampled_tex_mask;  // bit i: tex[i] is actually sampled/fetched (not TXQ/textureSize-only)
+    uint32_t clip_v_mask;       // vertex: varyings v0..v31 carrying gl_Position (x, y, w)
+    uint8_t rigid_cull_attr;    // vertex: base attr 1..13 of 3x4 instanced transform (0 = none)
+    uint8_t rigid_cull_cb3_row; // vertex: cb3 row base 0..12 of viewProj matrix
+    uint8_t tex_uv_source[64];  // fragment: TEX_UV_* provenance per tex[i]
 } ShaderInfo;
 
 // Global memory (LDG/STG) is addressed through one buffer that wraps the guest heap.

@@ -26,6 +26,7 @@ run_test() {
 }
 
 run_test test_cliff_batch -std=c11 -Wall -Wextra -Werror tests/native/test_cliff_batch.c
+run_test test_shader_analysis -std=c11 -Wall -Wextra -Werror tests/native/test_shader_analysis.c -lm
 run_test test_display_options -std=c11 -Wall -Wextra -Werror tests/native/test_display_options.c
 run_test test_foliage_distance -std=c11 -Wall -Wextra -Werror tests/native/test_foliage_distance.c runtime/hle/foliage_distance.c -lm
 run_test test_footstep_repeat -std=gnu11 -D_GNU_SOURCE -w -ffunction-sections -fdata-sections -Wl,--gc-sections tests/native/test_footstep_repeat.c -lpthread -lm

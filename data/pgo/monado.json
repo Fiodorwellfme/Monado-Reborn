@@ -6,11 +6,10 @@
     "runtime/simd.h": "a1a78c5324e1c74fac9abfea0165ed54f81f84d24731e37dceeda281d96db5dc",
     "runtime/simd_fp.h": "3ee24ca43bb6f5a38ed2d276858af19fad108289d6d3fe09c5aa06ecdf4e1a62"
   },
-  "created": "2026-11-27T17:01:37",
+  "created": "2026-12-02T02:14:47",
   "profraw": [
-    "default_10757565745380509635_0.profraw",
-    "default_16906413687449169859_0.profraw"
+    "default_16907426943384051651_0.profraw"
   ],
-  "bytes": 11941720,
-  "text_bytes": 7637357
+  "bytes": 11975616,
+  "text_bytes": 7680037
 }

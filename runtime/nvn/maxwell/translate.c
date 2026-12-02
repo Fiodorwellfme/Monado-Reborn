@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include "shader.h"
+#include "shader_analysis.h"
 #include "../../platform.h"  // [XCDE] T275: rt_logf, the timestamped diagnostics log
 
 // [XCDE] T281: per-thread, so precompile workers can translate concurrently (exec.c sets them right before the call).
@@ -578,6 +579,7 @@ static int tex_slot(Ctx *c, uint32_t index, int type, bool shadow, bool array) {
     if (index >= 8192) return 0;
     if (c->tex_slot[index]) {
         int s = c->tex_slot[index] - 1;
+        if (type >= 0 && s < 64) c->info->sampled_tex_mask |= 1ull << s;
         if (type >= 0 && c->tex_weak[s]) {
             ShaderTexture *t = &c->info->tex[s];
             t->type = (uint8_t)type;
@@ -604,6 +606,7 @@ static int tex_slot(Ctx *c, uint32_t index, int type, bool shadow, bool array) {
     t->type = (uint8_t)type;
     t->shadow = shadow;
     t->is_array = array;
+    if (!weak && s < 64) c->info->sampled_tex_mask |= 1ull << s;
     return s;
 }
 
@@ -2612,6 +2615,12 @@ static ShaderInfo *glsl_finish(Ctx *c, int flow_mode, bool dbg) {
     info->attr_mask = c->in_attr_mask;
     info->out_mask = stage == STAGE_FRAGMENT ? c->omap_target : c->out_attr_mask;
     info->uses_iid = c->uses_iid;
+    if (stage == STAGE_VERTEX && info->msl) {
+        info->clip_v_mask = shader_clip_varying_mask(info->msl);
+        info->rigid_cull_attr = shader_rigid_cull_attr(info->msl, &info->rigid_cull_cb3_row);
+    } else if (stage == STAGE_FRAGMENT && info->msl) {
+        shader_fs_tex_uv_sources(info->msl, info->tex_uv_source);
+    }
     free(c->body.buf);
     free(c);
     return info;
