@@ -120,6 +120,13 @@ typedef struct {
     bool gpu_memory_budget; // use VK_EXT_memory_budget when exposed; informational allocator support
     bool input_rumble;   // [XCDE] hand rumble through to SDL when the game vibrates (hid cmds 201+hid_set.c)
     bool taa_off;        // [XCDE] remove only the game's temporal AA (lib_nx.ini tmaa): xcde.ini taa = 0 (default: removed)
+    bool hdr_enabled;
+    int hdr_tonemapper;      // 0 = Neutwo, 1 = PsychoV35
+    int hdr_peak_nits;
+    int hdr_ui_nits;
+    int hdr_paper_white_nits;
+    int hdr_saturation_percent;
+    int hdr_gamma_percent;
     // [XCDE] Optional gameplay cheats (ported from Monado II; runtime/cheats_options.h): each off by default, live from F1.
     bool cheat_damage_dealt, cheat_damage_received, cheat_exp, cheat_ap, cheat_sp, cheat_gold, cheat_enemy_health;
     int cheat_damage_dealt_percent, cheat_damage_received_percent, cheat_exp_percent, cheat_ap_percent,
