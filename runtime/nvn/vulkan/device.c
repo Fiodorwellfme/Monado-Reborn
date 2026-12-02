@@ -992,6 +992,21 @@ static void create_swapchain(void) {
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = present_mode(), .clipped = VK_TRUE,
         .oldSwapchain = old};
+    // [XCDE] FSR 3 frame generation (GitHub #294): AMD's swapchain wrapper (vkCreateSwapchainFFXAPI) holds one swapchain
+    // at a time and refuses to create another while it exists (VK_ERROR_INITIALIZATION_FAILED). Create-then-destroy made
+    // every re-creation with frame generation on fatal: the borderless/fullscreen switch, alt-tab, an out-of-date
+    // swapchain, the F1 V-Sync toggle - and the fatal exit with AMD's presenter threads still on the queues could leave
+    // the process unkillable on NVIDIA. recreate_swapchain() has drained its presents and idled the device, so destroy
+    // the old one first and create anew.
+    extern bool tmp_fg_active(void);
+    if (old && tmp_fg_active()) {
+        for (uint32_t i = 0; i < g_vk.sc_count; i++) { vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL); g_vk.sc_views[i] = VK_NULL_HANDLE; }
+        g_vk.sc_count = 0;
+        sc_destroy(g_vk.dev, old, NULL);
+        g_vk.swapchain = VK_NULL_HANDLE;
+        old = VK_NULL_HANDLE;
+        ci.oldSwapchain = VK_NULL_HANDLE;
+    }
     VK_CHECK(sc_create(g_vk.dev, &ci, NULL, &g_vk.swapchain));
     for (uint32_t i = 0; i < g_vk.sc_count; i++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
     if (old) sc_destroy(g_vk.dev, old, NULL);
