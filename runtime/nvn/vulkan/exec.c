@@ -1,3 +1,4 @@
+#include "../../ui/menu.h"
 #include "../../staging_copy.h"
 #include "../../render_policy.h"
 #include "../../descriptor_cache.h"
@@ -10260,6 +10261,7 @@ static VkCliffBatch cliff_batch_try(CmdRec *r, Prog *pr);
 static uint64_t ui_scale_menu_feedback_frame = ~0ull;
 static uint64_t ui_scale_menu_frame = ~0ull;  // Last frame a menu sizing boundary was drawn.
 static float ui_scale_factor(void) {
+    if (menu_hud_preview_active()) return menu_hud_preview_scale() / 100.0f;
     static float env = -2;
     if (env == -2) { const char *e = getenv("XCDE_UI_SCALE"); env = e && *e ? (float)atof(e) : -1; }
     if (env > 0) return env < UI_SCALE_MIN / 100.0f ? UI_SCALE_MIN / 100.0f : env > 1.0f ? 1.0f : env;
@@ -10267,15 +10269,15 @@ static float ui_scale_factor(void) {
 }
 // [XCDE] GitHub #243: screen-space bounding box (guest pixels) of a single-instance 2D UI quad from vertex cbuf 3
 // and attribute 0 float positions (RG32F/RGB32F/RGBA32F). false when the draw is not a 2D cbuf-3 quad.
-static bool ui_draw_quad_box(CmdRec *r, bool indexed, float box[4]) {
-    if (!st.ubuf[0][0].addr || st.ubuf[0][0].size < 32 || !st.rt.color[0]) return false;
-    const float *m = (const float *)(uintptr_t)st.ubuf[0][0].addr;
+static bool ui_quad_box(const __typeof__(st) *state, const CmdRec *r, bool indexed, float box[4]) {
+    if (!state->ubuf[0][0].addr || state->ubuf[0][0].size < 32 || !state->rt.color[0]) return false;
+    const float *m = (const float *)(uintptr_t)state->ubuf[0][0].addr;
     uint32_t count = (uint32_t)r->x[2], inst = (uint32_t)(indexed ? r->x[6] : r->x[4]);
-    uint8_t afmt = st.nattrib > 0 ? (uint8_t)(st.attrib[0] & 0xFF) : 0;
+    uint8_t afmt = state->nattrib > 0 ? (uint8_t)(state->attrib[0] & 0xFF) : 0;
     if (inst > 1 || !count || count > 64 || (afmt != 0x16 && afmt != 0x22 && afmt != 0x2e)) return false;
-    uint32_t a = st.attrib[0], stream = (a >> 8) & 0x1F, off = a >> 13;
-    uint32_t stride = stream < (uint32_t)st.nstream ? st.stream[stream][0] : 0;
-    uint64_t vb = stream < 16 ? st.vbuf[stream].addr : 0, vsz = stream < 16 ? st.vbuf[stream].size : 0;
+    uint32_t a = state->attrib[0], stream = (a >> 8) & 0x1F, off = a >> 13;
+    uint32_t stride = stream < (uint32_t)state->nstream ? state->stream[stream][0] : 0;
+    uint64_t vb = stream < 16 ? state->vbuf[stream].addr : 0, vsz = stream < 16 ? state->vbuf[stream].size : 0;
     float lx0 = 0, ly0 = 0, lx1 = 0, ly1 = 0;
     bool any = false;
     for (uint32_t i = 0; vb && stride && i < count; i++) {
@@ -10294,15 +10296,212 @@ static bool ui_draw_quad_box(CmdRec *r, bool indexed, float box[4]) {
         else { lx0 = fminf(lx0, p[0]); lx1 = fmaxf(lx1, p[0]); ly0 = fminf(ly0, p[1]); ly1 = fmaxf(ly1, p[1]); }
     }
     if (!any) return false;
-    if (st.program && st.program->stages[0].code_hash == 0x667acba11fccef3full) {
+    if (state->program && state->program->stages[0].code_hash == 0x667acba11fccef3full) {
         const float xy[8] = {m[0], m[1], 0, m[3], m[4], m[5], 0, m[7]};
-        return ui_scale_box(xy, lx0, ly0, lx1, ly1, st.viewport[0], box);
+        return ui_scale_box(xy, lx0, ly0, lx1, ly1, state->viewport[0], box);
     }
-    return ui_scale_box(m, lx0, ly0, lx1, ly1, st.viewport[0], box);
+    return ui_scale_box(m, lx0, ly0, lx1, ly1, state->viewport[0], box);
 }
-// Classify a UI draw from its guest-pixel bounds. Text uses the per-instance glyph rectangles;
-// small meshes use their vertex positions. Layouts with unknown extents contribute only their origin.
-static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax, float *ay) {
+static bool ui_draw_quad_box(CmdRec *r, bool indexed, float box[4]) {
+    return ui_quad_box(&st, r, indexed, box);
+}
+
+// Read the tail's draw state before recording the first speech tile. No guest
+// writes or Vulkan commands are performed by this bounded lookahead.
+static bool ui_probe_anchor(const CmdRec *first, const ShaderInfo *fi, float *x, float *y, float *digit_bounds) {
+    if (fi->ntex != 1 || fi->tex[0].is_image) return false;
+    const int slot = ((int)fi->tex[0].handle_offset - 0x20) / 8;
+    if (slot < 0 || slot >= 32) return false;
+    __typeof__(st) probe = st;
+    const uint64_t bound_texture = probe.tex[1][slot];
+    const NvnDescPool *bound_pool = probe.tpool;
+    float prev_x = digit_bounds ? 0.5f * (digit_bounds[0] + digit_bounds[2]) : 0;
+    float direction = 0;
+    const CmdRec *r = (const CmdRec *)((const uint8_t *)first + first->size);
+    for (unsigned commands = 0, draws = 0; commands < 160 && draws < (digit_bounds ? 7u : 16u); ++commands) {
+        switch (r->op) {
+        case CMD_END: case CMD_CALL: case CMD_SET_RENDER_TARGETS:
+        case CMD_UPDATE_UNIFORM_BUFFER: case CMD_DISPATCH:
+        case CMD_COPY_BUFFER_TO_BUFFER:
+            return digit_bounds != NULL;
+        case CMD_JUMP:
+            r = (const CmdRec *)(uintptr_t)r->x[0];
+            continue;
+        case CMD_BIND_PROGRAM:
+            probe.program = (NvnProgram *)(uintptr_t)r->x[0];
+            break;
+        case CMD_BIND_VERTEX_ATTRIB:
+            probe.nattrib = r->x[0] < 32 ? (int)r->x[0] : 32;
+            if (probe.nattrib) memcpy(probe.attrib, r->extra, probe.nattrib * sizeof probe.attrib[0]);
+            break;
+        case CMD_BIND_VERTEX_STREAM:
+            probe.nstream = r->x[0] < 16 ? (int)r->x[0] : 16;
+            if (probe.nstream) memcpy(probe.stream, r->extra, probe.nstream * sizeof probe.stream[0]);
+            break;
+        case CMD_BIND_VERTEX_BUFFERS:
+            if (r->x[0] < 16) {
+                size_t n = r->x[1] < 16 - r->x[0] ? r->x[1] : 16 - r->x[0];
+                memcpy(probe.vbuf + r->x[0], r->extra, n * sizeof probe.vbuf[0]);
+            }
+            break;
+        case CMD_BIND_UNIFORM_BUFFERS:
+            if (r->x[0] == 0 && r->x[1] == 0 && r->x[2])
+                memcpy(&probe.ubuf[0][0], r->extra, sizeof probe.ubuf[0][0]);
+            break;
+        case CMD_BIND_TEXTURES:
+            if (r->x[0] == 1 && r->x[1] <= (uint64_t)slot && (uint64_t)slot - r->x[1] < r->x[2])
+                memcpy(&probe.tex[1][slot], (const uint8_t *)r->extra + ((uint64_t)slot - r->x[1]) * 8, 8);
+            break;
+        case CMD_SET_TEXTURE_POOL:
+            probe.tpool = (NvnDescPool *)(uintptr_t)r->x[0];
+            break;
+        case CMD_SET_VIEWPORTS:
+            if (r->x[0] == 0 && r->x[1]) memcpy(probe.viewport[0], r->extra, sizeof probe.viewport[0]);
+            break;
+        case CMD_DRAW_ELEMENTS: case CMD_DRAW_ARRAYS: {
+            ++draws;
+            if (!probe.program) return digit_bounds != NULL;
+            uint64_t vs = probe.program->stages[0].code_hash;
+            uint64_t fs = probe.program->stages[1].code_hash;
+            if (digit_bounds) {
+                if (vs != 0x8035ea9b9af67e59ull || fs != 0xb46dac89bce794eaull ||
+                    r->op != CMD_DRAW_ELEMENTS || r->x[2] != 4 || r->x[6] != 1 ||
+                    probe.tpool != bound_pool ||
+                    (probe.tex[1][slot] & 0xFFFFF) != (bound_texture & 0xFFFFF))
+                    return true;
+                float box[4];
+                if (!ui_quad_box(&probe, r, true, box)) return true;
+                float next_x = 0.5f * (box[0] + box[2]), dx = next_x - prev_x;
+                if (fabsf(dx) < 1 || fabsf(dx) > 48 || (direction && dx * direction < 0) ||
+                    fabsf(0.5f * (box[1] + box[3]) - *y) > 6)
+                    return true;
+                direction = dx;
+                prev_x = next_x;
+                digit_bounds[0] = fminf(digit_bounds[0], box[0]);
+                digit_bounds[2] = fmaxf(digit_bounds[2], box[2]);
+                *x = 0.5f * (digit_bounds[0] + digit_bounds[2]);
+                break;
+            }
+            if (vs == 0xf39db69c7fec4b72ull && fs == 0xe3e86ad310e794eaull) break;
+            // The shop badge can be emitted between the panel and its tail.
+            if (vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull && r->x[2] == 4)
+                break;
+            if (vs != 0x667acba11fccef3full || fs != 0x2f27feadc02db328ull || r->x[2] != 6)
+                return digit_bounds != NULL;
+            uint64_t handle = probe.tex[1][slot];
+            uint32_t index = handle & 0xFFFFF;
+            if (!handle || !probe.tpool || index >= (uint32_t)probe.tpool->count) return digit_bounds != NULL;
+            const NvnTexture *texture = ((NvnTexEntry *)probe.tpool->entries)[index].tex;
+            if (!texture || texture->width != 40 || texture->height != 56) return digit_bounds != NULL;
+            float bounds[4];
+            if (!ui_quad_box(&probe, r, r->op == CMD_DRAW_ELEMENTS, bounds)) return digit_bounds != NULL;
+            *x = bounds[2];
+            *y = bounds[3];
+            return true;
+        }
+        default: break;
+        }
+        r = (const CmdRec *)((const uint8_t *)r + r->size);
+    }
+    return digit_bounds != NULL;
+}
+
+// The triangle is drawn before its label. Read the label's current layout
+// origin so the triangle can bob without moving its label's scaling pivot.
+static float npc_marker_anchor_y(const CmdRec *first, float x, float y, float fw, float fh) {
+    NvnProgram *program = st.program;
+    Range constants = st.ubuf[0][0];
+    const CmdRec *r = (const CmdRec *)((const uint8_t *)first + first->size);
+    for (unsigned i = 0; i < 64; ++i) {
+        switch (r->op) {
+        case CMD_END: case CMD_CALL: case CMD_SET_RENDER_TARGETS:
+        case CMD_UPDATE_UNIFORM_BUFFER: case CMD_DISPATCH: case CMD_SET_VIEWPORTS:
+        case CMD_COPY_BUFFER_TO_BUFFER:
+            return y;
+        case CMD_JUMP:
+            r = (const CmdRec *)(uintptr_t)r->x[0];
+            continue;
+        case CMD_BIND_PROGRAM:
+            program = (NvnProgram *)(uintptr_t)r->x[0];
+            break;
+        case CMD_BIND_UNIFORM_BUFFERS:
+            if (r->x[0] == 0 && r->x[1] == 0 && r->x[2])
+                memcpy(&constants, r->extra, sizeof constants);
+            break;
+        case CMD_DRAW_ELEMENTS: case CMD_DRAW_ARRAYS: {
+            if (!program || r->op != CMD_DRAW_ELEMENTS || r->x[2] != 4 ||
+                !constants.addr || constants.size < 32)
+                return y;
+            uint64_t fs = program->stages[1].code_hash;
+            if (fs != 0xa273bfef2c460957ull && fs != 0x01d12398c94b9eefull &&
+                fs != 0x8cb487e7c14cf9bbull)
+                return y;
+            const float *m = (const float *)(uintptr_t)constants.addr;
+            float label_x = 0.5f * fw * (m[3] + 1.0f);
+            float label_y = 0.5f * fh * (1.0f - m[7]);
+            return fabsf(label_x - x) <= 0.22f * fw && fabsf(label_y - y) <= 58 ? label_y : y;
+        }
+        default: break;
+        }
+        r = (const CmdRec *)((const uint8_t *)r + r->size);
+    }
+    return y;
+}
+
+// The fullscreen backdrop quad uses a shared opacity on all four vertices.
+static bool menu_blur_vertex_opacity(const CmdRec *draw, float *opacity) {
+    Range constants = st.ubuf[0][0];
+    if (!constants.addr || constants.size < 80 || st.nattrib < 2 || !draw->x[3])
+        return false;
+    uint32_t attr = st.attrib[1];
+    uint32_t stream = (attr >> 8) & 0x1f;
+    uint32_t offset = attr >> 13;
+    if (stream >= 16 || stream >= (uint32_t)st.nstream || !st.vbuf[stream].addr)
+        return false;
+    uint32_t stride = st.stream[stream][0];
+    VkFormat format = vertex_format(attr & 0xff);
+    const void *indices = (const void *)(uintptr_t)draw->x[3];
+    float first = 0.0f;
+    for (unsigned i = 0; i < 4; ++i) {
+        uint32_t index = draw->x[1] == 1 ? ((const uint16_t *)indices)[i] :
+                         draw->x[1] == 2 ? ((const uint32_t *)indices)[i] :
+                                          ((const uint8_t *)indices)[i];
+        int64_t vertex = (int64_t)index + (int32_t)draw->x[4];
+        if (vertex < 0 || !stride) return false;
+        uint64_t start = (uint64_t)vertex * stride + offset;
+        const uint8_t *color = (const uint8_t *)(uintptr_t)st.vbuf[stream].addr;
+        float alpha;
+        if ((format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_B8G8R8A8_UNORM) &&
+            start + 4 <= st.vbuf[stream].size) {
+            alpha = color[start + 3] / 255.0f;
+        } else if (format == VK_FORMAT_R32G32B32A32_SFLOAT && start + 16 <= st.vbuf[stream].size) {
+            memcpy(&alpha, color + start + 12, sizeof alpha);
+        } else {
+            return false;
+        }
+        if (!isfinite(alpha) || (i && alpha != first)) return false;
+        first = alpha;
+    }
+    float tint;
+    memcpy(&tint, (const void *)(uintptr_t)(constants.addr + 76), sizeof tint);
+    if (!isfinite(tint)) return false;
+    *opacity = first * tint;
+    return isfinite(*opacity);
+}
+
+// The current UI draw's anchor (guest pixels) from its element box: the clip-space transform at the start of vertex
+// cbuf 3 applied to the vertex positions (attribute 0, two floats) of a small single-instance draw, or to its
+// origin alone (instanced text: the string's start). false: not a 2D UI element, or it covers the frame.
+static bool world_hp_fill(CmdRec *r, bool indexed, unsigned w0, unsigned h0,
+                          unsigned w1, unsigned h1) {
+    return indexed && r->x[0] == 7 && r->x[2] == 4 && r->x[6] == 1 &&
+           w0 == 40 && h0 == 8 && w1 == 40 && h1 == 8 &&
+           st.viewport[0][2] == 40 && st.viewport[0][3] == 8;
+}
+
+static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax, float *ay, HudScaleGroup *group, float hit_box[4]) {
+    static uint64_t hud_draw_serial;
+    uint64_t serial = ++hud_draw_serial;
     int ntex = fi->ntex;
     if (!st.rt.color[0]) return false;
     float fw = (float)st.rt.color[0]->width, fh = (float)st.rt.color[0]->height;
@@ -10317,6 +10516,23 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         tex_wh[1][1][0] == 144 && tex_wh[1][1][1] == 144) {
         *ax = fw;
         *ay = 0;
+        *group = HUD_SCALE_MAP;
+        return true;
+    }
+    // The projected enemy HP fill uses a small masked viewport; keep it over its actor.
+    const float *vp = st.viewport[0];
+    if (vs == 0x81502cc47d5be13eull && fs == 0x22d2d0ca8e135fe4ull && ntex == 2 &&
+        world_hp_fill(r, indexed, tex_wh[1][0][0], tex_wh[1][0][1],
+                      tex_wh[1][1][0], tex_wh[1][1][1])) {
+        *ax = vp[0] + 20;
+        *ay = vp[1] + 4;
+        *group = HUD_SCALE_WORLD_HP;
+        if (hit_box) {
+            hit_box[0] = vp[0];
+            hit_box[1] = vp[1];
+            hit_box[2] = vp[0] + vp[2];
+            hit_box[3] = vp[1] + vp[3];
+        }
         return true;
     }
     static uint64_t warning_frame = UINT64_MAX;
@@ -10325,10 +10541,13 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
     if (vs == 0x81502cc47d5be13eull && fs == 0x22d2d0ca8e135fe4ull &&
         ui_scale_warning_viewport_anchor(st.viewport[0], fw, fh, ax, ay)) {
         warning_frame = frame;
+        *group = HUD_SCALE_WARNING;
         return true;
     }
     uint32_t count = (uint32_t)r->x[2], inst = (uint32_t)(indexed ? r->x[6] : r->x[4]);
-    // The white affinity ring follows its portrait and shares its bottom-right anchor.
+    static uint64_t achievement_frame = UINT64_MAX;
+    static float achievement_plate[4];
+    // Match the plate before the portrait draws, which have their own viewports.
     static uint64_t affinity_portrait_frame = UINT64_MAX;
     static float affinity_portrait_center[2];
     if (vs == 0x4fc8fb32ce0e7f7eull && fs == 0xe306e8d82c797fe4ull &&
@@ -10337,10 +10556,14 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         tex_wh[1][1][0] == 32 && tex_wh[1][1][1] == 32 &&
         st.viewport[0][2] == 32 && st.viewport[0][3] == 32) {
         affinity_portrait_frame = frame;
-        affinity_portrait_center[0] = st.viewport[0][0] + 16;
-        affinity_portrait_center[1] = st.viewport[0][1] + 16;
+        affinity_portrait_center[0] = vp[0] + 16;
+        affinity_portrait_center[1] = vp[1] + 16;
+        float portrait_box[4] = {vp[0], vp[1], vp[0] + 32, vp[1] + 32};
+        if (hit_box) memcpy(hit_box, portrait_box, sizeof portrait_box);
+        bool in_notice = achievement_frame == frame && ui_scale_in_plate(portrait_box, achievement_plate);
         *ax = fw;
-        *ay = fh;
+        *ay = in_notice ? 0.5f * fh : fh;
+        *group = in_notice ? HUD_SCALE_ACHIEVEMENT : HUD_SCALE_AFFINITY;
         return true;
     }
     if (!st.ubuf[0][0].addr || st.ubuf[0][0].size < 32) return false;
@@ -10352,6 +10575,7 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         (st.color_state[0] & 1) && st.blend[0][1] == 5 && st.blend[0][2] == 6) {
         *ax = 0.5f * fw;
         *ay = 0.5f * fh;
+        *group = HUD_SCALE_TIMING;
         return true;
     }
     bool layout_text = vs == 0x1ab787fcb8842a77ull || vs == 0xebabf577426310baull ||
@@ -10398,12 +10622,111 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         ? ui_scale_box(layout_text ? text_m : m, lx0, ly0, lx1, ly1, st.viewport[0], box)
         : ui_draw_quad_box(r, indexed, box) ||
           ui_scale_box(m, 0, 0, 0, 0, st.viewport[0], box);
+    if (hit_box && have_box) memcpy(hit_box, box, sizeof box);
     bool sprite = vs == 0x667acba11fccef3full && fs == 0x2f27feadc02db328ull && ntex == 1;
     // Match the enemy banner's backdrop and its foreground layers before
     // the generic classifier can associate them with moving world markers.
     static uint64_t enemy_plate_frame = UINT64_MAX;
     static float enemy_plate[4];
     const unsigned sprite_w = tex_wh[1][0][0], sprite_h = tex_wh[1][0][1];
+    // The loot window is a nine-slice panel around the centre of the field HUD.
+    static uint64_t items_frame = UINT64_MAX;
+    bool items_bounds = have_box && box[0] >= 0.34f * fw && box[2] <= 0.66f * fw &&
+                        box[1] >= 0.23f * fh && box[3] <= 0.64f * fh;
+    bool window_tile = vs == 0xf39db69c7fec4b72ull && fs == 0xe3e86ad310e794eaull &&
+                       ntex == 1 && count == 6 && inst == 1;
+    NvnTexture *items_tile = items_bounds && window_tile && sprite_w == 16 && sprite_h == 16
+        ? shader_texture_object(1, &fi->tex[0]) : NULL;
+    if (items_tile && (items_tile->format == 0x44 || items_tile->format == 0x42))
+        items_frame = frame;
+    if (items_bounds && items_frame == frame &&
+        (window_tile || (glyph_text && vs == 0xebabf577426310baull) ||
+         (vs == 0xa685500922f4ead7ull && fs == 0xa7e0523761a10e91ull) ||
+         (sprite && sprite_w == 384 && sprite_h == 32) ||
+         (vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
+          ((sprite_w == 280 && sprite_h == 80) || (sprite_w == 416 && sprite_h == 320))))) {
+        *ax = 0.5f * fw;
+        *ay = 0.435f * fh;
+        *group = HUD_SCALE_ITEMS;
+        return true;
+    }
+    // The day/night change announcement is separate from the minimap clock.
+    static uint64_t time_notice_frame = UINT64_MAX, time_notice_serial;
+    bool time_notice_text = have_box && glyph_text && layout_text && sprite_w == 1852 && sprite_h == 2196 &&
+        box[0] >= 0.42f * fw && box[0] <= 0.46f * fw && box[2] <= 0.62f * fw &&
+        box[1] >= 0.37f * fh && box[3] <= 0.48f * fh;
+    bool time_notice_sprite = have_box && sprite && inst == 1 && count == 6;
+    bool time_notice_sheen = time_notice_sprite && sprite_w == 288 && sprite_h == 72 &&
+        fabsf(box[0] + box[2] - fw) <= 0.16f * fw &&
+        (box[1] + box[3]) >= 0.60f * fh && (box[1] + box[3]) <= 1.10f * fh;
+    bool follows_time_notice = time_notice_frame == frame && serial == time_notice_serial + 1;
+    bool time_notice_icon = time_notice_sprite && sprite_w == 80 && sprite_h == 80 && follows_time_notice;
+    bool time_notice_sparkle = time_notice_sprite && follows_time_notice && sprite_w == sprite_h &&
+        (sprite_w == 24 || sprite_w == 32) &&
+        (st.color_state[0] & 1) && st.blend[0][1] == 2 && st.blend[0][2] == 2;
+    if (time_notice_text || time_notice_sheen || time_notice_icon || time_notice_sparkle) {
+        time_notice_frame = frame;
+        time_notice_serial = serial;
+        *ax = 0.5f * fw;
+        *ay = (312.0f / 720.0f) * fh;
+        *group = HUD_SCALE_TIME_NOTICE;
+        return true;
+    }
+    // The discovery banner and the side notification use distinct anchors.
+    static uint64_t landmark_frame = UINT64_MAX;
+    bool landmark_art = sprite && indexed && count == 6 && inst == 1 &&
+                        sprite_w == 656 && sprite_h == 432;
+    if (landmark_art) landmark_frame = frame;
+    bool landmark_text = have_box && landmark_frame == frame && layout_text && glyph_text &&
+        fabsf(box[0] + box[2] - fw) <= 0.08f * fw &&
+        box[1] >= 0.25f * fh && box[3] <= 0.58f * fh;
+    if (landmark_art || landmark_text) {
+        *ax = 0.5f * fw;
+        *ay = 0.5f * fh;
+        *group = HUD_SCALE_LANDMARK;
+        return true;
+    }
+    bool achievement_backdrop = vs == 0x81502cc47d5be13eull && fs == 0x2ce1fef6d2fe4bd0ull &&
+        indexed && count == 4 && inst == 1 && ntex == 3 && sprite_w == 344 && sprite_h == 88 &&
+        tex_wh[1][1][0] == 8 && tex_wh[1][1][1] == 8 &&
+        vp[0] >= 0.65f * fw && vp[1] >= 0.35f * fh && vp[1] <= 0.60f * fh &&
+        vp[2] == 344 && vp[3] == 88;
+    bool achievement_sprite = have_box && sprite && indexed && count == 6 && inst == 1 &&
+        sprite_w == 344 && sprite_h == 88 && box[0] >= 0.65f * fw &&
+        box[1] >= 0.35f * fh && box[1] <= 0.60f * fh;
+    if (achievement_backdrop || achievement_sprite) {
+        achievement_frame = frame;
+        if (achievement_backdrop) {
+            achievement_plate[0] = vp[0];
+            achievement_plate[1] = vp[1];
+            achievement_plate[2] = vp[0] + vp[2];
+            achievement_plate[3] = vp[1] + vp[3];
+        } else {
+            memcpy(achievement_plate, box, sizeof achievement_plate);
+        }
+    }
+    bool pickup_icon = have_box && achievement_frame == frame &&
+        vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
+        ntex == 1 && count == 4 && inst == 1 && sprite_w == 416 && sprite_h == 320 &&
+        ui_scale_in_plate(box, achievement_plate);
+    bool affinity_hearts = have_box && achievement_frame == frame &&
+        vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
+        ntex == 1 && count == 4 && inst == 1 && sprite_w == 480 && sprite_h == 64 &&
+        ui_scale_in_plate(box, achievement_plate);
+    bool notice_icon = have_box && achievement_frame == frame &&
+        vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
+        ntex == 1 && count == 4 && inst == 1 &&
+        ((sprite_w == 448 && sprite_h == 280) || (sprite_w == 512 && sprite_h == 256)) &&
+        box[2] >= achievement_plate[0] - 16 && box[0] <= achievement_plate[2] + 16 &&
+        box[3] >= achievement_plate[1] - 16 && box[1] <= achievement_plate[3] + 48;
+    if (achievement_backdrop || achievement_sprite || pickup_icon || affinity_hearts || notice_icon ||
+        (have_box && achievement_frame == frame && layout_text && glyph_text &&
+         ui_scale_in_plate(box, achievement_plate))) {
+        *ax = fw;
+        *ay = 0.5f * fh;
+        *group = HUD_SCALE_ACHIEVEMENT;
+        return true;
+    }
     // Both halves of the bottom HUD strip follow the Arts palette anchor.
     if (sprite && indexed && r->x[0] == 4 && count == 6 && inst == 1 &&
         sprite_w == 640 && sprite_h == 80 && (st.color_state[0] & 1) &&
@@ -10412,16 +10735,18 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         if (strip && strip->format == 0x4d) {
             *ax = 0.5f * fw;
             *ay = fh;
+            *group = HUD_SCALE_ARTS;
             return true;
         }
     }
     // The timing prompt's background and button share the ring's center.
     if (have_box && sprite && indexed && r->x[0] == 4 && count == 6 && inst == 1 &&
-        sprite_w == sprite_h && (sprite_w == 224 || sprite_w == 96) &&
+        sprite_w == sprite_h && (sprite_w == 224 || sprite_w == 96 || sprite_w == 488) &&
         fabsf(box[0] + box[2] - fw) < 0.04f * fw &&
         fabsf(box[1] + box[3] - fh) < 0.04f * fh) {
         *ax = 0.5f * fw;
         *ay = 0.5f * fh;
+        *group = HUD_SCALE_TIMING;
         return true;
     }
     if (have_box && affinity_portrait_frame == frame && sprite && indexed &&
@@ -10430,8 +10755,10 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         fabsf(0.5f * (box[1] + box[3]) - affinity_portrait_center[1]) < 1.0f &&
         box[2] - box[0] >= 24 && box[2] - box[0] <= 40 &&
         box[3] - box[1] >= 24 && box[3] - box[1] <= 40) {
+        bool in_notice = achievement_frame == frame && ui_scale_in_plate(box, achievement_plate);
         *ax = fw;
-        *ay = fh;
+        *ay = in_notice ? 0.5f * fh : fh;
+        *group = in_notice ? HUD_SCALE_ACHIEVEMENT : HUD_SCALE_AFFINITY;
         return true;
     }
     bool enemy_backdrop = vs == 0x81502cc47d5be13eull && fs == 0x2ce1fef6d2fe4bd0ull &&
@@ -10440,6 +10767,31 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         sprite_w == 544 && sprite_h == 88 && box[3] <= 0.15f * fh) {
         enemy_plate_frame = frame;
         memcpy(enemy_plate, box, sizeof enemy_plate);
+    }
+    // The same atlas draws party effects. Only icons above the current enemy plate
+    // use its top-centre anchor and their own configurator selection.
+    bool status_atlas = vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
+                        ntex == 1 && count == 4 && inst == 1 && sprite_w == 448 && sprite_h == 280;
+    bool rose_atlas = vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
+        ntex == 1 && count == 4 && inst == 1 && sprite_w == 224 && sprite_h == 56;
+    static uint64_t rose_strip_frame = UINT64_MAX, rose_strip_serial;
+    const bool above_enemy = have_box && enemy_plate_frame == frame &&
+        box[0] >= enemy_plate[0] - 48 && box[2] <= enemy_plate[2] + 48 &&
+        box[1] >= -32 && 0.5f * (box[1] + box[3]) <= enemy_plate[1] + 8;
+    bool rose_strip = sprite && inst == 1 && count == 6 && sprite_w == 96 && sprite_h == 32;
+    if (above_enemy && rose_strip) {
+        rose_strip_frame = frame;
+        rose_strip_serial = serial;
+    }
+    bool rose_glow = sprite && inst == 1 && count == 6 && sprite_w == 48 && sprite_h == 48 &&
+        rose_strip_frame == frame && serial == rose_strip_serial + 1;
+    if (have_box && ((above_enemy && (rose_atlas || rose_strip || rose_glow)) ||
+        (status_atlas && box[0] >= 0.26f * fw && box[2] <= 0.75f * fw &&
+        box[1] >= -0.04f * fh && 0.5f * (box[1] + box[3]) < 0.06f * fh))) {
+        *ax = 0.5f * fw;
+        *ay = 0;
+        *group = HUD_SCALE_ENEMY_EFFECTS;
+        return true;
     }
     bool enemy_contents = have_box && enemy_plate_frame == frame &&
         ui_scale_in_plate(box, enemy_plate) &&
@@ -10455,11 +10807,17 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         enemy_attack_frame = frame;
         memcpy(enemy_attack_box, box, sizeof enemy_attack_box);
     }
+    bool attack_particles = have_box && sprite && inst == 1 && count == 6 &&
+        (st.color_state[0] & 1) && st.blend[0][1] == 2 && st.blend[0][2] == 2 &&
+        ((sprite_w == 32 && sprite_h == 32) || (sprite_w == 408 && sprite_h == 64)) &&
+        box[2] >= enemy_attack_box[0] && box[0] <= enemy_attack_box[2] &&
+        box[1] >= enemy_attack_box[1] - 16 && box[3] <= enemy_attack_box[3] + 96;
     if (enemy_backdrop || enemy_contents || enemy_attack ||
-        (have_box && enemy_attack_frame == frame && layout_text && glyph_text &&
-         ui_scale_in_plate(box, enemy_attack_box))) {
+        (have_box && enemy_attack_frame == frame &&
+         (attack_particles || (layout_text && glyph_text && ui_scale_in_plate(box, enemy_attack_box))))) {
         *ax = 0.5f * fw;
         *ay = 0;
+        *group = HUD_SCALE_ENEMY;
         return true;
     }
     // The loading logo is a stack of sprites around the animated emblem.
@@ -10496,6 +10854,24 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
     bool animated_emblem = vs == 0x81502cc47d5be13eull && fs == 0x22d2d0ca8e135fe4ull &&
                            count == 4 && ntex == 2 && emblem_texture &&
                            tex_wh[1][1][0] == 248 && tex_wh[1][1][1] == 504;
+    // Auto-save can draw without the loading-screen backdrop.
+    bool autosave_sprite = false;
+    if (have_box && sprite && count == 6 && inst == 1 && sprite_w == sprite_h &&
+        (sprite_w == 80 || sprite_w == 144) && box[2] <= 0.18f * fw && box[1] >= 0.75f * fh) {
+        const NvnTexture *tile = shader_texture_object(1, &fi->tex[0]);
+        if (tile && tile->format == 0x4d) {
+            uint64_t addr = tile->addr;
+            autosave_sprite = addr == 0x72868c5000ull || addr == 0x728688b000ull ||
+                            addr == 0x728680e000ull || addr == 0x728687d000ull || addr == 0x72868d3000ull ||
+                            addr == 0x72868d8000ull || addr == 0x72868dd000ull;
+        }
+    }
+    if (autosave_sprite && loading_logo_frame != frame) {
+        *ax = 0;
+        *ay = fh;
+        *group = HUD_SCALE_AUTOSAVE;
+        return true;
+    }
     if (logo_backdrop || logo_layer || static_emblem || animated_emblem) return false;
     static uint64_t chance_plate_frame = UINT64_MAX;
     static float chance_plate[4];
@@ -10503,6 +10879,7 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         if (sprite_w == 32 && sprite_h == 32 && ui_scale_party_gauge_icon(box, fw, fh)) {
             *ax = 0;
             *ay = 0;
+            *group = HUD_SCALE_PARTY;
             return true;
         }
         if (ui_scale_chance_texture(sprite_w, sprite_h)) {
@@ -10512,6 +10889,7 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
             }
             *ax = 0.5f * fw;
             *ay = fh;
+            *group = HUD_SCALE_CHANCE;
             return true;
         }
     }
@@ -10520,17 +10898,24 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         chance_plate_frame == frame && ui_scale_in_plate(box, chance_plate)) {
         *ax = 0.5f * fw;
         *ay = fh;
+        *group = HUD_SCALE_CHANCE;
         return true;
     }
     if (have_box && sprite && tex_wh[1][0][0] == 80 && tex_wh[1][0][1] == 80 &&
-        ui_scale_arts_indicator_anchor(box, fw, fh, ax, ay)) return true;
+        ui_scale_arts_indicator_anchor(box, fw, fh, ax, ay)) {
+        *group = HUD_SCALE_ARTS;
+        return true;
+    }
     bool warning_glow = sprite &&
         ((tex_wh[1][0][0] == 232 && tex_wh[1][0][1] == 64) ||
          (tex_wh[1][0][0] == 200 && tex_wh[1][0][1] == 112));
     bool warning_label = warning_frame == frame && layout_text && glyph_text &&
                          fs == 0x8cb487e7c14cf9bbull;
     if (have_box && (warning_glow || warning_label) &&
-        ui_scale_warning_anchor(box, fw, fh, ax, ay)) return true;
+        ui_scale_warning_anchor(box, fw, fh, ax, ay)) {
+        *group = HUD_SCALE_WARNING;
+        return true;
+    }
     if (!have_box) {
         if (getenv("XCDE_UI_SCALE_LOG") && g_debug_frame)
             LOG("[ui-scale] vs %llx inst %u count %u: no 2D transform (cb3 %g %g %g %g %g %g %g %g, size %u)\n",
@@ -10544,6 +10929,38 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         tex_wh[1][0][0] == 2560 && tex_wh[1][0][1] == 2080 &&
         box[1] >= 0.71f * fh && box[3] <= 1.02f * fh)
         uf.arts = true;
+    bool bubble_panel = window_tile && sprite_w == 88 && (sprite_h == 56 || sprite_h == 72);
+    static uint64_t bubble_frame = UINT64_MAX, bubble_serial;
+    static unsigned bubble_tiles;
+    static float bubble_x, bubble_y;
+    bool bubble_piece = (window_tile && (sprite_w == 8 || sprite_w == 24 || sprite_w == 88)) ||
+        (sprite && count == 6 && ((sprite_w == 40 && sprite_h == 56) ||
+                                  (sprite_w == 24 && sprite_h == 16))) ||
+        (glyph_text && vs == 0xebabf577426310baull);
+    bool bubble_sequence = bubble_frame == frame && serial == bubble_serial + 1;
+    bool shop_marker = vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
+        ntex == 1 && count == 4 && inst == 1 && sprite_w == 672 && sprite_h == 384;
+    // A badge drawn after the complete nine-slice panel belongs to
+    // the bubble. A standalone draw of the same atlas is a world marker.
+    bool bubble_badge = shop_marker && bubble_sequence && bubble_tiles == 9;
+    if (bubble_sequence && shop_marker) bubble_serial = serial;
+    bool follows_bubble = bubble_sequence && (bubble_piece || bubble_badge);
+    if (bubble_panel || follows_bubble) {
+        if (!follows_bubble) {
+            bubble_x = 0.5f * (box[0] + box[2]);
+            bubble_y = box[3] + 56.0f;
+            ui_probe_anchor(r, fi, &bubble_x, &bubble_y, NULL);
+            bubble_frame = frame;
+            bubble_tiles = 0;
+        }
+        if (window_tile && bubble_tiles < 10) ++bubble_tiles;
+        if (bubble_badge) bubble_tiles = 10;
+        bubble_serial = serial;
+        *ax = bubble_x;
+        *ay = bubble_y;
+        *group = HUD_SCALE_SPEECH;
+        return true;
+    }
     // The minimap frame identifies the following tiles, icons and clock.
     static uint64_t minimap_frame = UINT64_MAX;
     static float minimap_left, minimap_bottom;
@@ -10565,6 +10982,7 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
     if (caption_icon || (minimap_caption_frame == frame && caption_bounds && layout_text && glyph_text)) {
         *ax = fw;
         *ay = 0;
+        *group = HUD_SCALE_MAP;
         return true;
     }
     if (minimap_frame == frame) {
@@ -10572,25 +10990,38 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
             box[1] >= -0.04f * fh && box[3] <= minimap_bottom + 0.045f * fh) {
             *ax = fw;
             *ay = 0;
+            *group = HUD_SCALE_MAP;
             return true;
         }
     }
-    // Vision cards replace the minimap and share its right-edge anchor.
+    // Vision cards can be centred above the scene or stacked at the right edge.
     static uint64_t vision_frame = UINT64_MAX;
-    if (sprite && inst == 1 && count == 6 &&
-        tex_wh[1][0][0] == 272 && tex_wh[1][0][1] == 72 &&
-        box[0] >= 0.75f * fw && box[1] <= 0.12f * fh && box[2] >= 0.97f * fw)
+    static float vision_anchor_x, vision_card_x;
+    float vision_cx = 0.5f * (box[0] + box[2]);
+    bool vision_plate = sprite && inst == 1 && count == 6 && sprite_w == 272 && sprite_h == 72 &&
+        box[1] >= -0.10f * fh && box[1] <= 0.25f * fh;
+    bool vision_portrait = vs == 0x4fc8fb32ce0e7f7eull && fs == 0xe306e8d82c797fe4ull &&
+        ntex == 2 && tex_wh[1][1][0] == 256 && tex_wh[1][1][1] == 72 &&
+        vp[2] == 256 && vp[3] == 72 && vp[1] <= 0.25f * fh;
+    if (vision_plate || vision_portrait) {
         vision_frame = frame;
-    if (vision_frame == frame) {
-        float cx = 0.5f * (box[0] + box[2]);
-        bool card = box[1] >= -0.08f * fh && box[3] <= 0.38f * fh &&
-            cx >= 0.72f * fw && (sprite || (layout_text && glyph_text) ||
-            (vs == 0x4fc8fb32ce0e7f7eull && fs == 0xe306e8d82c797fe4ull));
-        if (card) {
-            *ax = fw;
-            *ay = 0;
-            return true;
+        vision_card_x = vision_portrait ? vp[0] + 128 : vision_cx;
+        vision_anchor_x = vision_card_x >= 0.72f * fw ? fw : 0.5f * fw;
+        if (vision_portrait && hit_box) {
+            hit_box[0] = vp[0];
+            hit_box[1] = vp[1];
+            hit_box[2] = vp[0] + vp[2];
+            hit_box[3] = vp[1] + vp[3];
         }
+    }
+    bool vision_detail = vision_frame == frame && box[1] >= -0.08f * fh && box[3] <= 0.38f * fh &&
+        ((fabsf(vision_cx - vision_card_x) <= 144 && (sprite || (layout_text && glyph_text))) ||
+         (sprite && sprite_w == 368 && sprite_h == 24));
+    if (vision_plate || vision_portrait || vision_detail) {
+        *ax = vision_anchor_x;
+        *ay = 0;
+        *group = HUD_SCALE_VISION;
+        return true;
     }
     // The command legend is screen-fixed even while the nearby HUD animates.
     bool command_legend = box[0] >= 0.80f * fw && box[2] <= fw &&
@@ -10600,6 +11031,7 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
     if (command_legend) {
         *ax = fw;
         *ay = 0;
+        *group = HUD_SCALE_COMMANDS;
         return true;
     }
     // The Story Memo background and cards identify the panel before its controls.
@@ -10626,31 +11058,103 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         area_bubble_labels = sprite_w == 96 && area_bubble_slices == 3 ? 2 : 0;
         *ax = fw;
         *ay = fh;
+        *group = HUD_SCALE_MEMO;
         return true;
     }
     if (area_bubble_labels && glyph_text && layout_text && fs == 0x8cb487e7c14cf9bbull) {
         area_bubble_labels--;
         *ax = fw;
         *ay = fh;
+        *group = HUD_SCALE_MEMO;
         return true;
     }
     bool memo_arrow = memo_sprite && sprite_w == 64 && sprite_h == 64 &&
         box[0] >= 0.44f * fw && box[2] <= 1.03f * fw &&
         box[1] >= 0.69f * fh && box[3] <= 1.02f * fh;
-    if (story_memo_frame == frame && (memo_backdrop || memo_arrow || ui_scale_story_memo_piece(box, fw, fh))) {
+    // The collapsed Story shortcut has no memo panel in the draw stream.
+    bool story_shortcut = false;
+    if (box[0] >= 0.88f * fw && box[1] >= 0.92f * fh &&
+        box[2] <= 1.02f * fw && box[3] <= 1.02f * fh) {
+        const NvnTexture *button = memo_sprite && sprite_w == 48 && sprite_h == 48
+            ? shader_texture_object(1, &fi->tex[0]) : NULL;
+        story_shortcut = (button && button->format == 0x4d && button->addr == 0x728cac9000ull) ||
+            (glyph_text && layout_text && inst == 5 && sprite_w == 1852 && sprite_h == 2196 &&
+             (fs == 0xa273bfef2c460957ull || fs == 0x01d12398c94b9eefull || fs == 0x8cb487e7c14cf9bbull));
+    }
+    if (story_shortcut ||
+        (story_memo_frame == frame && (memo_backdrop || memo_arrow || ui_scale_story_memo_piece(box, fw, fh)))) {
         *ax = fw;
         *ay = fh;
+        *group = HUD_SCALE_MEMO;
         return true;
     }
-    bool bubble_panel = vs == 0xf39db69c7fec4b72ull && fs == 0xe3e86ad310e794eaull &&
-                        ntex == 1 && count == 6 && tex_wh[1][0][0] == 88 &&
-                        (tex_wh[1][0][1] == 56 || tex_wh[1][0][1] == 72);
-    bool action_panel = sprite && count == 6 &&
+    bool action_panel = sprite && count == 6 && inst == 1 &&
         ((sprite_w == 224 && sprite_h == 48) || (sprite_w == 456 && sprite_h == 72));
-    // The dimmed action selector dots can precede the action panel.
-    bool action_dot = sprite && count == 6 && tex_wh[1][0][0] == 32 && tex_wh[1][0][1] == 32 &&
-                      fabsf(box[2] - box[0] - 32) < 0.5f && fabsf(box[3] - box[1] - 32) < 0.5f;
+    bool action_dot = sprite && count == 6 && inst == 1 && sprite_w == 32 && sprite_h == 32 &&
+        box[2] - box[0] <= 40 && box[3] - box[1] <= 40;
     bool world_panel = ui_scale_world_panel(&uf, box, fh, bubble_panel || action_panel);
+    static uint64_t item_marker_frame = UINT64_MAX, item_marker_serial;
+    static uint64_t action_frame = UINT64_MAX;
+    static float item_x, item_y, action_x, action_y;
+    float item_cx = 0.5f * (box[0] + box[2]);
+    float item_cy = 0.5f * (box[1] + box[3]);
+    static uint64_t field_name_frame = UINT64_MAX, field_name_serial;
+    static uint32_t field_name_instances;
+    static float name_x, name_y;
+    // The projected triangle has a dedicated texture in the XCDE layout
+    // resources, distinct from the identically sized action-selector dots.
+    const NvnTexture *dot = sprite && count == 6 && inst == 1 &&
+        sprite_w == 32 && sprite_h == 32 ? shader_texture_object(1, &fi->tex[0]) : NULL;
+    if (dot && dot->format == 0x4d && dot->addr == 0x728a847000ull &&
+        st.blend[0][1] == 2 && st.blend[0][2] == 6) {
+        bool follows_name = field_name_frame != UINT64_MAX && frame - field_name_frame <= 1 &&
+            fabsf(item_cx - name_x) <= 40 && fabsf(item_cy - name_y) <= 58;
+        *ax = follows_name ? name_x : item_cx;
+        *ay = follows_name ? name_y : npc_marker_anchor_y(r, item_cx, item_cy, fw, fh);
+        *group = HUD_SCALE_NPC_NAME;
+        return true;
+    }
+    // The name marker and the action selector use separate 32×32 textures.
+    // Nearby dots share the marker's anchor even while the plate is fading.
+    bool item_marker = action_dot && box[0] >= 0.15f * fw && box[2] <= 0.88f * fw &&
+        box[1] >= 0.20f * fh && box[3] <= 0.86f * fh;
+    bool item_nearby = item_marker_frame == frame &&
+        fabsf(item_cx - item_x) <= 290 && fabsf(item_cy - item_y) <= 105;
+    if (item_marker && action_frame != frame) {
+        item_marker_frame = frame;
+        item_marker_serial = serial;
+        item_x = item_cx;
+        item_y = item_cy;
+        item_nearby = true;
+    }
+
+    bool item_label = item_nearby && glyph_text && layout_text &&
+        fabsf(item_cx - item_x) <= 40 && item_y - item_cy >= -4 && item_y - item_cy <= 58;
+    if (action_panel) {
+        bool follows_selector = item_nearby && serial == item_marker_serial + 1;
+        if (action_frame != frame) {
+            action_x = follows_selector ? item_x : item_cx;
+            action_y = follows_selector ? item_y : item_cy;
+        }
+        action_frame = frame;
+    }
+    bool action_detail = action_frame == frame && (world_panel || item_nearby) &&
+        (glyph_text || (sprite_w == 512 && sprite_h == 256));
+    if (item_label && !action_detail) {
+        // The selector can bob between frames. Keep that motion on the
+        // selector and anchor the name to its own layout origin.
+        *ax = fmaf(0.5f * st.viewport[0][2], m[3] + 1.0f, st.viewport[0][0]);
+        *ay = fmaf(0.5f * st.viewport[0][3], 1.0f - m[7], st.viewport[0][1]);
+        *group = HUD_SCALE_INTERACTION;
+        return true;
+    }
+    if (item_marker || action_panel || action_detail) {
+        bool follows_action = action_panel || action_detail || (item_marker && action_frame == frame);
+        *ax = follows_action ? action_x : item_x;
+        *ay = follows_action ? action_y : item_y;
+        *group = HUD_SCALE_INTERACTION;
+        return true;
+    }
     // The field marker atlas draws icons over world positions.
     bool field_marker = vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
                         ntex == 1 && inst == 1 && count == 4 &&
@@ -10660,12 +11164,13 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
     static unsigned target_center_size;
     static uint64_t target_marker_frame = UINT64_MAX;
     float bw = box[2] - box[0], bh = box[3] - box[1];
-    if (vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
+    bool enemy_symbol = vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
         ntex == 1 && count == 4 && tex_wh[1][0][0] == 160 && tex_wh[1][0][1] == 40 &&
-        ui_scale_enemy_icon_size(bw, bh, 16)) {
+        ui_scale_enemy_icon_size(bw, bh, 16);
+    if (field_marker || enemy_symbol) {
         target_center_size = 40;
         target_marker_frame = frame;
-        field_marker = true;
+
     }
     unsigned tw = tex_wh[1][0][0], th = tex_wh[1][0][1];
     bool arm_texture = (tw == 48 && th == 80) || (tw == 80 && th == 48);
@@ -10675,8 +11180,14 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
                         (tw == 64 && th == 24 && bw > bh && bh > 0 &&
                          bw <= 64.5f && bh <= 24.5f);
     bool reticle_sprite = sprite && inst == 1 && count == 6;
+    // An edge target can draw the dot even when its marker is clipped.
+    if (reticle_sprite && tw == 40 && th == 40 &&
+        (box[0] <= 0 || box[2] >= fw || box[1] <= 0 || box[3] >= fh)) {
+        target_marker_frame = frame;
+        target_center_size = 40;
+    }
     bool target_center = false;
-    if (target_marker_frame == frame && !field_marker && target_center_size) {
+    if (target_marker_frame == frame && !field_marker && !enemy_symbol && target_center_size) {
         target_center = ui_scale_target_center(&target_center_size,
                                                reticle_sprite ? tw : 0, th, bw, bh);
     }
@@ -10693,11 +11204,202 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
     }
     bool target_diamond = tw == 144 && th == 144 && target_square_frame == frame &&
                                fabsf(cx - target_square_cx) < 1 && fabsf(cy - target_square_cy) < 1;
-    bool target_arrows = tw == 128 && th == 176;
-    bool target_reticle = reticle_sprite && ((arm_texture && arm_box) || target_center || enemy_marker ||
-                                           target_outer_square || target_diamond || target_arrows);
-    bool ok = !world_panel && !action_dot && !field_marker && !target_reticle &&
-              ui_scale_frame_anchor(&uf, box, fw, fh, ax, ay);
+    bool target_arrows = reticle_sprite && tw == 128 && th == 176;
+    bool target_arm = reticle_sprite && arm_texture && arm_box;
+    bool target_reticle = reticle_sprite && (target_arm || target_center || target_outer_square || target_diamond);
+    static uint64_t enemy_badge_frame = UINT64_MAX;
+    static float enemy_badge_cx, enemy_badge_cy;
+    if (reticle_sprite && enemy_marker && tw == 56 && !target_center) {
+        enemy_badge_frame = frame;
+        enemy_badge_cx = cx;
+        enemy_badge_cy = cy;
+    }
+    bool enemy_badge_piece = (reticle_sprite && enemy_marker) || enemy_symbol;
+    if (field_marker || target_arrows || target_reticle || enemy_badge_piece) {
+        *ax = cx;
+        *ay = cy;
+        if (target_reticle) {
+            *group = HUD_SCALE_TARGET;
+            if (target_square_frame == frame) {
+                *ax = target_square_cx;
+                *ay = target_square_cy;
+            }
+        } else if (enemy_badge_piece) {
+            *group = HUD_SCALE_ENEMY_MARKER;
+            if (enemy_badge_frame == frame && fabsf(cx - enemy_badge_cx) <= 48 &&
+                fabsf(cy - enemy_badge_cy) <= 48) {
+                *ax = enemy_badge_cx;
+                *ay = enemy_badge_cy;
+            }
+        } else {
+            *group = target_arrows ? HUD_SCALE_AGGRO : HUD_SCALE_WORLD_MARKER;
+        }
+        return true;
+    }
+    // Projected overlays use screen-space quads. Scaling around each draw's
+    // position keeps it over the actor as the camera moves.
+    bool battle_digits = vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
+                         ntex == 1 && inst == 1 && count == 4 && tw == 792 && th == 88;
+    // Critical flares and ordinary impact effects precede their digits.
+    static uint64_t impact_frame = UINT64_MAX, impact_serial;
+    static float impact_x, impact_y;
+    static uint64_t critical_frame = UINT64_MAX, critical_serial;
+    static float critical_x, critical_y;
+    bool critical_base = reticle_sprite && tw == 392 && th == 256;
+    bool impact_follow = impact_frame == frame && serial == impact_serial + 1;
+    bool impact = critical_base || (reticle_sprite && tw == 232 && th == 232) ||
+        (impact_follow && reticle_sprite &&
+         ((tw == 312 && th == 264) || (tw == 112 && (th == 96 || th == 80))));
+    if (impact || rose_atlas) {
+        if (!impact || !impact_follow) {
+            impact_x = cx;
+            impact_y = cy;
+        }
+        if (impact) {
+            impact_frame = frame;
+            impact_serial = serial;
+            if (critical_base) {
+                critical_frame = frame;
+                critical_serial = serial;
+                critical_x = impact_x;
+                critical_y = impact_y;
+            }
+        }
+        *ax = impact_x;
+        *ay = impact_y;
+        *group = impact ? HUD_SCALE_COMBAT_TEXT : HUD_SCALE_ENEMY_EFFECTS;
+        return true;
+    }
+    bool combat_result = glyph_text && vs == 0x1ab787fcb8842a77ull && fs == 0x8cb487e7c14cf9bbull &&
+        tw == 1852 && th == 2196 && inst >= 4 && inst <= 6 &&
+        (target_square_frame == frame || target_marker_frame == frame) && cx >= 0.12f * fw && cx <= 0.88f * fw &&
+        cy >= 0.13f * fh && cy <= 0.75f * fh;
+    NvnTexture *arrow = window_tile && tw == 32 && th == 32 ? shader_texture_object(1, &fi->tex[0]) : NULL;
+    bool status_arrow = arrow && arrow->format == 0x4d;
+    static uint64_t floating_status_frame = UINT64_MAX, floating_status_serial;
+    static float floating_status_x, floating_status_y;
+    if (status_arrow) {
+        if (floating_status_frame != frame || floating_status_serial + 1 != serial) {
+            floating_status_x = cx;
+            floating_status_y = cy;
+        }
+        floating_status_frame = frame;
+        floating_status_serial = serial;
+    }
+    bool status_text = glyph_text && layout_text && floating_status_frame == frame &&
+        serial == floating_status_serial + 1 &&
+        fabsf(box[0] - floating_status_x) <= 110 && fabsf(cy - floating_status_y) <= 48;
+    if (status_text) floating_status_serial = serial;
+    bool status_icon = vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
+        ntex == 1 && inst == 1 && count == 4 && tw == 144 && th == 48 &&
+        floating_status_frame == frame && serial == floating_status_serial + 1;
+    if (battle_digits || combat_result || status_arrow || status_text || status_icon) {
+        *ax = floating_status_x;
+        *ay = floating_status_y;
+        if (battle_digits || combat_result) {
+            // Each digit has its own translation. Adjacent digits on the
+            // same baseline must share the first digit's anchor.
+            static uint64_t digit_frame = UINT64_MAX, previous_digit_serial;
+            static float digit_x, digit_y, previous_digit_x, previous_digit_y;
+            static bool previous_was_result;
+            if (digit_frame != frame || serial != previous_digit_serial + 1 ||
+                previous_was_result != combat_result || fabsf(cx - previous_digit_x) > 48 ||
+                fabsf(cy - previous_digit_y) > 6) {
+                digit_x = battle_digits && impact_follow ? impact_x : cx;
+                digit_y = battle_digits && impact_follow ? impact_y : cy;
+                // The first glyph can be well left of center on a long
+                // number. Compare the entire digit run with the flare.
+                if (battle_digits && critical_frame == frame && serial - critical_serial <= 24) {
+                    float bounds[4], number_x = cx, number_y = cy;
+                    memcpy(bounds, box, sizeof bounds);
+                    ui_probe_anchor(r, fi, &number_x, &number_y, bounds);
+                    if (fabsf(number_x - critical_x) <= 24 && fabsf(number_y - critical_y) <= 16) {
+                        digit_x = critical_x;
+                        digit_y = critical_y;
+                        critical_frame = UINT64_MAX;
+                    } else {
+                        digit_x = number_x;
+                        digit_y = number_y;
+                    }
+                }
+            }
+            previous_was_result = combat_result;
+            digit_frame = frame;
+            previous_digit_serial = serial;
+            previous_digit_x = cx;
+            previous_digit_y = cy;
+            *ax = digit_x;
+            *ay = digit_y;
+        }
+        *group = HUD_SCALE_COMBAT_TEXT;
+        return true;
+    }
+    bool overhead_bar = reticle_sprite && tw == 56 && th == 24;
+    static uint64_t overhead_bar_frame = UINT64_MAX;
+    static float overhead_bar_x, overhead_bar_y;
+    if (overhead_bar) {
+        overhead_bar_frame = frame;
+        overhead_bar_x = cx;
+        overhead_bar_y = cy;
+    }
+    bool overhead_glow = reticle_sprite && tw == 24 && th == 24 &&
+                         overhead_bar_frame == frame && fabsf(cx - overhead_bar_x) <= 24 &&
+                         fabsf(cy - overhead_bar_y) <= 4;
+    if (reticle_sprite && ((tw == 48 && th == 48) || (tw == 152 && th == 64) ||
+                           (tw == 184 && th == 80))) {
+        const NvnTexture *highlight = shader_texture_object(1, &fi->tex[0]);
+        uint64_t addr = highlight && highlight->format == 0x4d ? highlight->addr : 0;
+        bool world_spell = addr == 0x728941c000ull || addr == 0x728941e000ull ||
+                           addr == 0x7289420000ull || addr == 0x7289425000ull;
+        bool party_spell = addr == 0x7289246000ull || addr == 0x728924f000ull ||
+                           addr == 0x7289258000ull || addr == 0x728925a000ull || addr == 0x728925c000ull;
+        if (world_spell || party_spell) {
+            bool follows_bar = overhead_bar_frame == frame &&
+                fabsf(cx - overhead_bar_x) <= 150 && fabsf(cy - overhead_bar_y) <= 64;
+            *ax = party_spell ? 0 : follows_bar ? overhead_bar_x : cx;
+            *ay = party_spell ? 0 : follows_bar ? overhead_bar_y : cy;
+            *group = HUD_SCALE_SPELL_TARGET;
+            return true;
+        }
+    }
+    if (overhead_bar || overhead_glow) {
+        *ax = overhead_bar_x;
+        *ay = overhead_bar_y;
+        *group = HUD_SCALE_WORLD_HP;
+        return true;
+    }
+    // A projected NPC name can fade in before its interaction marker.
+    // Match the compact field label and keep its glow and glyphs together.
+    bool field_name = glyph_text && layout_text && tw == 2052 && th == 2144 &&
+        target_square_frame != frame &&
+        cx >= 0.15f * fw && cx <= 0.88f * fw && cy >= 0.20f * fh && cy <= 0.72f * fh &&
+        bw > 0 && bw <= 0.36f * fw && bh > 0 && bh <= 0.065f * fh &&
+        (fs == 0xa273bfef2c460957ull || fs == 0x01d12398c94b9eefull || fs == 0x8cb487e7c14cf9bbull);
+    if (field_name) {
+        if (field_name_frame != frame || serial != field_name_serial + 1 ||
+            inst != field_name_instances || fabsf(cx - name_x) > 8 || fabsf(box[3] - name_y) > 8) {
+            name_x = cx;
+            name_y = box[3];
+        }
+        field_name_frame = frame;
+        field_name_serial = serial;
+        field_name_instances = inst;
+        *ax = name_x;
+        *ay = name_y;
+        *group = HUD_SCALE_NPC_NAME;
+        return true;
+    }
+    bool ok = !world_panel && !action_dot && ui_scale_frame_anchor(&uf, box, fw, fh, ax, ay);
+    if (ok) {
+        if (*ax == 0 && *ay == 0) *group = HUD_SCALE_PARTY;
+        else if (*ax == fw && *ay == 0)
+            *group = box[1] >= 0.30f * fh ? HUD_SCALE_COMMANDS : HUD_SCALE_MAP;
+        else if (*ax == 0.5f * fw && *ay == 0) *group = HUD_SCALE_ENEMY;
+        else if (*ay == fh) {
+            if (*ax == 0.5f * fw && (uf.arts || uf.arts_prev)) *group = HUD_SCALE_ARTS;
+            else if (*ax == fw && story_memo_frame == frame) *group = HUD_SCALE_MEMO;
+        }
+    }
     // XCDE_UI_SCALE_TRACE=<frame>[,<n>]: the anchors of n frames (default 120) from that frame, without the debug dumps
     static long tr_at = -1, tr_n = 120;
     if (tr_at < 0) { const char *e = getenv("XCDE_UI_SCALE_TRACE"); tr_at = e ? atol(e) : 0; if (e && strchr(e, ',')) tr_n = atol(strchr(e, ',') + 1); }
@@ -12075,13 +12777,54 @@ static void draw_(CmdRec *r, bool indexed) {
     uint8_t wide_ui = 0;
     float ui_s = ui_scale_factor();  // [XCDE] GitHub #121: HUD scale (1 = the game's own size)
     bool ui_s_draw = false;
+    bool preview = menu_hud_preview_active();
+    HudScaleGroup preview_group = HUD_SCALE_OTHER;
+    float preview_box[4] = {0};
     float ui_s_ax = 0, ui_s_ay = 0;  // (this draw's anchor, guest pixels)
     static int ui_stretch = -1;
     if (__builtin_expect(ui_stretch < 0, 0)) ui_stretch = getenv("XCDE_UI_STRETCH") != NULL;
-    bool ui_classify = !ui_stretch && (fabsf(pass_sx - pass_sy) > 0.01f * pass_sy || ui_s != 1.0f || g_settings.hide_hud) &&
+    bool ui_classify = !ui_stretch && (fabsf(pass_sx - pass_sy) > 0.01f * pass_sy || ui_s != 1.0f || g_settings.hide_hud || preview) &&
                        st.rt.ncolor && renderer_texture_presented(st.rt.color[0]);
+    const uint64_t ui_frame = renderer_present_count();
+    // The battle timing flare draws into the scene before the Layout HUD.
+    // Both layers use the timing prompt's center anchor.
+    bool scale_timing_flare = false;
+    if (!ui_stretch && (ui_s != 1.0f || g_settings.hide_hud) &&
+        indexed && mode == 7 && r->x[2] == 4 && r->x[6] == 1 &&
+        st.program->stages[0].code_hash == 0x6471a01cb01ab300ull &&
+        st.program->stages[1].code_hash == 0xe5045f7ea32dd918ull &&
+        st.rt.ncolor == 1 && st.rt.color[0] && st.rt.color[0]->format == 0x3f &&
+        st.viewport[0][0] == 0 && st.viewport[0][1] == 0 &&
+        st.viewport[0][2] == st.rt.color[0]->width && st.viewport[0][3] == st.rt.color[0]->height &&
+        (st.color_state[0] & 1) && pr->fi->ntex == 1) {
+        const NvnTexture *flare = shader_texture_object(1, &pr->fi->tex[0]);
+        if (flare && flare->format == 0x25 && flare->width == flare->height &&
+            (flare->width == 32 || flare->width == 64)) {
+            if (!preview && g_settings.hide_hud) return;
+            uint32_t disabled = preview ? menu_hud_preview_disabled() : g_settings.hud_scale_disabled;
+            scale_timing_flare = ui_s != 1.0f && hud_scale_group_enabled(disabled, HUD_SCALE_TIMING);
+        }
+    }
+    // Detect title art before the presented-target and HUD-preview checks.
+    // The title layout can be emitted into the intermediate HUD target.
+    if (st.rt.ncolor == 1 && st.rt.color[0] &&
+        st.rt.color[0]->width == 1280 && st.rt.color[0]->height == 720 &&
+        indexed && mode == 4 && r->x[2] == 6 && r->x[6] == 1 &&
+        st.program->stages[0].code_hash == 0x667acba11fccef3full &&
+        st.program->stages[1].code_hash == 0x2f27feadc02db328ull &&
+        pr->fi->ntex == 1 && (st.color_state[0] & 1)) {
+        const NvnTexture *tile = shader_texture_object(1, &pr->fi->tex[0]);
+        if (tile && tile->format == 0x4d &&
+            ((tile->width == 600 && tile->height == 80) ||
+             (tile->width == 992 && tile->height == 504))) {
+            if (g_debug_frame && ui_scale_menu_frame != ui_frame)
+                LOG("[ui-scale] frame %llu: title screen boundary\n", (unsigned long long)ui_frame);
+            ui_scale_menu_frame = ui_frame;
+        }
+    }
+
     // The Landmark panel samples the presented color attachment to composite its backdrop.
-    bool native_landmark_backdrop = ui_s == 1.0f && st.rt.ncolor && st.rt.color[0] &&
+    bool native_landmark_backdrop = st.rt.ncolor && st.rt.color[0] &&
         st.program->stages[0].code_hash == 0x81502cc47d5be13eull &&
         st.program->stages[1].code_hash == 0x2ce1fef6d2fe4bd0ull && pr->fi->ntex == 3 &&
         shader_texture_object(1, &pr->fi->tex[2]) == st.rt.color[0] &&
@@ -12297,8 +13040,28 @@ static void draw_(CmdRec *r, bool indexed) {
                 if (n <= 127) wide_ui = (uint8_t)(n | (along_y ? 0x80 : 0));
             }
             // [XCDE] #121: the HUD only - menus are whole-screen layouts and stay as the game draws them
-            if ((ui_s != 1.0f || g_settings.hide_hud) && !ui_menu) ui_s_draw = ui_scale_element(r, indexed, pr->fi, &ui_s_ax, &ui_s_ay);
-            if (g_settings.hide_hud && !ui_menu && ui_s_draw) return;
+            if ((ui_s != 1.0f || g_settings.hide_hud || preview) && !ui_menu) {
+                ui_s_draw = ui_scale_element(r, indexed, pr->fi, &ui_s_ax, &ui_s_ay, &preview_group,
+                                             preview ? preview_box : NULL);
+                if (!ui_s_draw) preview_box[2] = preview_box[0];
+                if (!preview && g_settings.hide_hud && ui_s_draw) return;
+                uint32_t disabled = preview ? menu_hud_preview_disabled() : g_settings.hud_scale_disabled;
+                ui_s_draw = ui_s_draw && ui_s != 1.0f && hud_scale_group_enabled(disabled, preview_group);
+                // Bubble vertices can extend beyond the guest's right edge.
+                // Keep the scaled geometry in the clip volume and let the
+                // physical target bounds clip it.
+                if (ui_s_draw && preview_group == HUD_SCALE_SPEECH && !(wide_ui & 0x80) &&
+                    st.viewport[0][2] > 0) {
+                    const float *vp = st.viewport[0];
+                    float base_center = vp[0] + 0.5f * vp[2];
+                    float center = box_ox + box_u * (ui_s * base_center + (1 - ui_s) * ui_s_ax);
+                    float radius = fmaxf(center, pw - center);
+                    float width = ui_s * box_u * vp[2];
+                    int extra = (int)ceilf(32.0f * (2 * radius / width - 1));
+                    if (extra > wide_ui) wide_ui = (uint8_t)(extra < 127 ? extra : 127);
+                }
+
+            }
             else if (ui_s != 1.0f && g_debug_frame && getenv("XCDE_UI_SCALE_LOG"))
                 LOG("[ui-scale] vs %llx: menu open (not scaled)\n", (unsigned long long)st.program->stages[0].code_addr);
         }
@@ -12621,9 +13384,23 @@ static void draw_(CmdRec *r, bool indexed) {
         vp_ox = box_ox; vp_oy = box_oy;
         vp_wide = wide_ui;
     }
+    if (scale_timing_flare) {
+        float wax = 0.5f * st.viewport[0][2] * vp_sx + vp_ox;
+        float way = 0.5f * st.viewport[0][3] * vp_sy + vp_oy;
+        ui_scale_fold(ui_s, wax, way, &vp_sx, &vp_sy, &vp_ox, &vp_oy);
+    }
     if (ui_s_draw) {  // [XCDE] GitHub #121: the element shrunk around its anchor (window pixels; scissor follows)
         float wax = ui_s_ax * vp_sx + vp_ox, way = ui_s_ay * vp_sy + vp_oy;
         ui_scale_fold(ui_s, wax, way, &vp_sx, &vp_sy, &vp_ox, &vp_oy);
+        // The layout font atlases have a single mip. Sample linearly when
+        // their glyphs are minified by the HUD viewport.
+        uint64_t font_fs = st.program->stages[1].code_hash;
+        if (need_pre_fii && pr->fi->ntex == 1 &&
+            (font_fs == 0x8cb487e7c14cf9bbull || font_fs == 0x01d12398c94b9eefull ||
+             font_fs == 0xa273bfef2c460957ull) &&
+            ((tex_wh[1][0][0] == 2052 && tex_wh[1][0][1] == 2144) ||
+             (tex_wh[1][0][0] == 1852 && tex_wh[1][0][1] == 2196)))
+            fii[0].sampler = vk_default_sampler(true);
         // the scene under it: its own samples of the window texture, and textures it shows that sample the window
         static int nobd = -1;
         if (nobd < 0) nobd = getenv("XCDE_UI_SCALE_NO_BACKDROP") != NULL;
@@ -12652,6 +13429,17 @@ static void draw_(CmdRec *r, bool indexed) {
             VkImageView v = t ? ui_backdrop_view(t, u->s, u->ax, u->ay) : VK_NULL_HANDLE;
             if (v) { fii[i].imageView = v; fii[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL; }
         }
+    }
+    if (preview && preview_box[2] > preview_box[0] && preview_box[3] > preview_box[1]) {
+        int hit_width, hit_height;
+        pass_size(&hit_width, &hit_height);
+        float normalized[4] = {
+            (preview_box[0] * vp_sx + vp_ox) / (float)hit_width,
+            (preview_box[1] * vp_sy + vp_oy) / (float)hit_height,
+            (preview_box[2] * vp_sx + vp_ox) / (float)hit_width,
+            (preview_box[3] * vp_sy + vp_oy) / (float)hit_height,
+        };
+        menu_hud_preview_hit(renderer_present_count(), preview_group, normalized);
     }
     float jx = 0, jy = 0;
     if (tmp_enabled()) tmp_draw(pr, &jx, &jy);  // [XCDE] temporal upscaling: the camera, the scene depth, jitter

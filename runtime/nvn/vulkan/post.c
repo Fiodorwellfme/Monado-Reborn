@@ -16,6 +16,7 @@
 #include "temporal.h"
 #include "../renderer.h"
 #include "../../settings.h"
+#include "../../ui/menu.h"
 #include "../../env_cache.h"  // [XCDE] cached getenv
 
 void vk_watch(VkImage dst, const char *site);
@@ -387,6 +388,14 @@ static float rp_pv[8];
 void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8]) {
     if (!b || !b->image || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return;
     VkImageView src = post_process(cb, b, pv[6] > 0 ? vw / pv[6] : vw, pv[7] > 0 ? vh / pv[7] : vh);
+    if (menu_hud_preview_active()) {
+        // Fit the whole scene between the controls so edge HUD remains selectable.
+        vx += vw * 0.16f;
+        vy += vh * 0.09f;
+        vw *= 0.82f;
+        vh *= 0.82f;
+        menu_hud_preview_present(renderer_present_count(), vx, vy, vw, vh, pv + 4, pv[0] > 0.5f, true);
+    }
     vk_gp_mark(cb, "post: present %ux%u", g_vk.sc_extent.width, g_vk.sc_extent.height);
     VkPipeline p = present_pipeline(g_vk.sc_format);
     {   // [XCDE] FSR 3 frame generation: the same frame without the HUD, drawn the same way (temporal_fg.inc). Without a

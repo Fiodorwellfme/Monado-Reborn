@@ -10,6 +10,26 @@
 
 // fraction of the frame, per axis: an element whose near side is within it hugs that edge
 #define UI_SCALE_EDGE 0.1f
+typedef enum {
+    HUD_SCALE_PARTY, HUD_SCALE_MAP, HUD_SCALE_COMMANDS, HUD_SCALE_ENEMY,
+    HUD_SCALE_ARTS, HUD_SCALE_WARNING, HUD_SCALE_MEMO, HUD_SCALE_AFFINITY,
+    HUD_SCALE_VISION, HUD_SCALE_TIMING, HUD_SCALE_CHANCE, HUD_SCALE_OTHER,
+    HUD_SCALE_LANDMARK, HUD_SCALE_ACHIEVEMENT,
+    HUD_SCALE_WORLD_MARKER, HUD_SCALE_ENEMY_MARKER, HUD_SCALE_TARGET, HUD_SCALE_AGGRO,
+    HUD_SCALE_ENEMY_EFFECTS, HUD_SCALE_WORLD_HP, HUD_SCALE_COMBAT_TEXT, HUD_SCALE_INTERACTION,
+    HUD_SCALE_ITEMS, HUD_SCALE_TIME_NOTICE, HUD_SCALE_SPEECH, HUD_SCALE_NPC_NAME, HUD_SCALE_SPELL_TARGET, HUD_SCALE_AUTOSAVE,
+    HUD_SCALE_GROUP_COUNT
+} HudScaleGroup;
+
+#define HUD_SCALE_DISABLED_MASK ((1u << HUD_SCALE_GROUP_COUNT) - 1u)
+
+static inline bool hud_scale_group_enabled(uint32_t disabled, HudScaleGroup group) {
+    bool native_default = group == HUD_SCALE_WORLD_MARKER || group == HUD_SCALE_AGGRO ||
+                          group == HUD_SCALE_INTERACTION || group == HUD_SCALE_ITEMS ||
+                          group == HUD_SCALE_SPEECH || group == HUD_SCALE_NPC_NAME;
+    return ((disabled >> group) & 1u) == native_default;
+}
+
 #define UI_SCALE_MIN 50  // (% : smaller and the HUD's text is no longer readable at 1080p)
 
 // xcde.ini ui_scale (percent) -> a valid setting: 100 (the game's own size) when missing or out of range below 1

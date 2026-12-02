@@ -83,6 +83,67 @@ static char *trim(char *s) {
     return s;
 }
 
+// Keep named presets separate from launcher settings and un-applied edits.
+static bool hud_presets_path(char path[1200]) {
+    int length = snprintf(path, 1200, "%s.hud-presets", ini_path());
+    return length > 0 && length < 1200;
+}
+
+unsigned settings_load_hud_presets(HudPreset presets[HUD_PRESET_LIMIT]) {
+    char path[1200], line[160];
+    FILE *f = hud_presets_path(path) ? xcde_utf8_fopen(path, "r") : NULL;
+    if (!f) return 0;
+    unsigned count = 0;
+    while (count < HUD_PRESET_LIMIT && fgets(line, sizeof line, f)) {
+        if (!strchr(line, '\n') && !feof(f)) {
+            int ch;
+            while ((ch = fgetc(f)) != EOF && ch != '\n') {}
+            continue;
+        }
+        HudPreset preset = {0};
+        unsigned overrides;
+        char *name = strchr(line, '\t');
+        if (!name) continue;
+        *name++ = 0;
+        // Older presets stored scale, overrides, and name. Ignore the old
+        // scale field so existing presets only change group choices.
+        char *mask = line;
+        char *separator = strchr(name, '\t');
+        if (separator) {
+            *separator++ = 0;
+            mask = name;
+            name = separator;
+        }
+        if (sscanf(mask, "%u", &overrides) != 1) continue;
+        name = trim(name);
+        if (!*name || strlen(name) >= sizeof preset.name || strchr(name, '\t') || !strcmp(name, "Default"))
+            continue;
+        snprintf(preset.name, sizeof preset.name, "%s", name);
+        preset.overrides = overrides & HUD_SCALE_DISABLED_MASK;
+        unsigned index = 0;
+        while (index < count && strcmp(presets[index].name, preset.name)) ++index;
+        presets[index] = preset;
+        if (index == count) ++count;
+    }
+    fclose(f);
+    return count;
+}
+
+bool settings_save_hud_presets(const HudPreset presets[HUD_PRESET_LIMIT], unsigned count) {
+    char path[1200], tmp[1280];
+    if (count > HUD_PRESET_LIMIT || !hud_presets_path(path)) return false;
+    FILE *f = xcde_ini_begin(path, tmp, sizeof tmp);
+    if (!f) return false;
+    for (unsigned i = 0; i < count; ++i)
+        fprintf(f, "%u\t%s\n", (unsigned)(presets[i].overrides & HUD_SCALE_DISABLED_MASK),
+                presets[i].name);
+    bool ok = !ferror(f);
+    if (fclose(f) != 0) ok = false;
+    if (ok) ok = xcde_atomic_replace(tmp, path);
+    if (!ok) xcde_utf8_remove(tmp);
+    return ok;
+}
+
 bool settings_read_game_dump(char *out, size_t cap) {
     if (!out || !cap) return false;
     out[0] = 0;
@@ -200,6 +261,12 @@ void settings_load(void) {
         else if (!strcmp(k, "camera_follow_jump")) g_settings.camera_follow_jump = xcde_cheat_enabled(v);  // [XCDE] T276: camera follows jumps
         else if (!strcmp(k, "quickstep_slot")) g_settings.quickstep_slot = xcde_cheat_enabled(v);  // [XCDE] Quick Step slot mod
         else if (!strcmp(k, "save_slots_99")) g_settings.save_slots_99 = xcde_cheat_enabled(v);  // [XCDE] 99 manual save slots, applied at the next start
+        else if (!strcmp(k, "hud_scale_disabled"))
+            // The old marker and reticle bits opted into scaling. Both now scale by default.
+            g_settings.hud_scale_disabled = (uint32_t)strtoul(v, NULL, 10) &
+                (HUD_SCALE_DISABLED_MASK & ~((1u << HUD_SCALE_ENEMY_MARKER) | (1u << HUD_SCALE_TARGET)));
+        else if (!strcmp(k, "hud_scale_overrides"))
+            g_settings.hud_scale_disabled = (uint32_t)strtoul(v, NULL, 10) & HUD_SCALE_DISABLED_MASK;
         else if (!strcmp(k, "ui_scale")) g_settings.ui_scale = ui_scale_percent(atoi(v));  // [XCDE] GitHub #121
         else if (!strcmp(k, "volume")) g_settings.volume = (float)atof(v) / 100.0f;
         else if (!strcmp(k, "audio_channels")) g_settings.audio_channels = audio_out_parse(v);  // [XCDE]
@@ -286,6 +353,7 @@ void settings_save(void) {
     fprintf(f, "camera_follow_jump = %d\n", g_settings.camera_follow_jump);  // [XCDE] T276: camera follows jumps
     fprintf(f, "quickstep_slot = %d\n", g_settings.quickstep_slot);
     fprintf(f, "save_slots_99 = %d\n", g_settings.save_slots_99);
+    fprintf(f, "hud_scale_overrides = %u\n", (unsigned)g_settings.hud_scale_disabled);
     fprintf(f, "ui_scale = %d\n", ui_scale_percent(g_settings.ui_scale));  // [XCDE] GitHub #121
     fprintf(f, "vulkan_api = %s\nfps_overlay = %d\n", g_settings.vulkan_api == 12 ? "1.2" : g_settings.vulkan_api == 13 ? "1.3" : g_settings.vulkan_api == 14 ? "1.4" : "auto", g_settings.fps_overlay);
     fprintf(f, "fps_overlay_style = %s\n", g_settings.fps_overlay_style == FPS_OVERLAY_SIMPLE ? "simple" : "detailed");
