@@ -43,6 +43,11 @@ for f in $NVN; do
   if [ "$f" = vulkan/precompile_sig ]; then  # [XCDE] T282: the shader precompile fingerprint (generated above)
     extra="-Ibuild/inc"
   fi
+  if [ "$f" = vulkan/exec ]; then  # [XCDE] T285: the HDR LUT shader (tools/hdr) as a C string; without it HDR has no grade
+    mkdir -p build/inc
+    .venv/Scripts/python tools/build/gen_smaa_inc.py tools/hdr/72c28b6200_fs.glsl build/inc/hdr_lut.inc || fail=1
+    extra="$extra -Ibuild/inc"
+  fi
   o=build/nvn/nvn_$(echo $f | tr / _).o
   $Z -c runtime/nvn/$f.c -o $o.$$.tmp $CF -DGAMELIB_ID='"dev"' $extra && mv -f $o.$$.tmp $o || { echo "FAIL nvn/$f"; fail=1; }
 done

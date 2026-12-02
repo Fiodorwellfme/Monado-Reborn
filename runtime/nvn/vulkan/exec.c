@@ -1,3 +1,4 @@
+#include "hdr_layout_programs.h"
 #include "../../staging_copy.h"
 #include "../../render_policy.h"
 #include "../../descriptor_cache.h"
@@ -2023,6 +2024,20 @@ static bool rgather_lerp(const float sc[2]) {
 static VkFormat pass_color[8], pass_depth, pass_stencil;
 static uint32_t pass_ncolor, pass_samples = 1, pass_w, pass_h;
 static int debug_pass_no;
+static void vk_debug_save_pass(TexBackend *tb) {
+    if (!g_debug_frame || !tb) return;
+    char path[256];
+    static uint64_t debug_pass_frame = ~0ull;
+    static int multi = -1;
+    if (multi < 0) multi = getenv("LARECOMP_DEBUG_FRAMES") != NULL;
+    if (multi && renderer_present_count() != debug_pass_frame) {
+        debug_pass_frame = renderer_present_count();
+        debug_pass_no = 0;
+    }
+    if (multi) snprintf(path, sizeof path, "build/pass_%llu_%03d.png", (unsigned long long)debug_pass_frame, debug_pass_no++);
+    else snprintf(path, sizeof path, "build/pass_%03d.png", debug_pass_no++);
+    renderer_save_texture_tex(tb, path);
+}
 
 // Redundant-state filter: what draw() last set in the current command buffer, so unchanged pipeline binds, dynamic
 // state and vertex / index buffer binds are not recorded again (a draw used to issue ~20 vkCmd* calls; most repeat the
@@ -2065,6 +2080,7 @@ static struct {
     uint8_t dyn_valid;
     uint32_t eds3_gen, eds3_out_mask, eds3_nc;
     uint8_t eds3_valid;
+    bool eds3_hdr_hud;
 } ss;
 static uint32_t g_dyn_gen = 1;
 static uint64_t g_fast_gen = 1;  // [XCDE] Perf: monotonic counter for repeat-draw fast path
@@ -2105,6 +2121,108 @@ static TexBackend *pass_tb[8];
 static VkFormat pass_tb_fmt[8];
 static int pass_no_in_frame;
 static uint64_t pass_frame_seen = ~0ull;
+
+// [XCDE] HDR source verification: when enabled, keep the scene input bound to the XC1 LUT pass and
+// read it together with that pass's output, before later UI draws modify the output image.
+static bool hdr_raw_pending;
+static TexBackend *hdr_raw_input, *hdr_raw_output;
+static uint64_t hdr_raw_frame;
+static int hdr_raw_enabled = -1;
+extern volatile int g_hdr_raw_frame_request;
+static _Atomic bool hdr_lut_override_loaded;
+static bool hdr_ui_scene_pending;
+static TexBackend *hdr_ui_scene_target;
+static uint64_t hdr_ui_scene_frame;
+extern void vk_hdr_note_scene(TexBackend *target, bool pq);
+extern bool vk_hdr_float_hud_supported(void);
+static TexBackend *pass_hdr_hud, *draw_hdr_hud;
+static TexBackend *pass_hdr_precise;
+static uint64_t hdr_portrait_grade_frame = UINT64_MAX;
+static uint64_t hdr_equipment_room_frame = UINT64_MAX;
+static bool draw_hdr_portrait;
+// Bits identify linear blur, PQ live input, and blur derived from the live snapshot.
+static unsigned draw_hdr_menu_blur;
+static bool draw_hdr_save_thumbnail;
+static bool draw_hdr_vision_white;
+static TexBackend *draw_hdr_menu_scene;
+static int draw_hdr_menu_scene_slot;
+
+static bool hdr_portrait_target(void) {
+    return st.rt.ncolor == 1 && st.rt.color[0] &&
+           st.rt.color[0]->width == 192 && st.rt.color[0]->height == 544 &&
+           st.rt.color[0]->format == 0x25;
+}
+static bool draw_hdr_precise;
+extern bool vk_hdr_precision_supported(void);
+extern TexBackend *vk_hdr_precision_begin(VkCommandBuffer cb, TexBackend *guest, bool preserve);
+extern void vk_hdr_precision_end(VkCommandBuffer cb, TexBackend *precise, TexBackend *guest);
+static uint64_t loading_backdrop_frame = UINT64_MAX;
+static VkImage loading_backdrop_image;
+extern TexBackend *vk_hdr_hud_layer(TexBackend *scene);
+extern TexBackend *vk_hdr_chance_begin(VkCommandBuffer cb, TexBackend *scene);
+extern bool vk_hdr_layer_ready(TexBackend *scene);
+extern bool vk_hdr_scene_is_pq(const TexBackend *scene);
+extern TexBackend *vk_hdr_menu_scene(const TexBackend *source, bool allow_previous);
+extern bool vk_hdr_frontend_backdrop(const TexBackend *scene);
+extern bool vk_hdr_menu_has_solid_backdrop(const TexBackend *scene);
+extern void vk_hdr_note_menu_weight(TexBackend *scene, TexBackend *mask, float weight, bool backdrop);
+extern void vk_hdr_split_menu_hud(VkCommandBuffer cb, TexBackend *scene, bool system_menu);
+extern void vk_hdr_resolve_system_field(VkCommandBuffer cb, TexBackend *scene,
+                                        TexBackend *mask, float blur_opacity);
+extern bool xcde_system_menu_active(void);
+extern void vk_hdr_note_field_draw(TexBackend *scene);
+extern bool vk_hdr_field_split(const TexBackend *scene);
+extern void vk_hdr_note_frontend_backdrop(TexBackend *scene, bool portraits);
+
+static bool hdr_equipment_grade(void) {
+    return hdr_equipment_room_frame == renderer_present_count() &&
+           st.rt.ncolor == 1 && st.rt.color[0] && st.rt.color[0]->width == 1280 &&
+           st.rt.color[0]->height == 720 && st.rt.color[0]->format == 0x25 &&
+           st.program->stages[1].code_hash == 0xdd4383c61188347eull;
+}
+extern bool vk_hdr_tip_layer(TexBackend *scene);
+extern void vk_hdr_layer_begin(VkCommandBuffer cb, TexBackend *src, bool tip);
+extern void vk_hdr_ui_capture_scene(VkCommandBuffer cb, TexBackend *src);
+static void hdr_raw_dump(TexBackend *src, TexBackend *dst, uint64_t frame) {
+    if (!src || !dst || !src->image || !dst->image || src->samples != 1 || dst->samples != 1 ||
+        src->layers != 1 || dst->layers != 1 || src->width != dst->width || src->height != dst->height ||
+        (src->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && src->format != VK_FORMAT_R16G16B16A16_SFLOAT) ||
+        (dst->format != VK_FORMAT_R8G8B8A8_UNORM && dst->format != VK_FORMAT_R16G16B16A16_SFLOAT)) {
+        LOG("[hdr-raw] frame %llu skipped: incompatible images (src %p %ux%u fmt %d, dst %p %ux%u fmt %d)\n",
+            (unsigned long long)frame, (void *)src, src ? src->width : 0, src ? src->height : 0, src ? src->format : 0,
+            (void *)dst, dst ? dst->width : 0, dst ? dst->height : 0, dst ? dst->format : 0);
+        return;
+    }
+    uint64_t pixels = (uint64_t)src->width * src->height;
+    uint64_t src_bytes = pixels * (src->format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4);
+    uint64_t dst_bytes = pixels * (dst->format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4);
+    vk_tex_transition(vk_cmd(), src, VK_IMAGE_LAYOUT_GENERAL);
+    vk_tex_transition(vk_cmd(), dst, VK_IMAGE_LAYOUT_GENERAL);
+    vk_full_barrier(vk_cmd());
+    VkSpan out = vk_readback(src_bytes + dst_bytes);
+    VkBufferImageCopy a = {.bufferOffset = 0, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                           .imageExtent = {src->width, src->height, 1}};
+    VkBufferImageCopy b = {.bufferOffset = src_bytes, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                           .imageExtent = {dst->width, dst->height, 1}};
+    vkCmdCopyImageToBuffer(vk_cmd(), src->image, VK_IMAGE_LAYOUT_GENERAL, out.buf, 1, &a);
+    vkCmdCopyImageToBuffer(vk_cmd(), dst->image, VK_IMAGE_LAYOUT_GENERAL, out.buf, 1, &b);
+    renderer_flush();
+
+    char path[256];
+    snprintf(path, sizeof path, "build/hdr_raw_frame_%llu.bin", (unsigned long long)frame);
+    FILE *f = fopen(path, "wb");
+    if (!f) { LOG("[hdr-raw] frame %llu could not open %s\n", (unsigned long long)frame, path); return; }
+    const char magic[8] = {'X','C','D','E','H','D','R','1'};
+    const uint32_t fields[5] = {1, (uint32_t)src->format, (uint32_t)dst->format, src->width, src->height};
+    const uint64_t sizes[2] = {src_bytes, dst_bytes};
+    bool ok = fwrite(magic, sizeof magic, 1, f) == 1 && fwrite(fields, sizeof fields, 1, f) == 1 &&
+              fwrite(sizes, sizeof sizes, 1, f) == 1 && fwrite(out.ptr, 1, src_bytes + dst_bytes, f) == src_bytes + dst_bytes;
+    fclose(f);
+    if (ok) LOG("[hdr-raw] frame %llu wrote %s: %ux%u Vulkan formats %d -> %d (input bytes then output bytes)\n",
+                (unsigned long long)frame, path, src->width, src->height, src->format, dst->format);
+    else LOG("[hdr-raw] frame %llu failed writing %s\n", (unsigned long long)frame, path);
+}
+
 static bool nan_check_now(void) {
     static long every = -2;
     if (every == -2) every = getenv("XCDE_CHECK_NAN") ? atol(getenv("XCDE_CHECK_NAN")) : 0;
@@ -2153,6 +2271,7 @@ static void nan_scan(TexBackend *b, VkFormat f, int slot) {
 // dots on rocks and walls). The transitions also order earlier writes before the reads.
 static TexBackend *pass_feedback[8];
 static uint32_t pass_nfeedback;
+static uint32_t current_feedback_mask;
 static uint32_t draw_feedback_mask;  // colour attachments sampled through the feedback layout by the current draw
 static uint32_t pass_att_sampled_mask;  // colour attachments also sampled by the opening draw (keep GENERAL)
 static bool pass_depth_sampled;         // depth attachment also sampled by the opening draw (keep GENERAL)
@@ -2193,28 +2312,44 @@ static void vk_end_pass_at(int line) {
     feedback_layout(false);  // [XCDE] #7
     pass_nfeedback = 0;
     if (xsh_dirty_any) xsh_flush_dirty(vk_cmd());  // [XCDE] Phase 2B: what the pass that just ended deferred
+    TexBackend *precise = pass_hdr_precise;
+    pass_hdr_precise = NULL;
+    if (precise) vk_hdr_precision_end(vk_cmd(), precise, pass_dbg_rt);
     // [XCDE] T213 / #168: the first pass this frame that composited the jittered 3D scene into the presented image
     // (the HUD follows). Waits until the scene has actually reached the presented image so 3D menus that draw stale
     // field HUD or a blurred backdrop before the 3D scene target do not snapshot before the 3D model is composited.
     if (pass_dbg_rt && pass_dbg_rt->presented && tmp_enabled() &&
         xcde_tmp_hud_snap_ready(tmp_provenance_on(), tmp_scene_frame, tmp_presented_scene_frame, renderer_present_count())) {
         vk_tex_transition(vk_cmd(), pass_dbg_rt, VK_IMAGE_LAYOUT_GENERAL);
-        tmp_hud_snapshot(vk_cmd(), pass_dbg_rt);
+        tmp_hud_snapshot(vk_cmd(), precise ? precise : pass_dbg_rt, vk_hdr_scene_is_pq(pass_dbg_rt));
     }
     if (renderer_present_count() != pass_frame_seen) { pass_frame_seen = renderer_present_count(); pass_no_in_frame = 0; }
     pass_no_in_frame++;
+    if (hdr_ui_scene_pending) {
+        if (hdr_ui_scene_frame != renderer_present_count()) {
+            LOG("[hdr-ui] pre-UI target was not ended before frame advanced (target %p)\n", (void *)hdr_ui_scene_target);
+            hdr_ui_scene_pending = false;
+            hdr_ui_scene_target = NULL;
+        } else if (hdr_ui_scene_target == pass_dbg_rt) {
+            vk_hdr_ui_capture_scene(vk_cmd(), hdr_ui_scene_target);
+            hdr_ui_scene_pending = false;
+            hdr_ui_scene_target = NULL;
+        }
+    }
+    if (hdr_raw_pending) {
+        if (hdr_raw_output == pass_dbg_rt) {
+            hdr_raw_dump(hdr_raw_input, precise ? precise : pass_dbg_rt, hdr_raw_frame);
+            hdr_raw_pending = false;
+            hdr_raw_input = hdr_raw_output = NULL;
+        } else if (renderer_present_count() != hdr_raw_frame) {
+            LOG("[hdr-raw] frame %llu skipped: target pass did not end in that frame\n", (unsigned long long)hdr_raw_frame);
+            hdr_raw_pending = false;
+            hdr_raw_input = hdr_raw_output = NULL;
+        }
+    }
     if (nan_check_now())  // [XCDE] T152
         for (int i = 0; i < 8; i++) if (pass_tb[i]) nan_scan(pass_tb[i], pass_tb_fmt[i], i);
-    if (g_debug_frame && pass_dbg_rt) {
-        char path[256];
-        static uint64_t debug_pass_frame = ~0ull;
-        static int multi = -1;
-        if (multi < 0) multi = getenv("LARECOMP_DEBUG_FRAMES") != NULL;
-        if (multi && renderer_present_count() != debug_pass_frame) { debug_pass_frame = renderer_present_count(); debug_pass_no = 0; }
-        if (multi) snprintf(path, sizeof path, "build/pass_%llu_%03d.png", (unsigned long long)debug_pass_frame, debug_pass_no++);
-        else snprintf(path, sizeof path, "build/pass_%03d.png", debug_pass_no++);
-        renderer_save_texture_tex(pass_dbg_rt, path);
-    }
+    if (g_debug_frame && pass_dbg_rt) vk_debug_save_pass(pass_dbg_rt);
     {   // [XCDE] T119: XCDE_PASS_HASH=<from>:<to>: hash of each pass's colour target in those presented frames
         static long from = -2, to;
         static uint64_t ph_frame = ~0ull;
@@ -2452,6 +2587,7 @@ static void begin_pass(void) {
     pass_dont_care_mask = 0;
     if (in_pass && !st.rt_dirty) return;
     pass_seq_no++;
+    pass_hdr_hud = NULL;
     PendingClear pc = pending_clear;
     memset(&pending_clear, 0, sizeof pending_clear);
     bool was_in_pass = in_pass, untracked = pass_untracked;
@@ -2548,8 +2684,31 @@ static void begin_pass(void) {
         if (ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD && (dcm & (1u << i)))
             ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         if (fb_regions && ca[i].loadOp != VK_ATTACHMENT_LOAD_OP_LOAD) feedback_forget_image(b->image);
+        if (draw_hdr_hud && i == 0 && pass_ncolor == 1 && !fb_layout && !pc.color_mask) {
+            TexBackend *layer = draw_hdr_hud;
+            if (layer) {
+                VkComponentMapping id = {0};
+                ca[i].imageView = vk_image_view(layer, VK_IMAGE_VIEW_TYPE_2D, layer->format,
+                                                0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
+                ca[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                pass_hdr_hud = layer;
+            }
+        }
         pass_color[i] = st.rt.has_cview[i] && (st.rt.cview[i].setmask & 4) && vk_format(t->format) == b->format
                       ? vk_format(st.rt.cview[i].format) : b->format;
+        if (i == 0 && pass_hdr_hud) pass_color[i] = pass_hdr_hud->format;
+        if (draw_hdr_precise && i == 0 && !pass_hdr_hud && !fb_layout &&
+            pass_color[i] == VK_FORMAT_R8G8B8A8_UNORM) {
+            bool clear = ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR;
+            pass_hdr_precise = vk_hdr_precision_begin(cb, b, !clear);
+            VkComponentMapping id = {0};
+            ca[i].imageView = vk_image_view(pass_hdr_precise, VK_IMAGE_VIEW_TYPE_2D,
+                pass_hdr_precise->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
+            ca[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            ca[i].loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+            pass_color[i] = pass_hdr_precise->format;
+        }
         uint32_t lv = st.rt.has_cview[i] && (st.rt.cview[i].setmask & 1) ? st.rt.cview[i].base_level : 0;
         uint32_t ew = level_extent(b->width, lv), eh = level_extent(b->height, lv);
         if (!w) { renderer_texture_scale(t, &pass_sx, &pass_sy); w = ew; }
@@ -2621,7 +2780,7 @@ static void begin_pass(void) {
         uint32_t nobs = 0;
         for (uint32_t i = 0; i < pass_ncolor; i++) {
             if (!ca[i].imageView || !st.rt.color[i] || !st.rt.color[i]->backend) continue;
-            if (ca[i].imageLayout == VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT) continue;
+            if ((i == 0 && (pass_hdr_hud || pass_hdr_precise)) || ca[i].imageLayout == VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT) continue;
             TexBackend *tb = (TexBackend *)st.rt.color[i]->backend;
             if (tb->cur_layout != ca[i].imageLayout) { obs[nobs] = tb; ols[nobs] = ca[i].imageLayout; nobs++; }
         }
@@ -2633,12 +2792,14 @@ static void begin_pass(void) {
         }
     }
     feedback_layout(true);  // [XCDE] #7
+    if (pass_hdr_hud) vk_full_barrier(cb);
     vkCmdBeginRendering(cb, &ri);
     ss_forget();  // (whatever ran between the passes may have set its own state)
     in_pass = true;
     open_rt = st.rt;
     if (oq_counting) oq_begin(cb);  // [XCDE] T139: this pass's samples count toward the open counter
     pass_dbg_rt = st.rt.ncolor && st.rt.color[0] ? (TexBackend *)st.rt.color[0]->backend : NULL;
+    if (pass_hdr_hud) pass_dbg_rt = pass_hdr_hud;
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0; vp_wide = 0;
     stat_passes++;
 }
@@ -3064,6 +3225,8 @@ typedef struct {
     VkPipelineLayout material_layout;
     VkPipelineLayout bounds_layout;  // [XCDE] T-FB-BOUNDS: set 0 as the program's, set 1 the bounds buffer
     uint32_t fbb_copies, fbb_shared;  // [XCDE] T-FB-BOUNDS: its draws that took snapshots / could have shared an earlier one
+    bool hdr_lut;
+    bool hdr_menu_blur;
 } Prog;
 
 static VkPipelineLayout make_layout(Prog *p, int nsets, VkShaderStageFlags s0, VkShaderStageFlags s1) {
@@ -3495,6 +3658,20 @@ static char *light_list_src(const char *src) {
     return fin;
 }
 
+// Keep the guest's SDR output intact and switch entry points using the live HDR uniform.
+static char *combine_hdr_lut(const char *sdr, const char *hdr, bool single_lut) {
+    const char *main = strstr(sdr, "void main(");
+    const char *body = strstr(hdr, "// MONADO_HDR_COMBINED");
+    if (!main || !body) return NULL;
+    const char *variant = single_lut ? "#define MONADO_HDR_SINGLE_LUT\n" : "";
+    const char *tint = single_lut && strstr(sdr, "ltint[2]") ? "#define MONADO_HDR_TITLE_TINT\n" : "";
+    char *combined = malloc(strlen(sdr) + strlen(body) + strlen(variant) + strlen(tint) + sizeof "monado_sdr_main\n");
+    if (combined)
+        sprintf(combined, "%.*svoid monado_sdr_main%s\n%s%s%s",
+                (int)(main - sdr), sdr, main + strlen("void main"), variant, tint, body);
+    return combined;
+}
+
 // Keep the translated guest path available for the draws using the original filter.
 static char *bloom_inject_filter(const char *src, const char *filter) {
     const char *array_size = strstr(src, "rscale[129]");
@@ -3564,6 +3741,100 @@ static char *bloom_combine_src(const char *src) {
     return result;
 }
 
+// Preserve the guest mask, tint, and coverage, then decode its PQ color.
+// Encode relative to UI white and undo the later UI gamma so the portrait
+// keeps its own HDR grade when blended in the extended-range HUD target.
+static char *hdr_layout_color(const char *src, bool portrait, bool capture,
+                              bool composite, bool feedback, bool vision_fade, bool save_thumbnail) {
+    const char *main = strstr(src, "void main(");
+    if (!main) return NULL;
+    static const char settings[] =
+        "\nlayout(std140,set=1,binding=21) uniform HDRSettings { vec4 hdr; vec4 hdr_grade; vec4 hdr_menu; };\n";
+    static const char conversion[] =
+        "vec3 menu_pq_to_nits(vec3 c) {\n"
+        "  vec3 p=pow(clamp(c,0.0,1.0),vec3(1.0/78.84375));\n"
+        "  return 10000.0*pow(max(p-0.8359375,0.0)/(18.8515625-18.6875*p),vec3(1.0/0.1593017578125));\n"
+        "}\n"
+        "vec3 menu_nits_to_pq(vec3 n) {\n"
+        "  vec3 p=pow(clamp(n/10000.0,0.0,1.0),vec3(0.1593017578125));\n"
+        "  return pow((0.8359375+18.8515625*p)/(1.0+18.6875*p),vec3(78.84375));\n"
+        "}\n"
+        "vec3 menu_sdr_to_linear(vec3 c) {\n"
+        "  vec3 a=clamp(c,0.0,1.0);\n"
+        "  vec3 l=mix(a/12.92,pow((a+0.055)/1.055,vec3(2.4)),greaterThan(a,vec3(0.04045)));\n"
+        "  return mat3(0.6274040,0.0690970,0.0163916,0.3292820,0.9195400,0.0880132,0.0433136,0.0113612,0.8955950)*l;\n"
+        "}\n";
+    static const char capture_samples[] =
+        "vec4 menu_sample(sampler2D tex, vec2 uv) {\n"
+        "  vec4 c=texture(tex,uv);\n"
+        "  if(hdr_menu.x>0.0) c.rgb=menu_pq_to_nits(c.rgb)/100.0;\n"
+        "  return c;\n"
+        "}\n"
+        "#define texture(tex, uv) menu_sample(tex, uv)\n";
+    static const char composite_samples[] =
+        "vec4 menu_sample(sampler2D tex, vec2 uv, bool live) {\n"
+        "  vec4 c=texture(tex,uv);\n"
+        "  if(hdr_menu.x==0.0) return c;\n"
+        "  float white=max(hdr.x,1.0);\n"
+        "#ifdef MONADO_MENU_FEEDBACK\n"
+        "  if(!live && hdr_menu.w>0.0) {\n"
+        "    vec2 step_uv=vec2(2.0)/vec2(textureSize(t1,0));\n"
+        "    vec3 n=menu_pq_to_nits(texture(t1,uv).rgb)*0.5;\n"
+        "    n+=menu_pq_to_nits(texture(t1,uv+vec2(step_uv.x,0.0)).rgb)*0.125;\n"
+        "    n+=menu_pq_to_nits(texture(t1,uv-vec2(step_uv.x,0.0)).rgb)*0.125;\n"
+        "    n+=menu_pq_to_nits(texture(t1,uv+vec2(0.0,step_uv.y)).rgb)*0.125;\n"
+        "    n+=menu_pq_to_nits(texture(t1,uv-vec2(0.0,step_uv.y)).rgb)*0.125;\n"
+        "    return vec4(n/white,c.a);\n"
+        "  }\n"
+        "#endif\n"
+        "  bool encoded_pq=live && hdr_menu.z>0.0;\n"
+        "  bool linear_blur=!live && hdr_menu.y>0.0;\n"
+        "  c.rgb=encoded_pq ? menu_pq_to_nits(c.rgb)/white :\n"
+        "        linear_blur ? c.rgb*(100.0/white) : menu_sdr_to_linear(c.rgb);\n"
+        "  return c;\n"
+        "}\n"
+        "float menu_saturate(float c) { return hdr_menu.x>0.0 ? max(c,0.0) : saturate(c); }\n"
+        "vec2 menu_saturate(vec2 c) { return vec2(menu_saturate(c.x),menu_saturate(c.y)); }\n"
+        "#define menu_t0 false\n"
+        "#define menu_t1 true\n"
+        "#define texture(tex, uv) menu_sample(tex, uv, menu_ ## tex)\n"
+        "#define saturate(c) menu_saturate(c)\n";
+    static const char finish_composite[] =
+        "  if(hdr_menu.x>0.0) {\n"
+        "    c0.rgb=menu_nits_to_pq(c0.rgb*max(hdr.x,1.0));\n"
+        "    c0.a=clamp(c0.a,0.0,1.0);\n"
+        "  }\n";
+    static const char finish_portrait[] =
+        "  if (hdr_grade.w == 0.0) return;\n"
+        "  vec3 p=pow(clamp(c0.rgb,0.0,1.0),vec3(1.0/78.84375));\n"
+        "  vec3 n=10000.0*pow(max(p-0.8359375,0.0)/(18.8515625-18.6875*p),vec3(1.0/0.1593017578125));\n"
+        "  vec3 l=mat3(1.660491,-0.124550,-0.018151,-0.587641,1.132900,-0.100579,-0.072850,-0.008349,1.118730)*n/max(hdr.z,1.0);\n"
+        "  float y=dot(l,vec3(0.2126,0.7152,0.0722));\n"
+        "  if(y>0.0 && y<1.0) l*=pow(y,1.0/max(hdr_grade.z,0.01)-1.0);\n"
+        "  c0.rgb=sign(l)*mix(1.055*pow(abs(l),vec3(1.0/2.4))-0.055,12.92*abs(l),lessThanEqual(abs(l),vec3(0.0031308)));\n";
+    static const char finish_thumbnail[] =
+        "  if (hdr_menu.w > 0.0) {\n"
+        "    vec3 n = menu_pq_to_nits(c0.rgb);\n"
+        "    vec3 l = clamp(mat3(1.660491,-0.124550,-0.018151,-0.587641,1.132900,-0.100579,-0.072850,-0.008349,1.118730)*n/max(hdr.x,1.0),0.0,1.0);\n"
+        "    c0.rgb = mix(1.055*pow(l,vec3(1.0/2.4))-0.055,12.92*l,lessThanEqual(l,vec3(0.0031308)));\n"
+        "  }\n";
+    const char *samples = capture ? capture_samples : composite ? composite_samples : "";
+    static const char finish_vision[] =
+        "  if (hdr_menu.w > 0.0 && all(lessThanEqual(abs(c0.rgb - vec3(c0.a)), vec3(0.002))))\n"
+        "    c0.rgb *= menu_nits_to_pq(vec3(hdr.x));\n";
+    const char *finish = save_thumbnail ? finish_thumbnail : composite ? finish_composite : vision_fade ? finish_vision : "";
+    const char *portrait_finish = portrait ? finish_portrait : "";
+    const char *helpers = capture || composite || vision_fade || save_thumbnail ? conversion : "";
+    const char *defines = feedback ? "#define MONADO_MENU_FEEDBACK\n" : "";
+    size_t size = strlen(src) + strlen(defines) + strlen(samples) + strlen(finish) + strlen(portrait_finish) +
+                  strlen(helpers) + sizeof settings + 128;
+    char *out = malloc(size);
+    if (out) snprintf(out, size, "%.*s%s%s%s%svoid monado_ui_main%s\nvoid main() {\n"
+                      "  monado_ui_main();\n%s%s}\n", (int)(main - src), src,
+                      settings, helpers, defines, samples, main + strlen("void main"), finish, portrait_finish);
+    return out;
+}
+
 static void compile_program(void *arg) {
     Prog *p = arg;
     size_t nv = 0, nf = 0;
@@ -3582,7 +3853,26 @@ static void compile_program(void *arg) {
     const char *glsl_dir = xcde_utf8_getenv("XCDE_GLSL_DIR", glsl_dir_env, sizeof glsl_dir_env) ? glsl_dir_env : NULL;
     if (glsl_dir && *glsl_dir) {  // [XCDE] debugging: a hand-edited fragment shader (<dir>/<code addr>_fs.glsl) replaces the translated one
         fs_over = read_glsl_override(glsl_dir, (unsigned long long)p->code[1], "fs", "fragment");
-        if (fs_over) fs_src = fs_over;
+    }
+    char *fs_hdr = NULL;
+    bool single_lut = p->fs_code_hash == 0xdd4383c61188347eull;
+    if (p->code[1] == 0x72c28b6200ull || single_lut) {
+        const char *hdr = fs_over;
+#if __has_include("hdr_lut.inc")
+        static const char bundled_hdr[] =
+#include "hdr_lut.inc"
+        ;
+        if (!hdr || !strstr(hdr, "// MONADO_HDR_COMBINED")) hdr = bundled_hdr;
+#else
+        // A build path that skipped tools/build/gen_smaa_inc.py for tools/hdr: HDR output then has no scene grade.
+        static _Atomic bool warned;
+        if ((!hdr || !strstr(hdr, "// MONADO_HDR_COMBINED")) && !atomic_exchange(&warned, true))
+            LOG("[hdr] built without hdr_lut.inc: the HDR scene grade is unavailable (SDR LUT kept)\n");
+#endif
+        if (hdr) fs_hdr = combine_hdr_lut(fs_src, hdr, single_lut);
+        // The LUT override must provide the original SDR entry point for a live switch.
+        free(fs_over);
+        fs_over = NULL;
     }
     const char *vs_src = p->vi->msl;
     char *vs_over = NULL;
@@ -3653,12 +3943,28 @@ static void compile_program(void *arg) {
                                         : patch_radius ? monado_bloom_guest_radius_glsl : NULL;
     bool patch_combine = p->fs_code_hash == 0x003121d00214bcf8ull;
     char *fs_bloom = NULL;
-    if (!fs_over) {
+    if (!fs_hdr && !fs_over) {
         if (patch_combine) fs_bloom = bloom_combine_src(fs_src);
         else if (filter) fs_bloom = bloom_inject_filter(fs_src, filter);
     }
-    uint32_t *sf = sv ? vk_glsl_to_spirv(fs_bloom ? fs_bloom : fs_src, STAGE_FRAGMENT, "fs", &nf) : NULL;
-    p->bloom_prefilter = prefilter && !fs_over && sf;
+    bool portrait = p->fs_code_hash == 0x22d2d0ca8e135fe4ull ||
+                    p->fs_code_hash == 0xb46dac89bce794eaull;
+    bool menu_capture = p->fs_code_hash == 0x092e2f5ea49d8de9ull;
+    bool menu_composite = p->fs_code_hash == 0xb46dac89bce794eaull ||
+                          p->fs_code_hash == 0x6800de7120f4d600ull;
+    bool vision_fade = p->fs_code_hash == 0xa7e0523761a10e91ull;
+    bool save_thumbnail = p->fs_code_hash == 0x67f9fe4b5f734db1ull;
+    char *fs_layout = !fs_over && (portrait || menu_capture || menu_composite || vision_fade || save_thumbnail)
+                      ? hdr_layout_color(fs_src, portrait, menu_capture, menu_composite,
+                                         p->fs_code_hash == 0x6800de7120f4d600ull, vision_fade, save_thumbnail) : NULL;
+    const char *fragment = fs_hdr ? fs_hdr : fs_over ? fs_over :
+                           fs_bloom ? fs_bloom : fs_layout ? fs_layout : fs_src;
+    uint32_t *sf = sv ? vk_glsl_to_spirv(fragment, STAGE_FRAGMENT, "fs", &nf) : NULL;
+    bool hdr_lut = fs_hdr && sf;
+    p->hdr_menu_blur = fs_layout && sf && (menu_capture || menu_composite);
+    if (sv && (fs_hdr || fs_layout) && !sf)
+        sf = vk_glsl_to_spirv(fs_src, STAGE_FRAGMENT, "fs", &nf);
+    p->bloom_prefilter = prefilter && !fs_hdr && !fs_over && sf;
     p->bloom_tent = !fs_over && sf && (tent || ((patch_radius || patch_combine) && fs_bloom));
     // The alternate seed samples a scene buffer already reduced to half resolution.
     p->bloom_seed = p->bloom_prefilter || p->fs_code_hash == 0x1658aa1a7e3e6a20ull;
@@ -3667,6 +3973,8 @@ static void compile_program(void *arg) {
     if (sv && fs_bloom && !sf)
         sf = vk_glsl_to_spirv(fs_src, STAGE_FRAGMENT, "fs", &nf);
     free(fs_bloom);
+    free(fs_hdr);
+    free(fs_layout);
     free(fs_over); free(vs_over); free(fs_char); free(fs_tmaa); free(fs_ll);
     if (!sv || !sf) { free(sv); free(sf); atomic_store(&p->state, 2); return; }
     p->nbinds = vk_reflect(sv, nv, p->binds, MAX_BIND);
@@ -3683,6 +3991,8 @@ static void compile_program(void *arg) {
     p->fs = vk_module(sf, nf);
     free(sv);
     free(sf);
+    p->hdr_lut = hdr_lut && p->fs;
+    if (p->hdr_lut) atomic_store(&hdr_lut_override_loaded, true);
     p->layout = make_layout(p, p->gi ? 3 : 2, VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT);
     p->spv_new = (uint8_t)(vk_spirv_tl_misses - miss0);
     p->t_c1 = SDL_GetTicksNS();
@@ -7094,6 +7404,7 @@ static bool resolve_feedback(Prog *pr, NvnTexture **out_tex) {
     if (fb_full < 0) { const char *e = getenv("XCDE_FB_BARRIER_FULL"); fb_full = e && atoi(e) != 0; }
     // Native feedback: the attachment layouts are chosen at begin_pass, so only a newly needed
     // feedback attachment restarts the pass (shrinking the set keeps the pass open).
+    current_feedback_mask = mask;
     if (mask != draw_feedback_mask) {
         if (!in_pass || (mask & ~draw_feedback_mask) != 0) {
             if (in_pass) {
@@ -9118,6 +9429,13 @@ static void texture_info_handle(int stage, ShaderInfo *si, int i, uint64_t h,
                 if (st.rt.color[k] == t && (draw_feedback_mask & (1u << k)))
                     layout = VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
     }
+    if (stage == 1 && draw_hdr_menu_scene && i == draw_hdr_menu_scene_slot) {
+        TexBackend *scene = draw_hdr_menu_scene;
+        VkComponentMapping identity = {0};
+        view = vk_image_view(scene, VK_IMAGE_VIEW_TYPE_2D, scene->format,
+                             0, 1, 0, 1, identity, VK_IMAGE_ASPECT_COLOR_BIT);
+        layout = scene->cur_layout;
+    }
     *out = (VkDescriptorImageInfo){smp, view, layout};
 }
 
@@ -9272,6 +9590,30 @@ static VkDescriptorSet stage_set_ex(Prog *p, VkDescriptorSetLayout layout, uint3
                 uint64_t k0 = ((uint64_t)bb << 32) | (uint32_t)bt;
                 uint64_t m0 = k0;
                 uint64_t m1 = (uint64_t)(uintptr_t)ii[n].imageView ^ ((uint64_t)ii[n].imageLayout * 0xBF58476D1CE4E5B9ull);
+                h1 = (h1 ^ m0) * 1099511628211ull;
+                h2 = (h2 ^ m1) * 0x94D049BB133111EBull;
+            }
+        } else if (bt == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && set == 1 && bb == 21) {
+            // [HDR experiment] Per-draw controls keep the HDR tone-map sliders live without
+            // recompiling the guest program or invalidating its graphics pipeline.
+            const float hdr_values[12] = {
+                (float)g_settings.hdr_paper_white_nits, (float)g_settings.hdr_peak_nits,
+                (float)g_settings.hdr_ui_nits, g_vk.hdr_output && (!(hdr_portrait_target() || hdr_equipment_grade()) || vk_hdr_float_hud_supported())
+                    ? (float)g_settings.hdr_tonemapper : -1.0f,
+                1.0f, g_settings.hdr_saturation_percent / 100.0f,
+                g_settings.hdr_gamma_percent / 100.0f,
+                draw_hdr_portrait && pass_hdr_hud &&
+                    pass_hdr_hud->format == VK_FORMAT_R16G16B16A16_SFLOAT ? 1.0f : 0.0f,
+                draw_hdr_menu_blur != 0,
+                (draw_hdr_menu_blur & 1) != 0,
+                (draw_hdr_menu_blur & 2) != 0,
+                (draw_hdr_menu_blur & 4) != 0 || (draw_hdr_vision_white && !pass_hdr_hud) || draw_hdr_save_thumbnail,
+            };
+            bi[n] = ubo_span(vk_transient_copy(hdr_values, sizeof hdr_values, 16), sizeof hdr_values);
+            {
+                uint64_t k0 = ((uint64_t)bb << 32) | (uint32_t)bt;
+                uint64_t m0 = k0 ^ ((uint64_t)(uintptr_t)bi[n].buffer * 0x9E3779B97F4A7C15ull);
+                uint64_t m1 = bi[n].offset ^ (bi[n].range * 0xBF58476D1CE4E5B9ull);
                 h1 = (h1 ^ m0) * 1099511628211ull;
                 h2 = (h2 ^ m1) * 0x94D049BB133111EBull;
             }
@@ -9583,6 +9925,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
 
 // ================================================================== draws
 static void debug_draw(Prog *pr, CmdRec *r, bool indexed);
+static void hdr_raw_arm_draw(Prog *pr);
 
 // Quads / fans / polygons as a 32-bit triangle index list.
 static uint32_t *expand_indices(uint32_t mode, uint32_t count, const void *indices, int itype, uint32_t first, uint32_t *out_count) {
@@ -9644,7 +9987,7 @@ static bool xfb_key(ShaderKey *k) {
     return true;
 }
 
-static void draw_(CmdRec *r, bool indexed);
+static void draw_(CmdRec *r, bool indexed, bool save_thumbnail);
 static void writeback_texture(NvnTexture *t);
 // [XCDE] T181: is this the save-thumbnail draw (see writeback_texture)? One 320x180 RGBA8 colour target, no depth,
 // drawn by the thumbnail fragment program (content hash; other programs draw the title screen's 320x180 slots)
@@ -10268,7 +10611,7 @@ static void draw(CmdRec *r, bool indexed) {
         slot_thumb_fix();
         thumb = thumbnail_target();
     }
-    draw_(r, indexed);
+    draw_(r, indexed, thumb != NULL);
     if (__builtin_expect(thumb != NULL, 0)) writeback_texture(thumb);
     PROF_ADD(prof_draw);
 }
@@ -10311,8 +10654,53 @@ static bool ui_draw_quad_box(CmdRec *r, bool indexed, float box[4]) {
         else { lx0 = fminf(lx0, p[0]); lx1 = fmaxf(lx1, p[0]); ly0 = fminf(ly0, p[1]); ly1 = fmaxf(ly1, p[1]); }
     }
     if (!any) return false;
+    if (st.program && st.program->stages[0].code_hash == 0x667acba11fccef3full) {
+        const float xy[8] = {m[0], m[1], 0, m[3], m[4], m[5], 0, m[7]};
+        return ui_scale_box(xy, lx0, ly0, lx1, ly1, st.viewport[0], box);
+    }
     return ui_scale_box(m, lx0, ly0, lx1, ly1, st.viewport[0], box);
 }
+// The fullscreen backdrop quad uses a shared opacity on all four vertices.
+static bool menu_blur_vertex_opacity(const CmdRec *draw, float *opacity) {
+    Range constants = st.ubuf[0][0];
+    if (!constants.addr || constants.size < 80 || st.nattrib < 2 || !draw->x[3])
+        return false;
+    uint32_t attr = st.attrib[1];
+    uint32_t stream = (attr >> 8) & 0x1f;
+    uint32_t offset = attr >> 13;
+    if (stream >= 16 || stream >= (uint32_t)st.nstream || !st.vbuf[stream].addr)
+        return false;
+    uint32_t stride = st.stream[stream][0];
+    VkFormat format = vertex_format(attr & 0xff);
+    const void *indices = (const void *)(uintptr_t)draw->x[3];
+    float first = 0.0f;
+    for (unsigned i = 0; i < 4; ++i) {
+        uint32_t index = draw->x[1] == 1 ? ((const uint16_t *)indices)[i] :
+                         draw->x[1] == 2 ? ((const uint32_t *)indices)[i] :
+                                          ((const uint8_t *)indices)[i];
+        int64_t vertex = (int64_t)index + (int32_t)draw->x[4];
+        if (vertex < 0 || !stride) return false;
+        uint64_t start = (uint64_t)vertex * stride + offset;
+        const uint8_t *color = (const uint8_t *)(uintptr_t)st.vbuf[stream].addr;
+        float alpha;
+        if ((format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_B8G8R8A8_UNORM) &&
+            start + 4 <= st.vbuf[stream].size) {
+            alpha = color[start + 3] / 255.0f;
+        } else if (format == VK_FORMAT_R32G32B32A32_SFLOAT && start + 16 <= st.vbuf[stream].size) {
+            memcpy(&alpha, color + start + 12, sizeof alpha);
+        } else {
+            return false;
+        }
+        if (!isfinite(alpha) || (i && alpha != first)) return false;
+        first = alpha;
+    }
+    float tint;
+    memcpy(&tint, (const void *)(uintptr_t)(constants.addr + 76), sizeof tint);
+    if (!isfinite(tint)) return false;
+    *opacity = first * tint;
+    return isfinite(*opacity);
+}
+
 // The current UI draw's anchor (guest pixels) from its element box: the clip-space transform at the start of vertex
 // cbuf 3 applied to the vertex positions (attribute 0, two floats) of a small single-instance draw, or to its
 // origin alone (instanced text: the string's start). false: not a 2D UI element, or it covers the frame.
@@ -11212,12 +11600,79 @@ static void mdi_depth_color(VkCommandBuffer cb, const Pipe *pipe, bool materials
     depth_prepass_groups++;
 }
 
-static void draw_(CmdRec *r, bool indexed) {
+// Record draw roles across a play session without dumping render targets.
+static void ui_inventory_draw(const CmdRec *r, const Prog *pr, bool indexed, TexBackend *hud_target) {
+    static bool full;
+    if (full) return;
+    NvnTexture *target = st.rt.ncolor ? st.rt.color[0] : NULL;
+    if (!target || st.raster_discard) return;
+
+    uint64_t caller = 0;
+    if (r->size >= sizeof *r + sizeof caller) memcpy(&caller, r->extra, sizeof caller);
+    unsigned route = !pass_hdr_hud ? 0 : pass_hdr_hud == vk_hdr_hud_layer(hud_target) ? 1 : 2;
+    const uint64_t state[] = {
+        caller, st.program->stages[0].code_hash, st.program->stages[1].code_hash,
+        route, g_vk.hdr_output, indexed, r->x[0], st.rt.ncolor, target->width, target->height, target->format,
+        st.color_state[0], st.blend[0][1], st.blend[0][2], st.blend[0][5],
+        st.ds[0], st.ds[1], st.ds[3], st.channel_mask, current_feedback_mask, pr->fi->ntex,
+    };
+    uint32_t textures[64][3] = {0};
+    for (int i = 0; i < pr->fi->ntex; i++) {
+        NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[i]);
+        if (tex) {
+            textures[i][0] = tex->width;
+            textures[i][1] = tex->height;
+            textures[i][2] = tex->format;
+        }
+    }
+    uint64_t hash = hash_words(0xcbf29ce484222325ull, state, sizeof state);
+    hash = hash_words(hash, textures, pr->fi->ntex * sizeof textures[0]);
+    if (!hash) hash = 1;
+    enum { INVENTORY_SLOTS = 32768 };
+    static uint64_t seen[INVENTORY_SLOTS];
+    static unsigned entries;
+    unsigned slot = hash & (INVENTORY_SLOTS - 1);
+    while (seen[slot]) {
+        if (seen[slot] == hash) return;
+        slot = (slot + 1) & (INVENTORY_SLOTS - 1);
+    }
+    seen[slot] = hash;
+    if (++entries == INVENTORY_SLOTS / 2) {
+        full = true;
+        LOG("[ui-inventory] signature limit reached after this draw\n");
+    }
+
+    char sampled[2048] = "";
+    size_t offset = 0;
+    for (int i = 0; i < pr->fi->ntex; i++) {
+        offset += snprintf(sampled + offset, sizeof sampled - offset, "%s%ux%u/%x",
+                           i ? "," : "", textures[i][0], textures[i][1], textures[i][2]);
+    }
+    const char *routes[] = {"game-target", "hud", "additive"};
+    LOG("[ui-inventory] frame=%llu caller=%llx vs=%016llx fs=%016llx fs_addr=%llx "
+        "hdr=%u route=%s indexed=%u mode=%llu count=%llu instances=%llu "
+        "rt0=%ux%u/%x targets=%d blend=%02x/%u/%u/%u depth=%u/%u stencil=%u "
+        "mask=%x feedback=%x textures=%s\n",
+        (unsigned long long)renderer_present_count(), (unsigned long long)caller,
+        (unsigned long long)state[1], (unsigned long long)state[2],
+        (unsigned long long)st.program->stages[1].code_addr, (unsigned)g_vk.hdr_output,
+        routes[route], (unsigned)indexed, (unsigned long long)r->x[0],
+        (unsigned long long)r->x[2], (unsigned long long)r->x[indexed ? 6 : 4],
+        target->width, target->height, target->format, st.rt.ncolor, st.color_state[0],
+        st.blend[0][1], st.blend[0][2], st.blend[0][5], st.ds[0], st.ds[1], st.ds[3],
+        st.channel_mask, current_feedback_mask, sampled);
+}
+
+static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
     cliff_batch_pending.draws = 1;  // [XCDE] T-CLIFF-BATCH
     mdi_batch_pending.draws = 1;
     if (prof) prof_tp_ = SDL_GetTicksNS();
     if (!st.program) { SKIPPED(); return; }
     if (!r->x[2] || (indexed ? !r->x[6] : !r->x[4])) return;
+    bool menu_backdrop = false, menu_feedback_blur = false;
+    TexBackend *menu_fade_mask = NULL;
+    float menu_blur_opacity = 0.0f;
+    bool menu_blur_linear_output = false;
     Prog *pr = NULL;
     Pipe *pp = NULL;
     const PipeKey *kp = NULL;
@@ -11232,13 +11687,18 @@ static void draw_(CmdRec *r, bool indexed) {
     static uint32_t fast_mode;
     static bool fast_indexed, fast_ok;
     static int fast_on = -1;
+    static bool inventory_on;
     if (__builtin_expect(fast_on < 0, 0)) {
         const char *e = getenv("XCDE_FAST_DRAW");
         fast_on = (!e || atoi(e) != 0) ? 1 : 0;  // (XCDE_NO_CHARS: skipped draws never become the fast path's program)
+        e = getenv("XCDE_UI_INVENTORY");
+        inventory_on = e && atoi(e) != 0;
+        if (inventory_on) LOG("[ui-inventory] enabled\n");
     }
-    if (__builtin_expect(fast_on && fast_ok && fast_gen == g_fast_gen && in_pass && !st.rt_dirty &&
+    if (__builtin_expect(fast_on && !inventory_on && fast_ok && fast_gen == g_fast_gen && in_pass && !pass_hdr_hud && !g_vk.hdr_output && !st.rt_dirty &&
                          !pass_is_discard && pass_seq_no == fast_pass_seq && indexed == fast_indexed &&
                          mode == fast_mode && ss_on && !g_debug_frame && !g_gpuprof_frame && !ck_on() &&
+                         st.program->stages[1].code_hash != 0x6800de7120f4d600ull &&
                          !st.xfb_on && !st.raster_discard, 0)) {
         pr = fast_pr;
         pp = fast_pp;
@@ -11369,7 +11829,7 @@ static void draw_(CmdRec *r, bool indexed) {
     // item cursor, widescreen backdrop detection) ran here on every draw; XCDE has none of them. The fragment
     // program hash is computed only for the debug switches that use it.
     static int fsh = -1;
-    if (fsh < 0) fsh = getenv("LARECOMP_SKIP_FSHASH") || getenv("LARECOMP_LOG_FSHASH") || getenv("XCDE_WATCH_FS") || ct_on() || hunt_on() || getenv("XCDE_DUMP_FS_HASH") || getenv("XCDE_BLUE_FIX");
+    if (fsh < 0) fsh = getenv("LARECOMP_SKIP_FSHASH") || getenv("LARECOMP_LOG_FSHASH") || getenv("XCDE_WATCH_FS") || ct_on() || hunt_on() || getenv("XCDE_DUMP_FS_HASH") || getenv("XCDE_BLUE_FIX") || getenv("XCDE_DUMP_HDR_RAW");
     if (fsh || g_settings.dof_off) {  // (depth of field: the F1 menu turns it off and on while playing)
         static uint64_t last_fs, last_hash;
         uint64_t fs = st.program->stages[1].code_addr;
@@ -11417,6 +11877,7 @@ static void draw_(CmdRec *r, bool indexed) {
             }
         }
     }
+    hdr_raw_arm_draw(pr);
     if (g_debug_frame) debug_draw(pr, r, indexed);
     if (ct_on()) ct_draw(pr, "draw");
     alias_draw_check();
@@ -11564,7 +12025,20 @@ static void draw_(CmdRec *r, bool indexed) {
     uint8_t draw_is_img[64];
     NvnTexture *draw_ntex[64];
     int n_draw_tb = 0, n_draw_ntex = 0;
-    if (skip_tex_scan && in_pass && !st.rt_dirty && !simg) {
+    bool hdr_map_tile = false, hdr_warning_stripes = false, hdr_panel_fill = false;
+    bool hdr_options_slider_fill = false;
+    bool hdr_save_thumbnail = false;
+    draw_hdr_portrait = false;
+    draw_hdr_menu_blur = 0;
+    draw_hdr_save_thumbnail = false;
+    if (save_thumbnail && g_vk.hdr_output && pr->fs_code_hash == 0x67f9fe4b5f734db1ull && pr->fi->ntex == 1) {
+        NvnTexture *source = shader_texture_object(1, &pr->fi->tex[0]);
+        source = source ? alias_read(source) : NULL;
+        draw_hdr_save_thumbnail = source && vk_hdr_scene_is_pq(source->backend);
+    }
+    draw_hdr_vision_white = false;
+    draw_hdr_menu_scene = NULL;
+    if (!g_vk.hdr_output && skip_tex_scan && in_pass && !st.rt_dirty && !simg) {
         // Same pass, same program, same bound textures, no feedback/hazards: skip texture scan & begin_pass().
     } else {
         static int pass_draws;
@@ -11688,7 +12162,387 @@ static void draw_(CmdRec *r, bool indexed) {
             if (dedup_barriers_on())
                 for (uint32_t k = 0; k < n_ro; k++) need_ro[k]->w_epoch = 0;
         }
+        TexBackend *hud_target = st.rt.ncolor == 1 && st.rt.color[0] ? st.rt.color[0]->backend : NULL;
+        // Loading uses the ordinary HUD sprite shader, but its layers must stay
+        // together on the game target when presentation converts the frame from SDR.
+        bool loading_target = hud_target && loading_backdrop_frame == renderer_present_count() &&
+                              loading_backdrop_image == hud_target->image;
+        // Paused events use the same dimming quad as a loading screen.
+        // The six-glyph pause title identifies the UI that follows it.
+        if (g_vk.hdr_output && loading_target && indexed && r->x[2] == 4 && r->x[6] == 6 &&
+            st.program->stages[0].code_hash == 0x1ab787fcb8842a77ull &&
+            st.program->stages[1].code_hash == 0xccc3653e158b51c9ull && pr->fi->ntex == 1) {
+            NvnTexture *font = shader_texture_object(1, &pr->fi->tex[0]);
+            if (font && font->width == 1852 && font->height == 2196 && font->format == 1) {
+                loading_backdrop_frame = UINT64_MAX;
+                loading_target = false;
+            }
+        }
+        // Modal dialogs use the same fullscreen dimmer as loading screens.
+        // The first panel tile marks the return to HUD rendering.
+        if (loading_target && vk_hdr_layer_ready(hud_target) &&
+            indexed && r->x[0] == 4 && r->x[2] == 6 && r->x[6] == 1 &&
+            (st.color_state[0] & 1) && st.blend[0][1] == 5 &&
+            st.blend[0][2] == 6 && st.blend[0][5] == 1 &&
+            st.program->stages[0].code_hash == 0xf39db69c7fec4b72ull &&
+            st.program->stages[1].code_hash == 0xe3e86ad310e794eaull && pr->fi->ntex == 1) {
+            NvnTexture *tile = shader_texture_object(1, &pr->fi->tex[0]);
+            if (tile && tile->width == 16 && tile->height == 16 && tile->format == 0x44) {
+                loading_backdrop_frame = UINT64_MAX;
+                loading_target = false;
+            }
+        }
+        // The autosave sprites can follow the same dimmer as the loading emblem.
+        // Recognize the small bottom-left quads so they still use UI brightness.
+        bool hdr_autosave = false;
+        if (loading_target && vk_hdr_layer_ready(hud_target) &&
+            indexed && r->x[0] == 4 && r->x[2] == 6 && r->x[6] == 1 &&
+            (st.color_state[0] & 1) && st.blend[0][1] == 2 &&
+            (st.blend[0][2] == 6 || st.blend[0][2] == 2) &&
+            st.blend[0][5] == 1 && !st.ds[0] && !st.ds[3] &&
+            st.program->stages[0].code_hash == 0x667acba11fccef3full &&
+            st.program->stages[1].code_hash == 0x2f27feadc02db328ull && pr->fi->ntex == 1) {
+            NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[0]);
+            float box[4];
+            if (tex && tex->format == 0x4d && tex->width == tex->height &&
+                (tex->width == 144 || tex->width == 80) &&
+                ui_draw_quad_box(r, indexed, box)) {
+                float cx = (box[0] + box[2]) * 0.5f;
+                float cy = (box[1] + box[3]) * 0.5f;
+                hdr_autosave = cx >= 0 && cx < st.rt.color[0]->width * 0.12f &&
+                               cy > st.rt.color[0]->height * 0.85f &&
+                               cy <= st.rt.color[0]->height;
+            }
+        }
+        if (g_vk.hdr_output && st.rt.ncolor && st.rt.color[0] &&
+            st.rt.color[0]->width == 1280 && st.rt.color[0]->height == 720 &&
+            st.program->stages[0].code_hash == 0x819e5a77f05e6b53ull &&
+            st.program->stages[1].code_hash == 0xabbca1f7a525f972ull)
+            hdr_equipment_room_frame = fr_;
+        // The menu blur spans several frames and uses two ping-pong textures.
+        // Record the encoding on the sampled image so the last blur pass can
+        // outlive the gameplay grade that produced its source.
+        if (g_vk.hdr_output && st.rt.ncolor == 1 && st.rt.color[0] &&
+            st.rt.color[0]->format == 0x29 && st.rt.color[0]->width == 640 &&
+            st.rt.color[0]->height == 360 &&
+            indexed && r->x[0] == 7 && r->x[2] == 4 && r->x[6] == 1 &&
+            !(st.color_state[0] & 1) && pr->fi->ntex == 1) {
+            NvnTexture *input = shader_texture_object(1, &pr->fi->tex[0]);
+            TexBackend *source = input ? input->backend : NULL;
+            uint64_t fs = st.program->stages[1].code_hash;
+            if (pr->hdr_menu_blur && fs == 0x092e2f5ea49d8de9ull &&
+                input && input->width == 1280 && input->height == 720 && input->format == 0x25) {
+                draw_hdr_menu_scene = vk_hdr_menu_scene(source, true);
+                draw_hdr_menu_scene_slot = 0;
+                menu_blur_linear_output = draw_hdr_menu_scene || vk_hdr_scene_is_pq(source);
+                if (menu_blur_linear_output) draw_hdr_menu_blur = 2;
+                if (g_debug_frame)
+                    LOG("[hdr-hud] menu blur capture: %s\n", draw_hdr_menu_scene ? "pre-HUD PQ" :
+                        menu_blur_linear_output ? "guest PQ" : "guest SDR");
+            } else if (source && (fs == 0x156684bfb29d8de9ull || fs == 0xc0374ddb7f9d8de9ull)) {
+                menu_blur_linear_output = source->hdr_menu_blur_linear;
+            }
+        }
+        if (hud_target && st.rt.color[0]->width == 1280 && st.rt.color[0]->height == 720 &&
+            st.rt.color[0]->format == 0x25 && indexed && r->x[0] == 7 &&
+            r->x[2] == 4 && r->x[6] == 1 && !(st.color_state[0] & 1) &&
+            !st.ds[0] && !st.ds[3] && st.program->stages[0].code_hash == 0x667acba11fccef3full) {
+            uint64_t shader = st.program->stages[1].code_hash;
+            if ((shader == 0xb46dac89bce794eaull && pr->fi->ntex == 1) ||
+                (shader == 0x6800de7120f4d600ull && pr->fi->ntex == 2)) {
+                NvnTexture *blur = shader_texture_object(1, &pr->fi->tex[0]);
+                if (blur && blur->width == 640 && blur->height == 360 && blur->format == 0x29) {
+                    menu_backdrop = shader == 0xb46dac89bce794eaull;
+                    if (!menu_backdrop) {
+                        NvnTexture *base = shader_texture_object(1, &pr->fi->tex[1]);
+                        menu_feedback_blur = base && base->backend == hud_target && base->format == 0x25;
+                        if (g_vk.hdr_output && menu_feedback_blur &&
+                            menu_blur_vertex_opacity(r, &menu_blur_opacity))
+                            menu_fade_mask = blur->backend;
+                    }
+                    if (g_vk.hdr_output && pr->hdr_menu_blur && (menu_backdrop || menu_feedback_blur)) {
+                        if (menu_backdrop) menu_fade_mask = blur->backend;
+                        bool blur_linear = blur->backend && ((TexBackend *)blur->backend)->hdr_menu_blur_linear;
+                        bool live_pq = menu_feedback_blur && vk_hdr_scene_is_pq(hud_target);
+                        if (menu_feedback_blur) {
+                            // A zero-weight feedback pass must keep the opaque blur
+                            // already drawn to this target instead of sampling gameplay.
+                            if (!menu_fade_mask || menu_blur_opacity > 0.0f ||
+                                !vk_hdr_menu_has_solid_backdrop(hud_target))
+                                draw_hdr_menu_scene = vk_hdr_menu_scene(hud_target, !live_pq);
+                            draw_hdr_menu_scene_slot = 1;
+                            live_pq |= draw_hdr_menu_scene != NULL;
+                        }
+                        // Until the HDR blur is ready, derive its color from the
+                        // same PQ source as the sharp input. Keep the guest fade mask.
+                        bool use_live_blur = menu_feedback_blur && live_pq && !blur_linear;
+                        draw_hdr_menu_blur = (blur_linear ? 1 : 0) | (live_pq ? 2 : 0) |
+                                             (use_live_blur ? 4 : 0);
+                        if (g_debug_frame)
+                            LOG("[hdr-hud] menu composite: blur %s, live %s\n",
+                                blur_linear ? "linear HDR" : use_live_blur ? "live HDR" : "SDR",
+                                !menu_feedback_blur ? "unused" : draw_hdr_menu_scene ? "pre-HUD PQ" :
+                                live_pq ? "guest PQ" : "guest SDR");
+                    }
+                }
+            }
+        }
+        bool frontend_backdrop = vk_hdr_frontend_backdrop(hud_target);
+        // Vision transitions draw a premultiplied white full-screen quad on the PQ scene.
+        // Match the geometry here and check the actual fade color in the fragment shader.
+        if (g_settings.hdr_visions_paper_white && vk_hdr_scene_is_pq(hud_target) && !frontend_backdrop &&
+            st.program->stages[0].code_hash == 0xa685500922f4ead7ull &&
+            st.program->stages[1].code_hash == 0xa7e0523761a10e91ull &&
+            indexed && r->x[0] == 4 && r->x[2] == 6 && r->x[6] == 1 && pr->fi->ntex == 0 &&
+            (st.color_state[0] & 1) && st.blend[0][1] == 2 && st.blend[0][2] == 6 && st.blend[0][5] == 1) {
+            float box[4];
+            draw_hdr_vision_white = ui_draw_quad_box(r, indexed, box) &&
+                ui_scale_is_full_frame(box, (float)st.rt.color[0]->width, (float)st.rt.color[0]->height);
+        }
+        if (g_vk.hdr_output && hud_target && (!loading_target || frontend_backdrop || hdr_autosave) &&
+            !pending_clear.color_mask && !(current_feedback_mask & 1)) {
+            uint64_t fs_code = st.program->stages[1].code_hash;
+            uint64_t vs_code = st.program->stages[0].code_hash;
+            bool hdr_menu_dimmer = false;
+            // Menu panel fills share the loading fade program. Their vertices
+            // cover only the panel even when the viewport covers the frame.
+            if (fs_code == 0xa7e0523761a10e91ull && vs_code == 0xa685500922f4ead7ull &&
+                indexed && r->x[2] == 6 && r->x[6] == 1) {
+                float box[4];
+                hdr_panel_fill = ui_draw_quad_box(r, indexed, box) &&
+                    !ui_scale_is_full_frame(box, (float)st.rt.color[0]->width, (float)st.rt.color[0]->height);
+                // The transition dimmer follows the field HUD and precedes
+                // the menu widgets. Keep that order on the HUD attachment.
+                hdr_menu_dimmer = frontend_backdrop && r->x[0] == 4 && pr->fi->ntex == 0 &&
+                    !st.ds[0] && !st.ds[3] && st.blend[0][1] == 2 &&
+                    st.blend[0][2] == 6 && st.blend[0][5] == 1;
+            }
+            bool hdr_area_map = false;
+            bool hdr_banner_line = false;
+            // Map tiles share the animated loading shader. The tile input,
+            // rather than the shader alone, distinguishes the two draws.
+            if (fs_code == 0x22d2d0ca8e135fe4ull && pr->fi->ntex == 2 &&
+                st.program->stages[0].code_hash == 0x81502cc47d5be13eull) {
+                NvnTexture *tile = shader_texture_object(1, &pr->fi->tex[0]);
+                hdr_map_tile = tile && tile->width == 256 && tile->height == 256 &&
+                               tile->format == 0x4d;
+                NvnTexture *line_mask = shader_texture_object(1, &pr->fi->tex[1]);
+                // The Area Map is drawn after the dimmer, with a generated
+                // mask. Composite it alongside the rest of the menu.
+                TexBackend *map_mask = line_mask ? line_mask->backend : NULL;
+                hdr_area_map = (frontend_backdrop || vk_hdr_scene_is_pq(hud_target)) && indexed && r->x[0] == 7 &&
+                    r->x[2] == 4 && r->x[6] == 1 && !st.ds[0] && !st.ds[3] &&
+                    st.blend[0][1] == 5 && st.blend[0][2] == 6 && st.blend[0][5] == 1 &&
+                    tile && tile->format == 0x4d && line_mask &&
+                    ((line_mask->format == 1 &&
+                      ((map_mask && map_mask->hdr_area_map_mask) ||
+                       (tile->width == 1800 && tile->height == 1800 &&
+                        line_mask->width == tile->width && line_mask->height == tile->height))) ||
+                     (tile->width == 40 && tile->height == 40 && line_mask->width == 488 &&
+                      line_mask->height == 80 && line_mask->format == 0x4d));
+                hdr_banner_line = indexed && r->x[0] == 7 && r->x[2] == 4 && r->x[6] == 1 &&
+                    !st.ds[0] && !st.ds[3] && st.blend[0][1] == 5 && st.blend[0][2] == 6 &&
+                    st.blend[0][5] == 1 && tile && tile->width == 1024 && tile->height == 296 &&
+                    tile->format == 0x4d && line_mask && line_mask->width == 1280 &&
+                    line_mask->height == 8 && line_mask->format == 0x4d;
+                // Options slider fills bind the same small bar texture in both slots.
+                if (frontend_backdrop && tile && tile->width == 248 && tile->height == 16 &&
+                    tile->format == 0x4d && indexed && r->x[2] == 4 && r->x[6] == 1 &&
+                    !st.ds[0] && !st.ds[3] &&
+                    st.blend[0][1] == 5 && st.blend[0][2] == 6 && st.blend[0][5] == 1)
+                    hdr_options_slider_fill = tile == shader_texture_object(1, &pr->fi->tex[1]);
+                // The save-slot card and its masked thumbnail must share the HUD attachment.
+                if (tile && indexed && r->x[0] == 7 && r->x[2] == 4 && r->x[6] == 1 &&
+                    !st.ds[0] && !st.ds[3] && st.blend[0][1] == 5 &&
+                    st.blend[0][2] == 6 && st.blend[0][5] == 1 &&
+                    ((tile->width == 320 && tile->height == 180 && tile->format == 0x25) ||
+                     (tile->width == 208 && tile->height == 120 && tile->format == 0x4d))) {
+                    NvnTexture *mask = shader_texture_object(1, &pr->fi->tex[1]);
+                    hdr_save_thumbnail = mask && mask->width == 200 && mask->height == 112 &&
+                                         mask->format == 0x4d;
+                }
+                if (frontend_backdrop && tile && tile->width == 192 &&
+                    tile->height == 544 && tile->format == 0x25 && indexed &&
+                    r->x[0] == 7 && r->x[2] == 4 && r->x[6] == 1 &&
+                    !st.ds[0] && !st.ds[3] && st.blend[0][1] == 5 &&
+                    st.blend[0][2] == 6 && st.blend[0][5] == 1) {
+                    NvnTexture *mask = shader_texture_object(1, &pr->fi->tex[1]);
+                    TexBackend *portrait = tile->backend;
+                    draw_hdr_portrait = mask && mask->width == 192 && mask->height == 544 &&
+                        mask->format == 0x4d && portrait && portrait->hdr_portrait_frame == fr_ + 1;
+                }
+                if (tile && tile->width == 232 && tile->height == 40 && tile->format == 0x4d) {
+                    NvnTexture *mask = shader_texture_object(1, &pr->fi->tex[1]);
+                    hdr_warning_stripes = mask && mask->width == 232 && mask->height == 40 &&
+                                          mask->format == 0x4d;
+                }
+            }
+            bool hdr_map_route = false;
+            if (fs_code == 0x8b0e20708e135fe4ull && pr->fi->ntex == 2 &&
+                st.program->stages[0].code_hash == 0x1683e251045be13eull) {
+                NvnTexture *dot = shader_texture_object(1, &pr->fi->tex[0]);
+                NvnTexture *mask = shader_texture_object(1, &pr->fi->tex[1]);
+                // The expanded minimap draws the same dots through a larger mask.
+                hdr_map_route = dot && dot->width == 16 && dot->height == 16 && dot->format == 0x4d &&
+                                mask && mask->format == 0x4d && mask->width == mask->height &&
+                                (mask->width == 144 || mask->width == 696);
+            }
+            // The camera cone is drawn after the map tiles with the sprite vertex
+            // shader and a 160x160 mask. Keep it on the map's HUD attachment.
+            bool hdr_map_cone = false;
+            bool hdr_battle_ring = false;
+            if (fs_code == 0xb46dac89bce794eaull && pr->fi->ntex == 1 &&
+                st.program->stages[0].code_hash == 0x667acba11fccef3full) {
+                NvnTexture *mask = shader_texture_object(1, &pr->fi->tex[0]);
+                hdr_map_cone = mask && mask->width == 160 && mask->height == 160 &&
+                               mask->format == 0x4d;
+                // The battle timing ring is a mesh sampling a small UI mask.
+                // Composite it between the outer gauge and the button sprite.
+                hdr_battle_ring = mask && mask->width == 32 && mask->height == 32 &&
+                                  mask->format == 0x4d && indexed && r->x[0] == 4 &&
+                                  r->x[2] == 384 && r->x[6] == 1 &&
+                                  st.blend[0][1] == 5 && st.blend[0][2] == 6 &&
+                                  st.blend[0][5] == 1;
+            }
+            // Start entry can redraw the field HUD after its first backdrop
+            // pass. The preserved layer supplies these widgets to the fade.
+            if (frontend_backdrop && vk_hdr_field_split(hud_target) && xcde_system_menu_active() &&
+                !st.ds[0] && !st.ds[3] && (st.color_state[0] & 1)) {
+                bool field_widget = hdr_map_tile || hdr_map_route || hdr_map_cone;
+                if (pr->fi->ntex == 2 && vs_code == 0x81502cc47d5be13eull &&
+                    fs_code == 0x22d2d0ca8e135fe4ull) {
+                    NvnTexture *tile = shader_texture_object(1, &pr->fi->tex[0]);
+                    NvnTexture *mask = shader_texture_object(1, &pr->fi->tex[1]);
+                    field_widget |= tile && tile->width == 4 && tile->height == 4 &&
+                        tile->format == 0x44 && mask && mask->width == 144 &&
+                        mask->height == 144 && mask->format == 0x4d;
+                }
+                if (pr->fi->ntex == 2 && vs_code == 0x4fc8fb32ce0e7f7eull &&
+                    fs_code == 0xe306e8d82c797fe4ull) {
+                    NvnTexture *atlas = shader_texture_object(1, &pr->fi->tex[0]);
+                    NvnTexture *mask = shader_texture_object(1, &pr->fi->tex[1]);
+                    field_widget |= atlas && atlas->width == 224 && atlas->height == 128 &&
+                        atlas->format == 0x4d && mask && mask->width == 144 &&
+                        mask->height == 144 && mask->format == 0x4d;
+                }
+                if (pr->fi->ntex == 1) {
+                    NvnTexture *sprite = shader_texture_object(1, &pr->fi->tex[0]);
+                    if (sprite && sprite->format == 0x4d) {
+                        field_widget |= vs_code == 0x8035ea9b9af67e59ull &&
+                            fs_code == 0xb46dac89bce794eaull &&
+                            ((sprite->width == 672 && sprite->height == 384) ||
+                             (sprite->width == 384 && sprite->height == 192) ||
+                             (sprite->width == 224 && sprite->height == 128));
+                        field_widget |= vs_code == 0x667acba11fccef3full &&
+                            fs_code == 0x2f27feadc02db328ull &&
+                            sprite->width == 56 && sprite->height == 56;
+                    }
+                }
+                if (field_widget) {
+                    if (g_debug_frame)
+                        LOG("[hdr-hud] retained field HUD supplies duplicate draw %016llx/%016llx\n",
+                            (unsigned long long)vs_code, (unsigned long long)fs_code);
+                    return;
+                }
+            }
+            if (frontend_backdrop && hdr_equipment_room_frame == fr_ && indexed &&
+                r->x[0] == 7 && r->x[2] == 4 && r->x[6] == 1 && pr->fi->ntex == 1 &&
+                !st.ds[0] && !st.ds[3] && st.blend[0][1] == 5 &&
+                st.blend[0][2] == 6 && st.blend[0][5] == 1 &&
+                vs_code == 0x667acba11fccef3full && fs_code == 0xb46dac89bce794eaull) {
+                NvnTexture *model = shader_texture_object(1, &pr->fi->tex[0]);
+                TexBackend *source = model ? model->backend : NULL;
+                draw_hdr_portrait = source && source->hdr_portrait_frame == fr_ + 1;
+            }
+            bool hud_draw = (st.color_state[0] & 1) &&
+                (hdr_map_tile || hdr_map_cone || hdr_battle_ring || hdr_map_route || hdr_warning_stripes || hdr_panel_fill ||
+                 hdr_menu_dimmer || hdr_area_map || hdr_options_slider_fill || hdr_save_thumbnail ||
+                 hdr_banner_line || draw_hdr_portrait ||
+                 (frontend_backdrop && !st.ds[0] && !st.ds[3] &&
+                  vs_code == 0x667acba11fccef3full && fs_code == 0xb46dac89bce794eaull) ||
+                 (fs_code == 0xe3e86ad310e794eaull && vs_code == 0xf39db69c7fec4b72ull) ||
+                 ((fs_code == 0x45ccbe0f3e1edc87ull || fs_code == 0xd2392e7d5e015705ull) &&
+                  vs_code == 0xebabf577426310baull) ||
+                 (fs_code == 0xccc3653e158b51c9ull && vs_code == 0x1ab787fcb8842a77ull) ||
+                 fs_code == 0x2f27feadc02db328ull || fs_code == 0x8cb487e7c14cf9bbull ||
+                 fs_code == 0x01d12398c94b9eefull || fs_code == 0xa273bfef2c460957ull ||
+                 (fs_code == 0xe306e8d82c797fe4ull &&
+                  st.program->stages[0].code_hash == 0x4fc8fb32ce0e7f7eull) ||
+                 (fs_code == 0xb46dac89bce794eaull &&
+                  st.program->stages[0].code_hash == 0x8035ea9b9af67e59ull) ||
+                 // Archive-identified layout families can use the HUD layer
+                 // when the draw uses ordinary source-alpha blending.
+                 (st.blend[0][1] == 5 && st.blend[0][2] == 6 && st.blend[0][5] == 1 &&
+                  !st.ds[0] && !st.ds[3] && !st.raster_discard && !pr->has_images &&
+                  pr->fi->out_mask == 0xf && !pr->fi->uses_gmem_store &&
+                  hdr_layout_program(vs_code, fs_code)));
+            if (hud_draw && !vk_hdr_hud_layer(hud_target) && vk_hdr_layer_ready(hud_target)) {
+                if (in_pass) { vk_end_pass(); st.rt_dirty = true; }
+                vk_hdr_layer_begin(vk_cmd(), hud_target, false);
+            }
+            bool landmark_backdrop = false;
+            if (vs_code == 0x81502cc47d5be13eull && fs_code == 0x2ce1fef6d2fe4bd0ull &&
+                pr->fi->ntex == 3 && indexed && r->x[0] == 7 && r->x[2] == 4 &&
+                r->x[6] == 1 && !(st.color_state[0] & 1)) {
+                NvnTexture *panel = shader_texture_object(1, &pr->fi->tex[0]);
+                NvnTexture *blur = shader_texture_object(1, &pr->fi->tex[1]);
+                NvnTexture *scene = shader_texture_object(1, &pr->fi->tex[2]);
+                landmark_backdrop = panel && panel->width == 344 && panel->height == 88 &&
+                    panel->format == 0x4d && blur && blur->width == 8 && blur->height == 8 &&
+                    blur->format == 0x29 && scene && scene->backend == hud_target;
+            }
+            if (!landmark_backdrop &&
+                (hud_draw || (!menu_backdrop && !menu_feedback_blur && vk_hdr_tip_layer(hud_target))))
+                draw_hdr_hud = vk_hdr_hud_layer(hud_target);
+            // Chance and autosave glows use additive RGB without HUD coverage.
+            if (draw_hdr_hud && fs_code == 0x2f27feadc02db328ull &&
+                st.program->stages[0].code_hash == 0x667acba11fccef3full &&
+                pr->fi->ntex == 1 && indexed && r->x[2] == 6 && r->x[6] == 1 &&
+                st.blend[0][1] == 2 && st.blend[0][2] == 2 && st.blend[0][5] == 1) {
+                NvnTexture *glow = shader_texture_object(1, &pr->fi->tex[0]);
+                // The streak and flare use different textures in the two
+                // phases of the animation, followed by the settled glow.
+                if (hdr_autosave || (glow && glow->format == 0x4d &&
+                    ((glow->width == 376 && (glow->height == 72 || glow->height == 24)) ||
+                     ((glow->width == 160 || glow->width == 168) && glow->height == 184) ||
+                     (glow->width == 120 && glow->height == 16)))) {
+                    if (in_pass) { vk_end_pass(); st.rt_dirty = true; }
+                    draw_hdr_hud = vk_hdr_chance_begin(vk_cmd(), hud_target);
+                }
+            }
+        }
+        if (in_pass && pass_hdr_hud != draw_hdr_hud) st.rt_dirty = true;
+        // A retained feedback layout belongs to the old attachment. HUD draws
+        // that do not read it can switch to the separate color attachment.
+        if (draw_hdr_hud && (draw_feedback_mask & 1)) {
+            if (in_pass) vk_end_pass();
+            draw_feedback_mask = current_feedback_mask;
+            st.rt_dirty = true;
+        }
+        if (g_debug_frame && hud_target && vk_hdr_layer_ready(hud_target)) {
+            LOG("[hdr-hud] pass %d route %s vs %016llx fs %016llx textures %d map_tile %d "
+                "feedback %#x/%#x blend %#x factors %u/%u op %u stencil %u clear %#x\n",
+                debug_pass_no, !draw_hdr_hud ? "scene" :
+                    draw_hdr_hud == vk_hdr_hud_layer(hud_target) ? "layer" : "additive",
+                (unsigned long long)st.program->stages[0].code_hash,
+                (unsigned long long)st.program->stages[1].code_hash, pr->fi->ntex, hdr_map_tile,
+                current_feedback_mask, draw_feedback_mask, st.color_state[0],
+                st.blend[0][1], st.blend[0][2], st.blend[0][5], st.ds[3], pending_clear.color_mask);
+        }
+        // Run the native PQ grade in a dedicated float attachment. Resolve a
+        // compatible copy back to the guest target when this pass ends.
+        draw_hdr_precise = g_vk.hdr_output && pr->hdr_lut && !draw_hdr_hud && !hdr_portrait_target() && !hdr_equipment_grade() &&
+            hud_target && hud_target->format == VK_FORMAT_R8G8B8A8_UNORM &&
+            hud_target->samples == 1 && hud_target->levels == 1 && hud_target->layers == 1 &&
+            hud_target->base_type == VK_IMAGE_VIEW_TYPE_2D &&
+            !draw_feedback_mask && !(pass_att_sampled_mask & 1) && !st.raster_discard &&
+            !(st.color_state[0] & 1) && st.color_state[1] == 3 && (st.channel_mask & 0xf) == 0xf &&
+            vk_hdr_precision_supported();
+        if (draw_hdr_precise && in_pass) st.rt_dirty = true;
         begin_pass();
+        draw_hdr_precise = false;
+        if (inventory_on) ui_inventory_draw(r, pr, indexed, hud_target);
+        draw_hdr_hud = NULL;
         last_pass_seq = pass_seq_no;
         pass_draws++;
         if (reads_tmp_scene) {
@@ -12000,6 +12854,11 @@ static void draw_(CmdRec *r, bool indexed) {
                 if (((st.color_state[0] >> i) & 1) && !rt_kind(st.rt.color[i]->format)) {
                     k.blend_on |= (uint8_t)(1u << i);
                     memcpy(k.blend[i], st.blend[i], 8);
+                    if (pass_hdr_hud && i == 0) {
+                        k.blend[i][3] = 2; // ONE
+                        k.blend[i][4] = 6; // ONE_MINUS_SRC_ALPHA
+                        k.blend[i][6] = 1; // ADD
+                    }
                 }
             }
         }
@@ -12071,7 +12930,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (oq_counting) oq_skipped = true;
         SKIPPED(); return;
     }
-    if (indexed) cliff_batch_pending = cliff_batch_try(r, pr);  // [XCDE] T-CLIFF-BATCH (generalized)
+    if (indexed && !inventory_on) cliff_batch_pending = cliff_batch_try(r, pr);  // [XCDE] T-CLIFF-BATCH (generalized)
     ss_enabled();
     {   // (profiler) how often a draw repeats the previous draw's program / pipeline
         static Pipe *last_pp; static Prog *last_pr;
@@ -12154,6 +13013,7 @@ static void draw_(CmdRec *r, bool indexed) {
         uint32_t eds3_om = pr->no_fs ? 0u : pr->fi->out_mask;
         uint32_t nc = pass_ncolor < 8 ? pass_ncolor : 8;
         if (__builtin_expect(!(ss_on && ss.eds3_valid && ss.eds3_gen == st.eds3_gen &&
+                                ss.eds3_hdr_hud == (pass_hdr_hud != NULL) &&
                                ss.eds3_out_mask == eds3_om && ss.eds3_nc == nc), 0)) {
             VkPolygonMode pm = st.poly[2] == 1 ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
             if (ss_need(SS_POLY, ss.poly_mode == pm)) { ss.poly_mode = pm; vkCmdSetPolygonModeEXT(cb, pm); }
@@ -12178,6 +13038,11 @@ static void draw_(CmdRec *r, bool indexed) {
                             .srcAlphaBlendFactor = blend_factor(b[3]), .dstAlphaBlendFactor = blend_factor(b[4]),
                             .alphaBlendOp = blend_op(b[6]),
                         };
+                        if (pass_hdr_hud && i == 0) {
+                            eq[i].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                            eq[i].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                            eq[i].alphaBlendOp = VK_BLEND_OP_ADD;
+                        }
                     } else {
                         eq[i] = (VkColorBlendEquationEXT){.srcColorBlendFactor = VK_BLEND_FACTOR_ONE, .dstColorBlendFactor = VK_BLEND_FACTOR_ZERO,
                             .colorBlendOp = VK_BLEND_OP_ADD, .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO,
@@ -12197,6 +13062,7 @@ static void draw_(CmdRec *r, bool indexed) {
                     vkCmdSetColorBlendEquationEXT(cb, 0, nc, eq);
                 }
             }
+            ss.eds3_hdr_hud = pass_hdr_hud != NULL;
             ss.eds3_gen = st.eds3_gen; ss.eds3_out_mask = eds3_om; ss.eds3_nc = nc; ss.eds3_valid = 1;
         }
     }
@@ -12340,7 +13206,9 @@ static void draw_(CmdRec *r, bool indexed) {
     float rs0[4] = {vp_sx, vp_sy, vp_ox, vp_oy};
     uint64_t prof_t1_ = prof ? SDL_GetTicksNS() : 0;
     VkDescriptorSet fset;
-    if (ss_on && lfs_cache[ds_slot].pr == pr && lfs_cache[ds_slot].gen == g_stage_desc_gen[1] && !need_pre_fii && !ui_s_draw &&
+    bool dynamic_hdr_settings = pr->fs_code_hash == 0xa7e0523761a10e91ull ||
+                                pr->fs_code_hash == 0x67f9fe4b5f734db1ull;
+    if (!pr->hdr_lut && !dynamic_hdr_settings && ss_on && lfs_cache[ds_slot].pr == pr && lfs_cache[ds_slot].gen == g_stage_desc_gen[1] && !need_pre_fii && !ui_s_draw &&
         !g_draw_wide_remap && !g_hr.on && !draw_feedback_mask && !nfeedback && !pr->fi->uses_gmem_store &&
         memcmp(lfs_cache[ds_slot].rs0, rs0, 16) == 0 &&
         (pr->push_set != 1 || (ss.push_known && ss.push_layout == pr->layout && ss.push_set == 1))) {
@@ -12348,7 +13216,7 @@ static void draw_(CmdRec *r, bool indexed) {
     } else {
         fset = stage_set_ex(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, need_pre_fii ? fii : NULL,
                             pr->push_set == 1 ? cb : VK_NULL_HANDLE, VK_PIPELINE_BIND_POINT_GRAPHICS);
-        if (!need_pre_fii && !ui_s_draw && !g_draw_wide_remap && !g_hr.on && !draw_feedback_mask && !nfeedback && !pr->fi->uses_gmem_store) {
+        if (!pr->hdr_lut && !dynamic_hdr_settings && !need_pre_fii && !ui_s_draw && !g_draw_wide_remap && !g_hr.on && !draw_feedback_mask && !nfeedback && !pr->fi->uses_gmem_store) {
             lfs_cache[ds_slot].pr = pr; lfs_cache[ds_slot].gen = g_stage_desc_gen[1]; lfs_cache[ds_slot].set = fset;
             memcpy(lfs_cache[ds_slot].rs0, rs0, 16);
         } else lfs_cache[ds_slot].pr = NULL;
@@ -12530,7 +13398,7 @@ fast_draw_vtx:;
         st.rt_dirty = true;
         ss_forget();
         fbb_replay = true;
-        draw_(r, indexed);
+        draw_(r, indexed, save_thumbnail);
         fbb_replay = false;
         return;
     }
@@ -12830,6 +13698,125 @@ fast_draw_vtx:;
         bc_record_draw(&snap, cliff_batch_pending.draws);
     }
     if (ck_q >= 0) vkCmdEndQuery(cb, ckq[cur_sub].pool, (uint32_t)ck_q);
+    if (in_pass && pass_hdr_hud && hdr_map_tile && st.rt.color[0] && st.rt.color[0]->backend)
+        vk_hdr_note_field_draw(st.rt.color[0]->backend);
+    if (in_pass && !pass_hdr_hud && pass_dbg_rt && st.rt.ncolor == 1 &&
+        st.rt.color[0] && st.rt.color[0]->format == 1)
+        pass_dbg_rt->hdr_area_map_mask =
+            st.program->stages[0].code_hash == 0x4fff713f5728b6a0ull &&
+            st.program->stages[1].code_hash == 0x3cd9d61a27c69e0bull;
+    if (in_pass && !pass_hdr_hud && st.rt.ncolor && st.rt.color[0] &&
+        st.rt.color[0]->width == 640 && st.rt.color[0]->height == 360 && pass_dbg_rt)
+        pass_dbg_rt->hdr_menu_blur_linear = menu_blur_linear_output;
+    // Keep later feedback blurs on the scene after UI routing has begun.
+    if (in_pass && pass_dbg_rt && !pass_hdr_hud && (menu_backdrop || menu_feedback_blur)) {
+        ui_scale_menu_frame = renderer_present_count();
+        if (g_vk.hdr_output) {
+            TexBackend *scene = pass_dbg_rt;
+            vk_hdr_note_menu_weight(scene, menu_fade_mask, menu_blur_opacity, menu_backdrop);
+            if (g_debug_frame && menu_feedback_blur)
+                LOG("[hdr-hud] menu blur vertex opacity %.4f%s\n", menu_blur_opacity,
+                    menu_fade_mask ? "" : " (mask unavailable)");
+            bool scene_was_pq = vk_hdr_scene_is_pq(scene);
+            bool pq_transition = draw_hdr_menu_blur || (menu_feedback_blur && scene_was_pq);
+            vk_hdr_note_scene(scene, pq_transition);
+        }
+        if (g_vk.hdr_output && !vk_hdr_frontend_backdrop(pass_dbg_rt)) {
+            bool models = hdr_portrait_grade_frame == renderer_present_count() ||
+                          hdr_equipment_room_frame == renderer_present_count();
+            // The feedback effect fades between the blur and the existing scene.
+            // At the gameplay end of the fade it can leave the PQ image unchanged.
+            TexBackend *scene = pass_dbg_rt;
+            bool pq_transition = vk_hdr_scene_is_pq(scene);
+            vk_hdr_note_frontend_backdrop(scene, models);
+            if (g_debug_frame) LOG("[hdr-hud] front-end blur boundary at pass %d%s\n",
+                                   debug_pass_no, pq_transition ? " (PQ scene retained)" : "");
+            vk_end_pass();
+            vk_hdr_split_menu_hud(vk_cmd(), scene, xcde_system_menu_active());
+            if (!pq_transition || !vk_hdr_hud_layer(scene))
+                vk_hdr_layer_begin(vk_cmd(), scene, true);
+            st.rt_dirty = true;
+        }
+        if (g_vk.hdr_output && menu_feedback_blur && menu_fade_mask && xcde_system_menu_active()) {
+            TexBackend *scene = pass_dbg_rt;
+            if (in_pass) vk_end_pass();
+            vk_hdr_resolve_system_field(vk_cmd(), scene, menu_fade_mask, menu_blur_opacity);
+            ss_forget();
+            st.rt_dirty = true;
+        }
+    }
+    if (g_vk.hdr_output && in_pass && pass_dbg_rt) {
+        // Load, Options and Event Theatre share the front-end footer icon atlas.
+        if (!pass_hdr_hud && indexed && count == 4 && inst == 1 && pr->fi->ntex == 1 &&
+            st.program->stages[0].code_hash == 0x8035ea9b9af67e59ull &&
+            st.program->stages[1].code_hash == 0xb46dac89bce794eaull) {
+            NvnTexture *footer = shader_texture_object(1, &pr->fi->tex[0]);
+            if (footer && footer->width == 512 && footer->height == 256 && footer->format == 0x4d &&
+                (st.color_state[0] & 1) && !st.ds[0] && !st.ds[3] && st.rt.ncolor == 1 &&
+                pass_dbg_rt->format == VK_FORMAT_R8G8B8A8_UNORM) {
+                extern void vk_hdr_note_frontend(TexBackend *target);
+                vk_hdr_note_frontend(pass_dbg_rt);
+            }
+        }
+        // The static loading emblem remains visible when its animated shader
+        // skips a draw. Identify the shared emblem texture on the UI quad.
+        uint64_t frame = renderer_present_count();
+        if (!pass_hdr_hud && !hdr_panel_fill && indexed && count == 6 && inst == 1 &&
+            st.program->stages[0].code_hash == 0xa685500922f4ead7ull &&
+            st.program->stages[1].code_hash == 0xa7e0523761a10e91ull) {
+            loading_backdrop_frame = frame;
+            loading_backdrop_image = pass_dbg_rt->image;
+        }
+        bool loading_backdrop = loading_backdrop_frame == frame &&
+                                loading_backdrop_image == pass_dbg_rt->image;
+        bool loading_emblem = false;
+        if (loading_backdrop && indexed && count == 6 && inst == 1 && pr->fi->ntex == 1 &&
+            st.program->stages[1].code_hash == 0x2f27feadc02db328ull) {
+            NvnTexture *tex = shader_texture_object(1, &pr->fi->tex[0]);
+            loading_emblem = tex && tex->addr == 0x7286821000ull &&
+                             tex->width == 248 && tex->height == 504 && tex->format == 0x4d;
+        }
+        if (pr->hdr_lut && (hdr_portrait_target() || hdr_equipment_grade())) {
+            if (hdr_portrait_target()) hdr_portrait_grade_frame = frame;
+            pass_dbg_rt->hdr_portrait_frame = vk_hdr_float_hud_supported() ? frame + 1 : 0;
+        } else if (pr->hdr_lut)
+            vk_hdr_note_scene(pass_dbg_rt, true);
+        // The loading emblem is drawn in SDR over the black loading backdrop
+        // after the HDR LUT draw. Treat that complete loading frame as SDR.
+        else if (pr->code[1] == 0x72c28b6900ull || loading_emblem ||
+                 (loading_backdrop && !hdr_map_tile && !hdr_warning_stripes && !hdr_options_slider_fill &&
+                  !hdr_save_thumbnail && st.program->stages[0].code_hash == 0x81502cc47d5be13eull &&
+                  st.program->stages[1].code_hash == 0x22d2d0ca8e135fe4ull &&
+                  indexed && count == 4 && inst == 1))
+            vk_hdr_note_scene(pass_dbg_rt, false);
+    }
+    // The HUD can blend into the same Vulkan rendering instance as the LUT draw.
+    // End it now so the snapshot and F9 dump see the scene before any HUD writes.
+    // The tip backdrop replaces scene color before the panel and text are drawn.
+    // Refresh the HUD baseline after this unblended blur composite.
+    bool tip_backdrop = indexed && count == 4 && inst == 1 &&
+                        !(st.color_state[0] & 1) &&
+                        st.program->stages[0].code_hash == 0x667acba11fccef3full &&
+                        st.program->stages[1].code_hash == 0xb46dac89bce794eaull;
+    if (g_vk.hdr_output && tip_backdrop && in_pass && pass_dbg_rt &&
+        !vk_hdr_tip_layer(pass_dbg_rt) &&
+        atomic_load(&hdr_lut_override_loaded)) {
+        TexBackend *scene = pass_dbg_rt;
+        vk_end_pass();
+        vk_hdr_layer_begin(vk_cmd(), scene, true);
+        st.rt_dirty = true;
+    }
+    if (pass_hdr_precise) {
+        vk_end_pass();
+        st.rt_dirty = true;
+    } else if (g_vk.hdr_output && pr->hdr_lut && !hdr_portrait_target() && !hdr_equipment_grade() &&
+        in_pass && pass_dbg_rt && pass_dbg_rt->format == VK_FORMAT_R8G8B8A8_UNORM) {
+        hdr_ui_scene_target = pass_dbg_rt;
+        hdr_ui_scene_frame = renderer_present_count();
+        hdr_ui_scene_pending = true;
+        vk_end_pass();
+        st.rt_dirty = true;
+    }
     if (g_debug_frame) {  // [XCDE] debugging: XCDE_SPLIT_DRAWS=<pass>: from that debug pass on, one image per draw (build/pass_NNN.png)
         static int split = -2, split_to = 1 << 30;  // XCDE_SPLIT_DRAWS_TO=<pass>: stop splitting after that debug pass
         if (split == -2) {
@@ -12951,6 +13938,40 @@ fast_draw_vtx:;
         for (int i = 0; i < 24 && (uint64_t)i < bytes; i++) LOG(" %02x", m[i]);
         LOG("\n");
         st.rt_dirty = true;
+    }
+}
+
+static void hdr_raw_arm_draw(Prog *pr) {
+    if (hdr_raw_enabled < 0)
+        hdr_raw_enabled = getenv("XCDE_DUMP_HDR_RAW") && atoi(getenv("XCDE_DUMP_HDR_RAW")) != 0;
+    extern int vk_hdr_input_pair_mode(void);
+    int pair_mode = vk_hdr_input_pair_mode();
+    uint64_t frame = renderer_present_count();
+    static uint64_t last_pair_frame = UINT64_MAX;
+    bool pair_capture = pair_mode >= 0 && last_pair_frame != frame;
+    if ((!pair_capture && (!hdr_raw_enabled || !g_hdr_raw_frame_request)) || hdr_raw_pending ||
+        !pr || !pr->fi || st.program->stages[1].code_hash != 0xf3cc4fa9087f7b27ull) return;
+
+    TexBackend *draw_rt = st.rt.ncolor && st.rt.color[0] ? (TexBackend *)st.rt.color[0]->backend : NULL;
+    for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
+        NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
+        TexBackend *b = t ? (TexBackend *)t->backend : NULL;
+        if (i != 1 || !t || t->format != 0x3f || t->width != 1280 || t->height != 720 || !b || !draw_rt) continue;
+
+        hdr_raw_input = b;
+        hdr_raw_output = draw_rt;
+        hdr_raw_frame = renderer_present_count();
+        hdr_raw_pending = true;
+        if (pair_capture) {
+            last_pair_frame = frame;
+            LOG("[float-input A/B] frame %llu requested %s, actual input format %d\n",
+                (unsigned long long)frame, pair_mode ? "FP16" : "packed", b->format);
+        }
+        g_hdr_raw_frame_request = 0;
+        LOG("[hdr-raw] armed frame %llu LUT fs %016llx input addr %llx guest %ux%u fmt %#x backend %ux%u -> output fmt %d backend %ux%u\n",
+            (unsigned long long)hdr_raw_frame, (unsigned long long)g_cur_fs_hash, (unsigned long long)t->addr,
+            t->width, t->height, t->format, b->width, b->height, draw_rt->format, draw_rt->width, draw_rt->height);
+        return;
     }
 }
 
