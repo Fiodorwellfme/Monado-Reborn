@@ -472,6 +472,11 @@ static bool hdr_field_drawn(const TexBackend *scene, uint64_t frame) {
     return hdr_field_draw_frame == frame && hdr_field_draw_scene == scene->image;
 }
 
+bool vk_hdr_menu_has_solid_backdrop(const TexBackend *scene) {
+    return scene && hdr_menu_solid_frame == renderer_present_count() &&
+           hdr_menu_solid_scene == scene->image;
+}
+
 void vk_hdr_note_menu_weight(TexBackend *scene, TexBackend *mask, float blur_opacity, bool backdrop) {
     hdr_menu_weight_frame = renderer_present_count();
     hdr_menu_weight_scene = scene->image;
