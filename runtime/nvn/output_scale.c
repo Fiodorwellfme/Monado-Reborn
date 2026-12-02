@@ -6,8 +6,8 @@
 //                  5120 x 1440); capped to the GPU's 16384-pixel texture limit
 //   1.5x           1.5 times the game's frame: 1920 x 1080 for XCDE
 //   .75x / .50x / .25x  of Match display (scaled up to the window - with MetalFX on macOS when chosen)
-//   Dynamic        Match display, lowered in steps while the GPU can't hold 60 fps and raised again when it can
-//                  (each change reallocates the render targets: a short hitch, so it changes rarely, with hysteresis)
+//   Dynamic        Match display, lowered while frames miss the FPS target with the GPU as the limit, raised again when
+//                  the higher step fits (each change reallocates the render targets: a short hitch, so it changes rarely)
 // Test overrides: LARECOMP_SCALE=<f> (render height = the game's frame height x f), LARECOMP_WIDE_TEST=<f> (forced shape).
 #include <math.h>
 #include <stdlib.h>
@@ -18,12 +18,21 @@
 
 #define MAX_TEX 16384.0
 
-// Dynamic resolution: a factor on the Match display scale, 0.5 .. 1 in 0.05 steps.
+// Dynamic resolution: a factor on the Match display scale, floor .. 1 in 0.05 steps.
+// It lowers the resolution only while frames actually miss the FPS target with the GPU as the limit (a GPU that is
+// merely busy but on time keeps its resolution), straight to the step the GPU time predicts will fit: render cost
+// follows the pixel count, so the factor scales with sqrt(budget / gpu). Passes at output size (upscaler, HUD, post)
+// don't shrink with it, so the prediction errs towards lowering too little; the next window finishes the job.
+// It raises when the GPU time predicts the next step fits, and otherwise probes one step up now and then while frames
+// are on time; a probe that makes frames miss is undone and the next one waits twice as long (up to a minute).
+#define DYN_STEP 0.05
 static double g_dyn = 1.0;
 static double g_dyn_gpu_sum, g_dyn_dt_sum, g_last_t;
 static int g_dyn_n, g_dyn_gpu_n, g_dyn_good;
 static double g_dyn_cool_until, g_dyn_probe_wait = 5.0, g_dyn_probe_at;
 static double g_dyn_last_raise = -100;
+
+static double dyn_step_down(double f) { return floor(f / DYN_STEP + 1e-6) * DYN_STEP; }  // (onto the 0.05 grid)
 
 static void dyn_update(double now, double gpu_ms, double floor) {
     double dt = g_last_t > 0 ? (now - g_last_t) * 1000.0 : 16.7;
@@ -32,32 +41,45 @@ static void dyn_update(double now, double gpu_ms, double floor) {
         g_dyn_dt_sum=g_dyn_gpu_sum=0; g_dyn_n=g_dyn_gpu_n=g_dyn_good=0;
         return; // loading/compilation is not GPU steady state
     }
+    extern int xcde_present_fps(void);
+    int target_fps = xcde_present_fps(); // T251: a 30 Hz cinematic must not be treated as a missed 144 Hz target
+    double target_ms = 1000.0 / (target_fps > 0 ? target_fps : 60);
     g_dyn_dt_sum += dt;
     g_dyn_n++;
-    if (gpu_ms >= 0) { g_dyn_gpu_sum += gpu_ms; g_dyn_gpu_n++; }
+    // (one long GPU frame, e.g. a streaming upload, must not decide the whole window)
+    if (gpu_ms >= 0) { g_dyn_gpu_sum += fmin(gpu_ms, target_ms * 2); g_dyn_gpu_n++; }
     if (g_dyn_dt_sum < 500.0) return;  // T251: half a second at any render frequency
     double avg_dt = g_dyn_dt_sum / g_dyn_n, avg_gpu = g_dyn_gpu_n ? g_dyn_gpu_sum / g_dyn_gpu_n : -1;
     g_dyn_dt_sum = g_dyn_gpu_sum = 0;
     g_dyn_n = g_dyn_gpu_n = 0;
     if (now < g_dyn_cool_until) return;
     double prev = g_dyn;
-    int target_fps = g_settings.fps;
-#ifdef _WIN32
-    extern int xcde_present_fps(void);
-    target_fps = xcde_present_fps(); // T251: a 30 Hz cinematic must not be treated as a missed 144 Hz target
-#endif
-    double target_ms = 1000.0 / (target_fps > 0 ? target_fps : 60);
-    // T260: don't lower image quality for a CPU/present/compile bottleneck when GPU time is known.
-    bool slow = avg_gpu >= 0 ? avg_gpu > target_ms * 0.87 : avg_dt > target_ms * 1.044;
+    bool gpu_known = avg_gpu >= 0;
+    bool late = avg_dt > target_ms * 1.01;
+    // T260: a CPU/present/compile bottleneck is not fixed by a lower resolution, so with GPU time known the GPU must
+    // be (nearly) the whole frame.
+    bool slow = late && (!gpu_known || avg_gpu > target_ms * 0.85);
     if (slow) {
-        g_dyn = fmax(floor, g_dyn - ((avg_gpu >= 0 ? avg_gpu : avg_dt) > target_ms * 1.32 ? 0.1 : 0.05));
+        double cost = gpu_known ? fmax(avg_gpu, target_ms) : avg_dt;
+        double want = dyn_step_down(g_dyn * sqrt(target_ms * 0.95 / cost));
+        g_dyn = fmax(floor, fmin(g_dyn - DYN_STEP, fmax(want, g_dyn - 3 * DYN_STEP)));
         g_dyn_good = 0;
-        if (now - g_dyn_last_raise < 3.0) g_dyn_probe_wait = fmin(g_dyn_probe_wait * 2, 60.0);  // raised too eagerly
+        if (now - g_dyn_last_raise < 3.0) {  // the last raise did not fit: undo it, wait longer before the next probe
+            g_dyn_probe_wait = fmin(g_dyn_probe_wait * 2, 60.0);
+            g_dyn_probe_at = now + g_dyn_probe_wait;
+        }
     } else if (g_dyn < 1.0) {
         g_dyn_good++;
-        // with GPU timing: raise when there is clear headroom; without (Vulkan): probe upwards now and then
-        bool room = avg_gpu >= 0 ? avg_gpu < target_ms * 0.63 && g_dyn_good >= 4 : now >= g_dyn_probe_at && g_dyn_good >= 2 * (int)g_dyn_probe_wait;
-        if (room) { g_dyn = fmin(1.0, g_dyn + 0.05); g_dyn_good = 0; g_dyn_last_raise = now; g_dyn_probe_at = now + g_dyn_probe_wait; }
+        double next = fmin(1.0, g_dyn + DYN_STEP);
+        // pixel-proportional prediction: pessimistic for the passes at output size, so a fit here is a safe raise
+        bool fits = gpu_known && g_dyn_good >= 2 && avg_gpu * (next / g_dyn) * (next / g_dyn) < target_ms * 0.85;
+        bool probe = !late && now >= g_dyn_probe_at && g_dyn_good >= 2 * (int)g_dyn_probe_wait &&
+                     (!gpu_known || avg_gpu < target_ms * 0.97);
+        if (fits) {  // as far as the prediction allows, a few steps at most
+            double want = dyn_step_down(g_dyn * sqrt(target_ms * 0.85 / fmax(avg_gpu, 0.01)));
+            g_dyn = fmin(1.0, fmax(next, fmin(want, g_dyn + 3 * DYN_STEP)));
+        } else if (probe) g_dyn = next;
+        if (fits || probe) { g_dyn_good = 0; g_dyn_last_raise = now; g_dyn_probe_at = now + g_dyn_probe_wait; }
     }
     g_dyn = fmax(floor, round(g_dyn * 20) / 20);
     if (g_dyn != prev) {
