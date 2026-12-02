@@ -182,5 +182,21 @@ class LauncherManifest(unittest.TestCase):
         self.assertIn('fps', cfg['new'])
 
 
+class LegalFiles(unittest.TestCase):
+    """The project's LICENSE and NOTICE.md go into every package, unchanged (MIT; LASRecomp / Monado II attribution)."""
+
+    def test_license_and_notice_are_copied_unchanged(self):
+        with tempfile.TemporaryDirectory() as out:
+            mp.copy_legal(out)
+            for name in ('LICENSE', 'NOTICE.md'):
+                with open(os.path.join(out, name), 'rb') as f, open(os.path.join(mp.REPO, name), 'rb') as g:
+                    self.assertEqual(f.read(), g.read(), name)
+
+    def test_the_appimage_ships_them_too(self):
+        with open(os.path.join(mp.REPO, 'tools', 'package', 'make_appimage.py'), encoding='utf-8') as f:
+            src = f.read()
+        self.assertIn("for name in ('LICENSE', 'NOTICE.md')", src)
+
+
 if __name__ == '__main__':
     unittest.main()

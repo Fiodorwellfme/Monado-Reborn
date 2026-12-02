@@ -562,3 +562,19 @@ Review follow-ups on the two commits above (the Windows runtime is still not exe
   prior adjustable build at the fixed values. At frame 2083 (2560×1440, RX 7900 XTX, Mesa RADV
   26.2.7), mean absolute RGB differences were below 0.005 per channel in 8-bit units. This
   checks the fixed preset at one field frame. Camera-motion stability was not measured.
+
+## 2026-12-02 — release preparation for Monado Reborn 1.0 (build 21.0.0)
+
+- **Change of rules (Article I):** accepted [ADR 0013](../adr/0013-variant-seed-publication.md). `CONTRIBUTING.md`
+  Article I.5 now names `data/variants_seed.bin` as the one allowed exception: numeric pipeline-state keys recorded by
+  our own runtime, no shader code, assets or text. Reason: the seed has shipped in every release on purpose and makes
+  the first-start shader precompile useful; leaving the exception unwritten made the constitution inaccurate.
+- **Versions:** from v21.0.0 the project follows semantic versioning and v21 is published as "1.0" (new "Versions"
+  section in `CONTRIBUTING.md`; `upd_display` in `tools/launcher/update_check.h`). Tags keep rising, so update checks
+  are unaffected.
+- **Packages:** both packagers now ship `LICENSE` and `NOTICE.md` (`copy_legal` in `tools/package/make_portable.py`,
+  `make_appimage.py`), with tests in `tests/unit/test_make_portable.py`.
+- **Task ledger:** reviewed every open item in [`tasks.md`](tasks.md). 28 items done by later work are closed with
+  their evidence, and the rest are grouped in the new "Release review" section: what must close before 1.0, what is
+  fixed and waiting for confirmation, known bugs, and the backlog after 1.0.
+- Draft release notes: [`RELEASE_NOTES_v21.0.0.md`](../../RELEASE_NOTES_v21.0.0.md).

@@ -91,6 +91,8 @@ def main():
         docs = appdir / 'usr/share/doc/monado'
         for d in (bin_, lib, share, docs):
             d.mkdir(parents=True)
+        for name in ('LICENSE', 'NOTICE.md'):  # (the project's own licence and attribution: MIT asks for them in copies)
+            shutil.copy2(ROOT / name, docs / name)
         payloads = []
         for name in ('monado', 'monado-launcher'):
             shutil.copy2(build / name, bin_ / name)

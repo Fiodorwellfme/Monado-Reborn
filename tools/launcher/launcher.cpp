@@ -2035,7 +2035,7 @@ static void upd_notes_popup() {
     if (!ImGui::BeginPopupModal("##update_notes", NULL, ImGuiWindowFlags_NoSavedSettings)) return;
     ImGui::TextColored(monado_teal(), "%s", upd_latin1(g_upd_rel.title.empty() ? g_upd_rel.tag : g_upd_rel.title).c_str());
     ImGui::TextDisabled(g.ui_lang ? "Version %s - you have %s" : "Versión %s - tienes la %s",
-                        upd_plain(g_upd_rel.tag).c_str(), MONADO_VERSION);
+                        upd_display(g_upd_rel.tag).c_str(), upd_display(MONADO_VERSION).c_str());
     ImGui::Separator();
     static std::string shown_tag, notes;
     if (shown_tag != g_upd_rel.tag) { shown_tag = g_upd_rel.tag; notes = upd_plain_notes(g_upd_rel.notes, 12000); }
@@ -2065,9 +2065,9 @@ static void upd_banner() {
         ImGui::BeginChild("update_banner", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(monado_teal(), g.ui_lang ? "Monado %s is available" : "Monado %s ya está disponible",
-                           upd_plain(g_upd_rel.tag).c_str());
+                           upd_display(g_upd_rel.tag).c_str());
         ImGui::SameLine();
-        ImGui::TextDisabled(g.ui_lang ? "(you have %s)" : "(tienes la %s)", MONADO_VERSION);
+        ImGui::TextDisabled(g.ui_lang ? "(you have %s)" : "(tienes la %s)", upd_display(MONADO_VERSION).c_str());
         ImGui::SameLine();
         if (ImGui::Button(g.ui_lang ? "What's new" : "Novedades")) ImGui::OpenPopup("##update_notes");
         ImGui::SameLine();
@@ -2094,7 +2094,7 @@ static void upd_banner() {
 // (Home tab) the version, the startup setting and a manual check
 static void upd_section() {
     ImGui::SeparatorText(g.ui_lang ? "Updates" : "Actualizaciones");
-    ImGui::TextDisabled(g.ui_lang ? "This version: %s" : "Esta versión: %s", MONADO_VERSION);
+    ImGui::TextDisabled(g.ui_lang ? "This version: %s" : "Esta versión: %s", upd_display(MONADO_VERSION).c_str());
     if (ImGui::Checkbox(g.ui_lang ? "Check for updates when the launcher starts" : "Buscar actualizaciones al abrir el launcher",
                         &g_upd_auto)) upd_save();
     ImGui::SetItemTooltip("%s", g.ui_lang ? "Asks GitHub for the latest release (" MONADO_UPDATE_REPO "). Nothing is installed by itself." :

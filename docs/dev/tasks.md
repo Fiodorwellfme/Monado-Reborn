@@ -14,6 +14,45 @@ Spanish on 2026-10-25) and `CONTRIBUTING.md` (the project rules, "constitution")
 
 ---
 
+## Release review (2026-12-02, before Monado Reborn 1.0 / build 21.0.0)
+
+Every open (`[ ]`) and partial (`[~]`) item below was reviewed on 2026-12-02. 28 items that later work had already
+done are now closed in place, each with its evidence (a file or test) on the same line; T092 and T116 are partly done. Nothing was
+deleted. The remaining items fall into four groups.
+
+**Must close before 1.0 (during the release candidate):**
+
+| Item | What closes it |
+|---|---|
+| T083 GPU matrix (with T244 Vega 8 and the T196 AMD checklist) | Verified rows in `docs/reference/gpu-compatibility-matrix.md` for at least one NVIDIA, one AMD and one Intel GPU, Windows and Linux |
+| T080 / T077 / T078 two full playthroughs, Future Connected included | Two people on different machines, with their logs (SC-003) |
+| T185 soak (SC-004 to SC-006) | `tools/diag/soak.py` runs on two or three machines: no hang, flat memory and handles |
+| T090 clean-machine test | Dump to playing in ≤ 45 min following only the README (SC-001) |
+| T092 FAQ of common errors | A FAQ section in the README or a guide |
+| T285 HDR (two open boxes) | Verified on more displays, or listed as a known issue in the release notes |
+| T094 constitution and spec review | Done when the release closes |
+
+**Fixed in code, waiting for confirmation** (close each one when the reporter or the hardware run confirms it):
+T262, T264 (also decide whether it goes in the launcher), T265, T266, T267, T268, T-216-FX / T-216-FX-2,
+T240, T249, T251, T252, T254, T255, T065, T125, T151, T164, T193, T171 (movie audio now has its own option; check the
+intro is not silent), T181 (save thumbnails), T160 / T184 (stutter; v20 reworked it).
+
+**Known open bugs** (go in "Known issues" if still open at release): T-EXIT-DLSS-2 (Streamline errors in the log),
+T228 (moving objects jagged with temporal upscalers: camera-only motion vectors), T136 / T177–T180 / T182 (October
+image reports: re-check on the current build, most were in the probe-lighting area fixed in T176), T278b (icons of mod
+folders with accented names).
+
+**Backlog after 1.0** (improvements and research, not needed for a stable release):
+- Lifter and generated code: T022, T086, T111, T113, T114, T165.
+- Renderer accuracy and audits: T050, T052, T054, T055, T056, T058, T062, T109, T110, T121, T123, T124, T129, T130,
+  T131, T142, T245, T272.
+- Performance: T087, T088, T162, T166, T167, T168, T169, T190, T191, T246.
+- Test routes and tooling: T042, T070, T071, T076, T079, T082, T085, T115, T116 (draw diagnostics), T143, T144
+  (video comparison).
+- Other: T095 and T128 (fixes shared with LASRecomp), T226 and T238 (session checklists).
+
+---
+
 ## T284 — Enhanced bloom falloff
 
 - [x] T284 Tune the half-resolution Enhanced filters against the Original sampling grid and bake the
@@ -98,10 +137,10 @@ Spanish on 2026-10-25) and `CONTRIBUTING.md` (the project rules, "constitution")
   hashes; with an input route (A at frame 600) 2,595/2,595 identical, diverging from the input-less run from frame 603.
   Limits: it is not the game "at real speed" (no pacing, the game sees a virtual 60 fps), a thread busy-waiting
   without SVCs would hold the baton, and only the title was measured.
-- [ ] T030 [M3] Loader with the XCDE profile (main+sdk; `multimedia.nss` resolved through HLE) · Req: FR-010.
+- [x] T030 (Closed 2026-12-02: done: the game boots and plays with the XCDE profile.) [M3] Loader with the XCDE profile (main+sdk; `multimedia.nss` resolved through HLE) · Req: FR-010.
 - [x] T031 [M3] **Test first:** a condvar with a timeout returns without the mutex → `tests/native/test_condvar.c`
   · Req: FR-021.
-- [ ] T032 [M3] **Test first:** a fiber resumed on another thread; 12,288 exception contexts freed →
+- [x] T032 (Closed 2026-12-02: done: `tests/native/test_fibers.c`.) [M3] **Test first:** a fiber resumed on another thread; 12,288 exception contexts freed →
   `tests/native/test_fibers.c` · Req: FR-022.
 - [x] T032b [M3] **Fiber HLE** on host fibers (Windows `CreateFiber`/`SwitchToFiber`):
   `nn::os::InitializeFiber/FinalizeFiber/SwitchToFiber/GetCurrentFiber`, a `Cpu` context per fiber, the fiber function
@@ -138,21 +177,21 @@ Spanish on 2026-10-25) and `CONTRIBUTING.md` (the project rules, "constitution")
 ## M4 — Picture and sound up to the title
 
 - [ ] T050 [M4] NVN functions used (T034's list) implemented or justified · Req: FR-030.
-- [ ] T051 [P] [M4] Dump the shader universe with an emulator (from the user's own dump) to `targets/shaders/` and test
+- [x] T051 (Closed 2026-12-02: superseded by T187 / T281 / T282: shaders are precompiled from the RomFS, no emulator needed.) [P] [M4] Dump the shader universe with an emulator (from the user's own dump) to `targets/shaders/` and test
   the translator on all of it → answers Q3 · Req: FR-031.
 - [~] T052 [M4] Maxwell opcodes missing in the translator · Req: FR-031.
 - [x] T053 [P] [M4] Persistent pipeline cache + prewarming off the game thread · Req: FR-032. (Done in T187, T211.)
 - [ ] T054 [P] [M4] Copies with the command buffer's own strides, no overruns; Vulkan validation · Req: FR-033.
 - [ ] T055 [P] [M4] Check freed memory before writing compute results · Req: FR-034.
 - [ ] T056 [P] [M4] CPU→GPU write tracking on Windows and Linux (userfaultfd + `PAGEMAP_SCAN`) · Req: FR-035.
-- [ ] T057 [P] [M4] `VK_EXT_device_fault` + optional checkpoints · Req: FR-036.
+- [x] T057 (Closed 2026-12-02: done: `VK_EXT_device_fault` report in `runtime/nvn/vulkan/device.c`, NV checkpoints in `vkq.c`.) [P] [M4] `VK_EXT_device_fault` + optional checkpoints · Req: FR-036.
 - [ ] T058 [P] [M4] ASTC / BCn tests against a reference · Req: FR-037.
 - [x] T059 [M4] Wwise audio output through `audren`/`audout`; a 60 s WAV compared with a reference · Req: FR-040.
   **Partly done 2026-10-17:** the real output is `audout:u` (not `audren`); 65 s PCM16 WAV in real time, tonal, no
   clipping (`tools/media/wav_report.py`). Against a reference recording (`tools/media/wav_compare.py`): chroma 0.92, same notes and
   band split.
-- [~] T060 [M4] `hwopus` with libopus if Q4 confirms it · Req: FR-041.
-- [~] T061 [M4] WebM cutscenes through `movie::` + FFmpeg, NV12→RGBA on the GPU · Req: FR-042. 2026-10-18: the New
+- [x] T060 (Closed 2026-12-02: done: libopus is linked (NOTICE.md).) [M4] `hwopus` with libopus if Q4 confirms it · Req: FR-041.
+- [x] T061 (Closed 2026-12-02: done: `runtime/hle/movie.c` with the minimal FFmpeg build (VP9 / Vorbis / WebM).) [M4] WebM cutscenes through `movie::` + FFmpeg, NV12→RGBA on the GPU · Req: FR-042. 2026-10-18: the New
   Game intro (`vs01000000.webm`) now plays (T118).
 - [~] T062 [M4] Title screen identical to the reference (pixel threshold) · Evidence: `docs/evidence/M4/`.
 - [x] T063 [P] [M4] Freeing unused shader modules and pipeline libraries; a list of live textures · Req: SC-005.
@@ -164,10 +203,10 @@ Spanish on 2026-10-25) and `CONTRIBUTING.md` (the project rules, "constitution")
 
 - [ ] T070 [M5] Test route intro → Colony 9 → battle → save → load → routes under `tests/routes/` (planned; never created) · Req: Story 2.
 - [ ] T071 [M5] Fix whatever breaks the route (each bug with its route or test before the fix) · Req: Art. V.
-- [ ] T072 [P] [M5] SDL3 controllers, keyboard / mouse, remapping, non-blocking rumble · Req: FR-043.
-- [ ] T073 [P] [M5] Frame pacing with hysteresis · Req: FR-044.
-- [ ] T074 [P] [M5] Window, F11, minimise / restore · Req: FR-045.
-- [ ] T075 [P] [M5] Fonts and languages (`pl:u` + free substitutes) · Req: FR-046.
+- [x] T072 (Closed 2026-12-02: done: SDL3 input, remapping in `runtime/input_bind.h` / `hle/bindings.c`, rumble in `hle/input.c`.) [P] [M5] SDL3 controllers, keyboard / mouse, remapping, non-blocking rumble · Req: FR-043.
+- [x] T073 (Closed 2026-12-02: done: `runtime/hle/framepace.c` and the FPS limiter (`tests/native/test_fps_limiter.c`).) [P] [M5] Frame pacing with hysteresis · Req: FR-044.
+- [x] T074 (Closed 2026-12-02: done: F11 in `runtime/hotkeys.h`, window size tests in `tests/native/test_window_size.c`.) [P] [M5] Window, F11, minimise / restore · Req: FR-045.
+- [x] T075 (Closed 2026-12-02: done: system-font substitutes in `runtime/hle/pl.c`, launcher language selection.) [P] [M5] Fonts and languages (`pl:u` + free substitutes) · Req: FR-046.
 - [ ] T076 [M5] M5 route without a crash on machine A, deterministic over 10,000 frames · Req: SC-002 (partly), SC-010.
 
 **M5 gate:** T076 with evidence.
@@ -185,7 +224,7 @@ Spanish on 2026-10-25) and `CONTRIBUTING.md` (the project rules, "constitution")
   · Req: SC-004–006. (Done as `tools/diag/soak.py`.)
 - [ ] T082 [P] [M7] Go through every lesson of research R10 with its test · Req: R10.
 - [ ] T083 [P] [M7] GPU matrix (NVIDIA, AMD, Intel iGPU) on Windows and Linux · Req: NFR-004.
-- [ ] T084 [M7] Guest heap as driver memory on Linux / AMD · Req: NFR-004.
+- [x] T084 (Closed 2026-12-02: done: Linux AMDGPU GTT / dma-buf guest heap in `runtime/platform/linux_gpu.h` (NOTICE.md).) [M7] Guest heap as driver memory on Linux / AMD · Req: NFR-004.
 
 ## M8 — Performance (Story 4)
 
@@ -196,21 +235,21 @@ Spanish on 2026-10-25) and `CONTRIBUTING.md` (the project rules, "constitution")
 
 ## M9 — Release
 
-- [ ] T089 [M9] A builder with every tool included (no game data) · Req: FR-007.
+- [x] T089 (Closed 2026-12-02: done: the first-start builder `tools/gamebuild/` (stage + freeze) in every release package.) [M9] A builder with every tool included (no game data) · Req: FR-007.
 - [ ] T090 [P] [M9] Clean-machine test: dump → playing in ≤ 45 min · Req: SC-001.
-- [ ] T091 [P] [M9] Linux AppImage · Req: NFR-002.
-- [ ] T092 [P] [M9] README, build guide, FAQ of common errors · Req: SC-001.
-- [ ] T093 [M9] Release CI: packaging + derived-file guard · Req: SC-012.
+- [x] T091 (Closed 2026-12-02: done: `tools/package/make_appimage.py`, published by the release workflow.) [P] [M9] Linux AppImage · Req: NFR-002.
+- [~] T092 (Reviewed 2026-12-02: README and build guides (`docs/guides/BUILD-CMAKE.md`, `LINUX.md`) done; the FAQ of common errors is still missing.) [P] [M9] README, build guide, FAQ of common errors · Req: SC-001.
+- [x] T093 (Closed 2026-12-02: done: `.github/workflows/release.yml`; both packagers run `tools/package/package_guard.py`.) [M9] Release CI: packaging + derived-file guard · Req: SC-012.
 - [ ] T094 [M9] Review the constitution and spec when the release closes.
 - [ ] T095 [M9] Offer LASRecomp the generic fixes upstream · Req: Art. X.
 
 ## M10 — PC improvements (Story 5)
 
-- [ ] T100 [M10] Resolution scale 0.5–4.0 · Req: FR-050.
-- [ ] T101 [P] [M10] Free aspect ratio with a widened 3D scene and an intact UI · Req: FR-051.
-- [ ] T102 [P] [M10] Bilinear, FSR 1, SMAA · Req: FR-052.
-- [ ] T103 [P] [M10] ImGui menu usable with a controller · Req: FR-053.
-- [ ] T104 [M10] Unlocked frame rate only if Q6 allows it · Req: Story 5.
+- [x] T100 (Closed 2026-12-02: superseded: internal resolution through the upscaler quality modes, dynamic resolution and the output scale (`tests/native/test_output_scale.c`).) [M10] Resolution scale 0.5–4.0 · Req: FR-050.
+- [x] T101 (Closed 2026-12-02: done: 21:9 / 32:9 / 48:9 with HUD scaling (`tests/native/test_ui_scale.c`).) [P] [M10] Free aspect ratio with a widened 3D scene and an intact UI · Req: FR-051.
+- [x] T102 (Closed 2026-12-02: done: bilinear, FSR 1 and SMAA (`runtime/settings.h`, `runtime/nvn/smaa_data.c`).) [P] [M10] Bilinear, FSR 1, SMAA · Req: FR-052.
+- [x] T103 (Closed 2026-12-02: done: gamepad navigation in the F1 menu (`runtime/ui/menu_vk.cpp`).) [P] [M10] ImGui menu usable with a controller · Req: FR-053.
+- [x] T104 (Closed 2026-12-02: done: 15–1000 FPS or unlimited, FPS-unlocked cutscenes (`runtime/fps_limiter.h`).) [M10] Unlocked frame rate only if Q6 allows it · Req: Story 5.
 
 ---
 
@@ -276,7 +315,7 @@ M0 → M1 → M2 → M3 → M4 → M5 → M6 ─┐
 - [ ] T113 [M2] Cross-check function discovery against exception-frame tables (`.eh_frame` extents) · Req: FR-010.
 - [ ] T114 [M8] Tail-call helper so guest tail transfers do not grow the host stack · Req: SC-008.
 - [ ] T115 [M5] Static IPC/service reachability census (lower bound) for what the game needs after the title.
-- [ ] T116 [M5] User-facing frame capture hotkey (F3) and draw diagnostics, to make playtest reports easier.
+- [~] T116 (Reviewed 2026-12-02: screenshot hotkey done (`runtime/hle/input.c`, settings); the draw diagnostics for players are still open.) [M5] User-facing frame capture hotkey (F3) and draw diagnostics, to make playtest reports easier.
 - [x] T117 [M3] Static import census (`XCDE_LIST_IMPORTS=1`): 0 unimplemented imports; 64 MB stacks for shader build threads; `-ffp-contract=off` (2026-10-17).
 
 ## Session 4 (2026-10-18)
@@ -308,7 +347,7 @@ M0 → M1 → M2 → M3 → M4 → M5 → M6 ─┐
 - [x] T141 [M2] **Crash on the first attack in battle** (`FATAL: no function at 70005264e8`, `tests/routes/new_game_d.txt` frame ~18750). Cause: a byte jump table whose bounds check tests one copy of the index (`ldr w8,[sp,#0x14]; cmp w8,#3`) while the lookup reloads another from a stack slot (`ldr x8,[sp,#8]; and x8,#0xff`); the resolver set only the compared register, so every index gave the same garbage target and the table was taken as resolved with one wrong case. Fix (`tools/lifter/gen.py`): the index value also fills the emulator's scratch stack window, and a multi-entry table resolving to a single target is rejected (any-instruction fallback). Tests: two new cases in `tests/unit/test_jumptables.py` (failed before). Effect: main 732 -> 728 resolved tables (4 now safe fallback, 2 corrected), sdk 492 -> 490. Measured 2026-10-18: the route plays the battle to frame 20000 with no crash.
 - [ ] T142 [M4] Systematic audit of NVN entry points that are no-ops or partial and that the game calls (`XCDE_USAGE` census): every graphics bug of session 5 was one (barrier, transform feedback, rasterizer discard, occlusion counters). Implement or justify each.
 - [ ] T143 [M4] Automatic per-frame detectors on routes: unwritten render-target pixels, NaN/Inf, draws with zero samples where the depth/stencil test should pass, HUD clipped at the edges; report frame + draw.
-- [ ] T144 [M4] Reference comparison: capture the same route points in a reference emulator (a reference emulator, permission pending) and diff images region by region.
+- [x] T144 (Closed 2026-12-02: won't do: no reference emulator; superseded by the video comparison below.) [M4] Reference comparison: capture the same route points in a reference emulator (a reference emulator, permission pending) and diff images region by region.
 - [x] T145 [M4] (fixed by T147) Battle Palette: the orange/red piece above the centre circle (left of the blue tab) looks like a wrong mask/clip (user report, frame ~18750 of `new_game_d`). Dump its draw: texture, mask, blend/stencil.
 - [x] T146 [M4] **Everything rendered at 853x480 in a 720p window** (scene and HUD; soft HUD text). Cause: `runtime/nvn/output_scale.c` (from LASRecomp, whose game drew for the Switch's 1920x1080) scales the game's 16:9 render targets by window height / 1080; XCDE's frame is 1280x720, so the factor was 0.667. Fix: the base is the game's own window-texture size (`output_scale_set_base` from `nvnWindowInitialize`). The earlier note "853x480 is the game's dynamic resolution" was wrong. Also measured: reporting handheld 1280x720 (`XCDE_HANDHELD=1`, test switch in `am.c`) gives a pixel-identical loading screen, and the game never asks for the operation mode or display size: the HUD/loading-icon clipping at the bottom-right is not caused by that (the loading Monado enters diagonally from the corner: probably by design; needs a Switch reference). Verified 2026-10-18: log `[scale] the game renders for 1280x720`, captures at 1280x720 native (sharper HUD text and scene); deterministic 3D ~15-16 fps (more pixels).
 - [x] T147 [M4] **Small textures decoded scrambled** (user report: loading-screen kanji off-centre and cut; Battle Palette orange piece). Diagnosed draw by draw (`XCDE_SPLIT_DRAWS`, per-draw constants, `XCDE_DUMP_TEX_ADDR`): geometry and constants were right, the 80x80 BC7 texture decoded wrong. Cause: wrong default block height. Three rules were tried against textures checked on screen: the original pow2_round_up(ceil(rows/8)) scrambled the kanji (20 rows) and ring glow (36); pow2_round_up(floor(rows/8)) fixed those but broke the Battle Palette slots (14 rows) and striped the enemy bar; largest pow2 <= ceil(rows/8) fixed the slots but broke portraits and button icons. Final: thresholds on 1.5x the rows (>= 128 -> 16 GOBs, 64 -> 8, 32 -> 4, 16 -> 2, else 1; tegra_swizzle's block_height_mip0, same family as our 3D rule) - every element correct. Fix in `runtime/nvn/tegra.c`; test `tests/native/test_tegra_block_height.c` (2 failures on the old rule). Verified 2026-10-19: the loading-screen ring matches the user's YouTube reference (kanji centred, ring glow, stray pieces gone). Debug switch kept: `XCDE_BH_TEST=<w>x<h>:<log2>`.
@@ -339,7 +378,7 @@ Numbers per 2 s at 30 fps unless said. Order = expected gain / risk.
 - [ ] T160 **Frame-time hitches**: ~4.5 % of frames over 40 ms, p99 47 ms, max ~70 ms, in cutscenes where the work fits easily. Find what the long frames have in common (pace log + XCDE_SAMPLE window around them + GPU timestamps): uploads, feedback copies, pipeline compiles, GPU waits.
 - [x] T161 (2026-10-19) **Feedback snapshots (`fbcopy`)**: classified with `XCDE_FB_STATS=1` (prologue route, 8.2 M copies): 99.8 % were colour targets 1280x720 sampled by the game's UI uber-shaders (13 texture slots, branches picked by uniforms), not depth and not mip chains (a level/layer overlap check was added anyway: `feedback_overlaps`). Now colour feedback samples the attachment itself (GENERAL layout, as Maxwell reads render-target memory): 5.57 M copies -> 0, captures identical at 5 points (max 2/255 on 0.2 % of one frame), battle 23.8 -> 27.7 fps deterministic (+16 %), validation layers quiet. `LARECOMP_FEEDBACK_DIRECT=0` restores snapshots. Was: : 3,500-106,000 per 2 s (up to ~1,700 per frame in battle, where fps fell to 25 and the CPU waited ~1 s per 2 s on the GPU). Each one ends the render pass, issues a full pipeline barrier and copies the whole attachment. Most draws only *read* the bound depth (soft particles, depth-tested reads): those need no copy (read-only depth layout / VK_EXT_attachment_feedback_loop_layout, or depth-write-off detection); true feedback can copy only the region / once per content change.
 - [ ] T162 **Render passes**: 20,000-47,000 per 2 s (330-780 per frame). Causes to count: CMD_BARRIER ends the pass for any non-zero bits (refine by bits: ORDER_FRAGMENTS / texture invalidation only need a barrier, not always a pass break; scratch-writer draws could use a buffer barrier), feedback copies, XFB/storage draws, clears. Each break = load/store of all attachments.
-- [ ] T163 **Pipeline compiles in play** (up to 98 per 2 s on first sight): precompile from the SPIR-V/pipeline caches at boot or in the launcher, async compile with a fallback, VK_EXT_graphics_pipeline_library.
+- [x] T163 (Closed 2026-12-02: done by T187 / T188 / T281 / T282 (precompile from the RomFS, graphics pipeline libraries, incremental precompile).) **Pipeline compiles in play** (up to 98 per 2 s on first sight): precompile from the SPIR-V/pipeline caches at boot or in the launcher, async compile with a fallback, VK_EXT_graphics_pipeline_library.
 - [~] T164 (2026-10-19: deswizzle moved to the GPU, see below) **Texture uploads on the render thread**: 2-3 ms per 2048x2048 BC texture (12 levels); 25-75 MB/s of uploads. Move deswizzle + copy to worker threads / a transfer queue; skip re-hashing unchanged textures.
 - [ ] T165 **Generated code: registers in memory**. Every guest register lives in `c->x[]` and is reloaded after any guest store (aliasing); flags are stored to `c`. Promote registers to locals within a function (spill at calls / indirect jumps / returns), compute flags lazily. Biggest CPU item; validate with the ~107,000-case differential tests. Also `rt_dispatch` (4 % of samples): direct calls for known targets, inline cache for vtable calls.
 - [ ] T166 **Guest synchronisation**: InternalCriticalSection Enter/Leave + LockMutex were ~10 % of the main thread; check the HLE fast path (uncontended lock = one atomic, no kernel call).
@@ -357,7 +396,7 @@ Numbers per 2 s at 30 fps unless said. Order = expected gain / risk.
 - [x] T136 (2026-10-19) **Black grass tufts flashing for a frame** (user report: title screen, Colony 9 field). Root cause: a GPU write-after-read race. The game animates grass in batches: a transform feedback capture refills one scratch buffer from offset 0, then ~20 draws read it as instance data, then the next batch's capture refills the same buffer with no barrier in between. Maxwell runs draws in order; Vulkan overlaps them inside a render pass, so the next capture overwrote data the previous batch was still reading - those tufts got another batch's positions, missed their depth prepass (EQUAL) and showed the cleared black. Timing dependent (moved between runs, even deterministic ones). Fix: a draw that writes memory (capture or shader stores) now starts a new pass, i.e. a full barrier before it as well as after (exec.c). Measured, 6 min real-time walk in the field (`tests/routes/load_walk.txt`, in-game detector `XCDE_FLICKER_CHECK`): small dark flashes 64 -> 11, all 11 reviewed by eye - no grass left (game silhouettes of the sword / shield near the camera, a tree trunk's shading, 3 detector false positives); passes +2 %; prologue captures pixel-identical. Also: transform feedback Pause/Resume keep their position per control buffer (NVN semantics; the game doesn't use them so far); DrawTransformFeedback logs once if ever called.
 - [x] T174 (2026-10-19) **Draws dropped while their shader / pipeline compiled** (real time only): ~18,000 draws in 6 min of field play were skipped while their program or pipeline was being built on the workers - an object whose colour pass was skipped but whose depth prepass had drawn showed black for the frame (first time something appears: title grass at startup, new enemies and effects). Now the draw waits: a job still queued is taken out and run on the render thread, one already running is waited for (`wait_ready`). Skipped draws 7,191 -> 0; frame times median 33.2 ms both, p99 40.7 -> 45.7 ms (first-time builds; the disk pipeline cache makes repeats free; shader precompilation, T163, removes the rest). `LARECOMP_ASYNC_SKIP=1`: the old behaviour. The fps log line shows `build waits N (ms)`.
 - Note (user question, 2026-10-19): the user's Switch reference video (the 2 h YouTube walkthrough in the user folder, 30 fps) checked with `tools/media/video_flicker.py`: 0.19 one-frame dark flashes per 1000 frames; the Switch shows the same character silhouette flash (normal -> solid black -> dither) when a character crosses between camera and target (e.g. at 4572 s, 5446 s, 6457 s).
-- [ ] T175 (tried 2026-10-19, REVERTED) GPU-resident copies of GPU-only heap ranges (transform feedback / skinning-palette scratch in VRAM instead of imported host memory). Captures showed most field grass missing: the "saving" was grass not drawn. Measured on the way (real time, field frame, `LARECOMP_GPUPROF_AT` + new `XCDE_GPUPROF_VS=<vs,...>` per-draw timestamps): GPU 10.2 ms per frame, of which the grass prepass (vs 72c293c900, 16 draws of ~200 instances x 24 vertices, alpha-test discard) ~3 ms and the grass colour pass ~2.2 ms; each prepass draw 0.1-0.5 ms; independent of internal resolution in a first test (to recheck). Deterministic runs are not representative for GPU time: the vertex cache is off there (vertices read from host memory: 30 ms). `XCDE_TRACE_VC=1` lists the ranges the vertex cache refuses (GPU-written pages).
+- [x] T175 (Closed 2026-12-02: won't do: the experiment was reverted (grass went missing).) (tried 2026-10-19, REVERTED) GPU-resident copies of GPU-only heap ranges (transform feedback / skinning-palette scratch in VRAM instead of imported host memory). Captures showed most field grass missing: the "saving" was grass not drawn. Measured on the way (real time, field frame, `LARECOMP_GPUPROF_AT` + new `XCDE_GPUPROF_VS=<vs,...>` per-draw timestamps): GPU 10.2 ms per frame, of which the grass prepass (vs 72c293c900, 16 draws of ~200 instances x 24 vertices, alpha-test discard) ~3 ms and the grass colour pass ~2.2 ms; each prepass draw 0.1-0.5 ms; independent of internal resolution in a first test (to recheck). Deterministic runs are not representative for GPU time: the vertex cache is off there (vertices read from host memory: 30 ms). `XCDE_TRACE_VC=1` lists the ranges the vertex cache refuses (GPU-written pages).
 - [x] T163 (2026-10-19, first part) **Shader variant precompilation**: every pipeline built is recorded in `cache/variants.bin` (shader content hashes + translation keys + render state, no game data); when the game registers a program (nvnProgramSetShaders, usually on a loading screen) all its known variants are translated, compiled and built into pipelines on the workers ahead of the draws (`prewarm_drain` on the render thread; pipelines whose program isn't ready yet wait in a pending list pumped by draws and by `wait_ready`). Same field walk A/B in real time (warm SPIR-V / pipeline caches both): build waits up to frame 3000 (title + load) 7,916 -> 230 ms; in the field 519 -> 141 ms; worst 2 s window 303 -> 55 ms. Frames over 40 ms unchanged (13 / 14): other causes (T160). `XCDE_PREWARM=0`: off. Off in deterministic runs (synchronous shaders). The fps log shows `prewarm N progs M pipes`. To do: ship / build the variant list for areas the player hasn't visited (launcher precompile), cold-cache first run.
 
 ## Session 9 (2026-10-19) - user report from a real play session (launcher, 3840x2160 window, resolution "match", docked)
@@ -447,7 +486,7 @@ optimizations ("they have to be solved, no matter what").
   background; field 1200 / 2600 / 3500 as run-to-run). The game's own dynamic resolution: none seen - a real-time 4K run
   (debug frame 4300) draws every scene pass with a full 1280x720 viewport, so "match" at 3840x2160 renders the 3D at 4K.
   Distant characters look soft because of the game's depth of field (T183, now optional).
-- [ ] T183 [M10] **Distant characters / scenery blurry** (shots 14, 15): likely the game's depth of field. Confirm with the
+- [x] T183 (Closed 2026-12-02: done: `depth_of_field` option in the launcher and F1 (`runtime/settings.h` `dof_off`).) [M10] **Distant characters / scenery blurry** (shots 14, 15): likely the game's depth of field. Confirm with the
   Switch video; if it is the game's DOF, add a launcher option "Depth of field: on / off" (and maybe strength).
 - [ ] T184 [M8] **Stutter in the field** (fps counter in the shots: 30 fps, 33-34 ms, frametime graph with spikes). First play
   of a new area compiles shaders (T163 part 2); also T160. Battle drops expected until the battle work is done.
@@ -457,7 +496,7 @@ optimizations ("they have to be solved, no matter what").
   (shader workers currently = cores - 4, floor 4 -> 4 workers on 4 threads), ~4 GB process RAM today, VC_BUDGET 768 MB
   device-local (= system RAM on an iGPU). To do: a low-spec test mode on the dev PC (affinity to 4 logical CPUs, RAM cap,
   `LARECOMP_SCALE` 720p) to measure against that budget.
-- [~] T187 (2026-10-20) **Shader precompilation from the RomFS** (T163 part 2): `xcde.exe --precompile targets` (runtime/nvn/vulkan/precompile.c; launcher button "Precompilar shaders" with a progress bar, and JUGAR runs it the first time, "Omitir" skips) scans the game's SPCH shader containers (.wishp/.wimdo/.wismt/.wismda/.wiefb, xbc1 zlib blocks unpacked): 8,124 files, 11,649 distinct shaders, 9,823 VS+FS programs; 593 of 595 shaders and 421 of 422 programs the game drew in a cold title+field run are among them. Each program is built as its first draw would (exec.c `vk_precompile_program`: translate, SPIR-V into cache/spirv, GPL vertex + fragment libraries into the driver's own cache; NOT into cache/vk_pipelines.bin - that file grew to 698 MB, read whole into RAM at start). 188 s with 6 threads on the dev PC (scan 42 s); disk: spirv 952 MB + driver cache 668 MB. Truly cold A/B (empty cache/ and empty driver cache via `__GL_SHADER_DISK_CACHE_PATH`, load_walk real time, scripts/rt_run.sh + tools/diag/rt_summary.py, busy PC): title+load build waits 23.9 / 23.5 s -> 11.3 s, field 2.0 / 1.3 s -> 0.7 s; a later precompiled run on a quieter PC: title+load 4.4 s, field 0.26 s, frames over 40 ms 15 + 21. Translation keys are guesses (depth_minus_one, float inputs + location 1 uint variant, float targets): a wrong guess only misses. Game output unchanged by construction (same GLSL -> same SPIR-V; only cache contents differ) - deterministic captures with/without the caches NOT yet compared. Still to do: that capture check; profile the remaining title waits (sampler output in <work dir>\precompile
+- [x] T187 (Closed 2026-12-02: done, finished by T281 / T282.) (2026-10-20) **Shader precompilation from the RomFS** (T163 part 2): `xcde.exe --precompile targets` (runtime/nvn/vulkan/precompile.c; launcher button "Precompilar shaders" with a progress bar, and JUGAR runs it the first time, "Omitir" skips) scans the game's SPCH shader containers (.wishp/.wimdo/.wismt/.wismda/.wiefb, xbc1 zlib blocks unpacked): 8,124 files, 11,649 distinct shaders, 9,823 VS+FS programs; 593 of 595 shaders and 421 of 422 programs the game drew in a cold title+field run are among them. Each program is built as its first draw would (exec.c `vk_precompile_program`: translate, SPIR-V into cache/spirv, GPL vertex + fragment libraries into the driver's own cache; NOT into cache/vk_pipelines.bin - that file grew to 698 MB, read whole into RAM at start). 188 s with 6 threads on the dev PC (scan 42 s); disk: spirv 952 MB + driver cache 668 MB. Truly cold A/B (empty cache/ and empty driver cache via `__GL_SHADER_DISK_CACHE_PATH`, load_walk real time, scripts/rt_run.sh + tools/diag/rt_summary.py, busy PC): title+load build waits 23.9 / 23.5 s -> 11.3 s, field 2.0 / 1.3 s -> 0.7 s; a later precompiled run on a quieter PC: title+load 4.4 s, field 0.26 s, frames over 40 ms 15 + 21. Translation keys are guesses (depth_minus_one, float inputs + location 1 uint variant, float targets): a wrong guess only misses. Game output unchanged by construction (same GLSL -> same SPIR-V; only cache contents differ) - deterministic captures with/without the caches NOT yet compared. Still to do: that capture check; profile the remaining title waits (sampler output in <work dir>\precompile
 unB3s\samples.txt - suspected single translator thread: a translation cache would remove it); 36 shaders fail to translate (unknown instructions ea000486c0070202 FS, 50d8e38000070003 VS); 2 shaders not in containers (maybe exefs); measure on a 4-thread PC; cap concurrent background (T188 optimize) jobs - written and dropped untested.
 - [ ] T185 [M8] **No leaks over long sessions** (user requirement): soak run (1-2 h real time, field walk + scene changes) logging
   process private bytes, VRAM (VMA budget / heap usage), handle count and descriptor pools every minute; must stay flat.
@@ -507,7 +546,7 @@ unB3s\samples.txt - suspected single translator thread: a translation cache woul
     read is over 250 ns (WindowSmash 5004359). Measure our reads per frame (rt_ticks in the limiter, plat_now_ns, SDL ticks).
   - [ ] T191 [M7] **Driver threads' stacks**: NVIDIA's compiler threads start with 64 KB and can overflow on deep shaders
     (silent crash). Give DriverStore DLLs' threads big stacks; crash report from its own thread.
-  - [ ] T192 [M10] FSR 3.1 (temporal) upscaler option, if XCDE has depth + motion vectors (TAA) to feed it.
+  - [x] T192 (Closed 2026-12-02: done: FSR 3.1 upscaling and frame generation.) [M10] FSR 3.1 (temporal) upscaler option, if XCDE has depth + motion vectors (TAA) to feed it.
   - [~] T193 [M8] Port LASRecomp's integrated-GPU path (8a66a61, 03ee802): no per-frame target clears, lean image usage,
     SMAA stencil - on by default on iGPUs. Needs an iGPU to measure (the dev PC's Ryzen iGPU is disabled in the BIOS).
     2026-10-23 (docs/history/plans/spec_lowend_gpu.md R6):
@@ -542,7 +581,7 @@ unB3s\samples.txt - suspected single translator thread: a translation cache woul
   on top was WORSE than restrict alone in both series (0.91 cores) - not used (and the target's Zen+ splits 256-bit ops).
   Verified: differential test 30,000 encodings (89,961 cases) with restrict (+ v3: 0 failing; v2 run below), captures
   from the save identical at 1200 / 2600 and within the cliff-edge run-to-run noise at 3500 / 4300 / 6000.
-- [~] T188 (2026-10-19) **graphics pipeline libraries** (exec.c gpl_*): whole pipeline from the disk cache when it is there
+- [x] T188 (Closed 2026-12-02: done: graphics pipeline libraries ship on by default (`gpu_gpl = auto`).) (2026-10-19) **graphics pipeline libraries** (exec.c gpl_*): whole pipeline from the disk cache when it is there
   (FAIL_ON_PIPELINE_COMPILE_REQUIRED), else a fast link of four cached pieces and the optimized pipeline built on a
   low-priority queue and swapped in. Cold caches (empty cache/ folder), field: build waits 1,642 -> 1,453 ms, frames over
   40 ms 68 -> 51; title screen unchanged (5.2 s of waits: shader translation + SPIR-V compile dominate there, T187).
@@ -1644,7 +1683,7 @@ Detalle: `docs/PERFORMANCE_UI.md`. Evidencia: `docs/evidence/2026-11-04-performa
 
 ## Log timestamps — 2026-11-21 (T275)
 
-- [~] T275 [M8] **Timestamps in the game log.** `build/last_game.log` had no per-line time: a report could say when
+- [x] T275 (Closed 2026-12-02: done: PR #199, `tests/native/test_log_timestamp.c`.) [M8] **Timestamps in the game log.** `build/last_game.log` had no per-line time: a report could say when
   the game hung but not what else happened at that moment, and `[vk] t=` only covers one periodic line. Every runtime
   log line now starts with its local wall-clock time, `[2026-11-21 18:36:13.123] `: the `LOG`/`FATAL`
   macros, the watchdog header, crash and backtrace paths and the direct diagnostics that previously bypassed `LOG`.
@@ -1727,7 +1766,7 @@ Detalle: `docs/PERFORMANCE_UI.md`. Evidencia: `docs/evidence/2026-11-04-performa
   Windows CI (windows-latest) builds the launcher with the ucrt64 SDK and ran `tests/native/test_utf8_paths.c` green
   (run 45093578036: `test_utf8_paths_build: PASS`, `test_utf8_paths: PASS`). Pending: a run of the shipped package
   under `C:\Users\João\…` (and the game's own half, T-UTF8-RUNTIME).
-- [ ] T-UTF8-RUNTIME **The game's own Windows paths are still ANSI:** `runtime/platform/windows.c` `plat_exe_path`
+- [x] T-UTF8-RUNTIME (Closed 2026-12-02: done: wide-character paths in `runtime/platform/windows.c` (`GetModuleFileNameW`) and `runtime/paths.c`; `tests/unit/test_runtime_utf8_paths.py` (changelog 2026-11-23, #218 second half).) **The game's own Windows paths are still ANSI:** `runtime/platform/windows.c` `plat_exe_path`
   (`GetModuleFileNameA`), `runtime/paths.c` (`getcwd`, `stat`, `chdir`, `fopen`, `mkdir`) and the runtime's other file
   calls (≈90 `fopen` sites: `services/fs.c`, `host/settings_ini.c`, the Vulkan caches). After T277 the launcher builds
   and starts the game from a non-ASCII folder, but the game is expected to stop at its data-root check ("can't write to
