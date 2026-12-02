@@ -4,6 +4,7 @@
 
 typedef struct {
     double sx, sy;             // render-target scale (relative to the game's frame size, output_scale_set_base)
+    unsigned fsr_w, fsr_h;    // fixed FSR output in pixels, or zero to use the presentation size
     double shape;              // window aspect / 16:9 when the camera is widened, else 1
     double vx, vy, vw, vh;     // where the image is drawn in the window (pixels)
 } OutScale;

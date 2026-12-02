@@ -377,10 +377,12 @@ static const char *const k_en[][2] = {
     {"Nativo (solo antialiasing: DLAA / FSR Native AA)", "Native (anti-aliasing only: DLAA / FSR Native AA)"},
     {"Calidad (67 %)", "Quality (67 %)"}, {"Equilibrado (59 %)", "Balanced (59 %)"}, {"Rendimiento (50 %)", "Performance (50 %)"},
     {"Ultra rendimiento (33 %)", "Ultra performance (33 %)"}, {"Calidad del escalado", "Upscaling quality"},
-    {"Con 'Resolución interna' en 'Igual que la ventana': la resolución a la que se renderiza\n"
-     "antes de reconstruir (porcentaje del lado de la ventana).",
-     "With 'Internal resolution' on 'Match the window': the resolution rendered\n"
-     "before reconstruction (percentage of the window's side)."},
+    {"Con FSR 3.1 o FSR 4, una escala fija (por ejemplo, 3x) define la resolución de salida.\n"
+     "La calidad define el porcentaje de esa resolución que se renderiza.\n"
+     "Con 'Igual que la ventana', la ventana define la salida (también para DLSS).",
+     "With FSR 3.1 or FSR 4, a fixed scale (for example, 3x) sets the output resolution.\n"
+     "Quality sets the percentage of that resolution to render.\n"
+     "'Match the window' uses the window size as the output (also for DLSS)."},
     {"Generación de frames (FSR 3)", "Frame generation (FSR 3)"},
     {"Inserta un frame interpolado entre cada dos del juego en todo el juego: el doble de imágenes\n"
      "por segundo (p. ej. FPS 30 -> 60 en pantalla). La de AMD: funciona con FSR 3.1 y con DLSS.\n"
@@ -2542,8 +2544,9 @@ static void tab_graphics() {
                             "Rendimiento (50 %)", "Ultra rendimiento (33 %)"};
         ImGui::SetNextItemWidth(320 * g_scale);
         monado_combo(T("Calidad del escalado"), &g.uquality, TL(uq, 5).p, 5);
-        ImGui::SetItemTooltip("%s", T("Con 'Resolución interna' en 'Igual que la ventana': la resolución a la que se renderiza\n"
-                              "antes de reconstruir (porcentaje del lado de la ventana)."));
+        ImGui::SetItemTooltip("%s", T("Con FSR 3.1 o FSR 4, una escala fija (por ejemplo, 3x) define la resolución de salida.\n"
+                                      "La calidad define el porcentaje de esa resolución que se renderiza.\n"
+                                      "Con 'Igual que la ventana', la ventana define la salida (también para DLSS)."));
         ImGui::Checkbox(T("Generación de frames (FSR 3)"), &g.frame_gen);
         ImGui::SetItemTooltip("%s", T("Inserta un frame interpolado entre cada dos del juego en todo el juego: el doble de imágenes\n"
                               "por segundo (p. ej. FPS 30 -> 60 en pantalla). La de AMD: funciona con FSR 3.1 y con DLSS.\n"
