@@ -560,6 +560,29 @@ static bool is_int_format(VkFormat f) {
 }
 
 static void tex_bytes_add(TexBackend *b, int sign);
+static bool hdr_float_input_target(const NvnTexture *t) {
+    return t->addr == 0x7311254000ull && t->format == 0x3f &&
+           t->width == 1280 && t->height == 720 && t->target == 1 &&
+           t->levels <= 1 && t->samples <= 1 && (t->flags & 0xc) == 0xc;
+}
+
+static bool hdr_float_input_wanted(const NvnTexture *t) {
+    if (!hdr_float_input_target(t)) return false;
+    extern int vk_hdr_input_pair_mode(void);
+    static int float_input = -1;
+    if (float_input < 0) {
+        const char *value = getenv("XCDE_HDR_FLOAT_INPUT");
+        float_input = !value || atoi(value) != 0;
+    }
+    int pair_mode = vk_hdr_input_pair_mode();
+    return (pair_mode < 0 ? float_input : pair_mode) &&
+        format_supports(VK_FORMAT_R16G16B16A16_SFLOAT,
+            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+            VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT |
+            VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT);
+}
+
 static void create_image(NvnTexture *t, TexBackend *b, bool for_render) {
     VkFmt mf = fmt_of(t->format);
     target_scale(b, &b->sx, &b->sy);
@@ -594,6 +617,8 @@ static void create_image(NvnTexture *t, TexBackend *b, bool for_render) {
         if (!(seen & samples)) { seen |= samples; LOG("[vk] multisampled image: %u samples (%ux%u fmt 0x%x)\n", samples, t->width, t->height, t->format); }
     }
     VkFormat vf = mf.vf;
+    if (for_render && hdr_float_input_wanted(t))
+        vf = VK_FORMAT_R16G16B16A16_SFLOAT;
     VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     b->astc_bw = b->astc_bh = 0;
     if (!format_supports(vf, need)) {
@@ -681,6 +706,9 @@ static void create_image(NvnTexture *t, TexBackend *b, bool for_render) {
         depthfmt = false;
     }
     b->format = vf;
+    if (t->format == 0x3f && vf == VK_FORMAT_R16G16B16A16_SFLOAT)
+        LOG("[hdr] pre-tone-map scene addr %llx allocated in RGBA16F (%ux%u)\n",
+            (unsigned long long)t->addr, tw, th);
     tex_bytes_add(b, 1);
     b->width = tw; b->height = th; b->depth = depth; b->layers = layers; b->levels = levels; b->samples = samples;
     b->aspect = depthfmt ? aspect_of(t->format) : VK_IMAGE_ASPECT_COLOR_BIT;
@@ -782,10 +810,12 @@ static void live_remove(TexBackend *b) {
 }
 
 static TexBackend *shared_backend(NvnTexture *t) { return xcde_texture_index_find(&address_index,g_live,t); }
-static void resize_backend_if_needed(NvnTexture *t, TexBackend *b, bool for_render) {
+static void resize_backend_if_needed(NvnTexture *t, TexBackend *b, bool for_render, bool refresh_format) {
     float wx, wy;
     target_scale(b, &wx, &wy);
-    if (b->sx == wx && b->sy == wy) return;
+    bool change_format = refresh_format && b->gpu_owned && hdr_float_input_target(t) &&
+        ((b->format == VK_FORMAT_R16G16B16A16_SFLOAT) != hdr_float_input_wanted(t));
+    if (b->sx == wx && b->sy == wy && !change_format) return;
     TexBackend old = *b;
     views_forget(b);
     tex_bytes_add(b, -1);
@@ -804,7 +834,7 @@ static void resize_backend_if_needed(NvnTexture *t, TexBackend *b, bool for_rend
     bool blit_src = old.image && format_supports(old.format, VK_FORMAT_FEATURE_BLIT_SRC_BIT);
     bool blit_dst = b->image && format_supports(b->format, VK_FORMAT_FEATURE_BLIT_DST_BIT);
     bool lin_ok = old.image && format_supports(old.format, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
-    XcdeTexResizePlan plan = xcde_tex_plan_resize(&od, &nd, preserve != 0, blit_src, blit_dst, lin_ok);
+    XcdeTexResizePlan plan = xcde_tex_plan_resize(&od, &nd, preserve != 0 || change_format, blit_src, blit_dst, lin_ok);
     if (plan.invalidate_upload) {
         b->uploaded = false;
         b->checked_frame = 0;
@@ -837,10 +867,17 @@ static void resize_backend_if_needed(NvnTexture *t, TexBackend *b, bool for_rend
     }
     if (old.image || old.mem) defer((Dead){.img = old.image, .mem = old.mem});
 }
+void vk_hdr_input_refresh_format(void) {
+    for (int i = 0; i < g_nlive; i++) {
+        NvnTexture *t = g_live[i];
+        if (hdr_float_input_target(t) && t->backend)
+            resize_backend_if_needed(t, t->backend, false, true);
+    }
+}
 static TexBackend *tex_backend(NvnTexture *t, bool for_render) {
     TexBackend *b = t->backend;
     if (b) {
-        resize_backend_if_needed(b->reg ? g_live[b->reg - 1] : t, b, for_render);
+        resize_backend_if_needed(b->reg ? g_live[b->reg - 1] : t, b, for_render, false);
         return b;
     }
     // [XCDE] NVN lets several texture objects describe the same storage (a stencil-mode texture over a depth-stencil
@@ -855,7 +892,7 @@ static TexBackend *tex_backend(NvnTexture *t, bool for_render) {
             static int nlog;
             if (nlog++ < 20) LOG("[vk] texture %p shares the image of %p (addr %llx, %ux%u fmt %#x / %#x)\n", (void *)t, (void *)o,
                                  (unsigned long long)t->addr, t->width, t->height, t->format, o->format);
-            resize_backend_if_needed(o, ob, for_render);
+            resize_backend_if_needed(o, ob, for_render, false);
             return ob;
         }
     }
@@ -1676,13 +1713,15 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
         const uint8_t *s = v && (v->setmask & 8) ? v->swizzle : t->swizzle;
         uint8_t c[4];
         for (int i = 0; i < 4; i++) c[i] = s[i] <= 5 ? s[i] : (uint8_t)(2 + i);
+        bool alpha_one = fmt_of(t->format).alpha_one ||
+                         (t->format == 0x3f && b->format == VK_FORMAT_R16G16B16A16_SFLOAT);
         if (c[0] || c[1] || c[2] || c[3]) {  // never set: identity
-            if (fmt_of(t->format).alpha_one)
+            if (alpha_one)
                 for (int i = 0; i < 4; i++) if (c[i] == 5) c[i] = 1;
             // NVN swizzle 0 zero, 1 one, 2..5 r,g,b,a == VkComponentSwizzle - 1
             sw = (VkComponentMapping){(VkComponentSwizzle)(c[0] + 1), (VkComponentSwizzle)(c[1] + 1), (VkComponentSwizzle)(c[2] + 1),
                                       (VkComponentSwizzle)(c[3] + 1)};
-        } else if (fmt_of(t->format).alpha_one) {
+        } else if (alpha_one) {
             sw.a = VK_COMPONENT_SWIZZLE_ONE;
         }
     }
