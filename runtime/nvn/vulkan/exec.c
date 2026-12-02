@@ -2080,6 +2080,7 @@ static struct {
     uint8_t dyn_valid;
     uint32_t eds3_gen, eds3_out_mask, eds3_nc;
     uint8_t eds3_valid;
+    bool eds3_hdr_hud;
 } ss;
 static uint32_t g_dyn_gen = 1;
 static uint64_t g_fast_gen = 1;  // [XCDE] Perf: monotonic counter for repeat-draw fast path
@@ -12994,6 +12995,7 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
         uint32_t eds3_om = pr->no_fs ? 0u : pr->fi->out_mask;
         uint32_t nc = pass_ncolor < 8 ? pass_ncolor : 8;
         if (__builtin_expect(!(ss_on && ss.eds3_valid && ss.eds3_gen == st.eds3_gen &&
+                                ss.eds3_hdr_hud == (pass_hdr_hud != NULL) &&
                                ss.eds3_out_mask == eds3_om && ss.eds3_nc == nc), 0)) {
             VkPolygonMode pm = st.poly[2] == 1 ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
             if (ss_need(SS_POLY, ss.poly_mode == pm)) { ss.poly_mode = pm; vkCmdSetPolygonModeEXT(cb, pm); }
@@ -13019,9 +13021,9 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
                             .alphaBlendOp = blend_op(b[6]),
                         };
                         if (pass_hdr_hud && i == 0) {
-                            k.blend[i][3] = 2; // ONE
-                            k.blend[i][4] = 6; // ONE_MINUS_SRC_ALPHA
-                            k.blend[i][6] = 1; // ADD
+                            eq[i].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                            eq[i].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                            eq[i].alphaBlendOp = VK_BLEND_OP_ADD;
                         }
                     } else {
                         eq[i] = (VkColorBlendEquationEXT){.srcColorBlendFactor = VK_BLEND_FACTOR_ONE, .dstColorBlendFactor = VK_BLEND_FACTOR_ZERO,
@@ -13042,6 +13044,7 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
                     vkCmdSetColorBlendEquationEXT(cb, 0, nc, eq);
                 }
             }
+            ss.eds3_hdr_hud = pass_hdr_hud != NULL;
             ss.eds3_gen = st.eds3_gen; ss.eds3_out_mask = eds3_om; ss.eds3_nc = nc; ss.eds3_valid = 1;
         }
     }
@@ -13377,7 +13380,7 @@ fast_draw_vtx:;
         st.rt_dirty = true;
         ss_forget();
         fbb_replay = true;
-        draw_(r, indexed);
+        draw_(r, indexed, save_thumbnail);
         fbb_replay = false;
         return;
     }
