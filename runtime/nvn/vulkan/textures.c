@@ -458,8 +458,8 @@ static void layout_stage_access(VkImageLayout l, bool src, VkPipelineStageFlags2
                   : (VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
         return;
     case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-        *st = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        *st = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT |
+              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         *ac = src ? VK_ACCESS_2_NONE : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
         return;
     case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
@@ -1203,7 +1203,19 @@ static bool texture_upload_exact(void) {
 static bool texture_upload_due(const TexBackend *b, uint64_t frame) {
     if (!b->uploaded) return true;
     if (b->checked_frame == frame) return false;
-    return texture_upload_exact() || b->dynamic || !((frame + ((uintptr_t)b >> 6)) & 7);
+    if (texture_upload_exact() || b->dynamic) return true;
+    uint64_t mask = (b->up_changes == 0 && frame - b->first_up_frame >= 120) ? 31ull : 7ull;
+    return !((frame + ((uintptr_t)b >> 6)) & mask);
+}
+
+uint32_t vk_tex_memo_next_frame(const TexBackend *b, uint64_t frame) {
+    if (!b) return (uint32_t)frame + 1u;
+    if (b->pending_rgba) return (uint32_t)frame;
+    if (b->gpu_owned) return (uint32_t)frame + 64u;
+    if (!b->uploaded || b->dynamic || texture_upload_exact()) return (uint32_t)frame + 1u;
+    uint64_t mask = (b->up_changes == 0 && frame - b->first_up_frame >= 120) ? 31ull : 7ull;
+    uint64_t rem = (mask + 1ull) - ((frame + ((uintptr_t)b >> 6)) & mask);
+    return (uint32_t)(frame + rem);
 }
 
 bool vk_texture_sample_ready(const TexBackend *b) {
@@ -1474,6 +1486,8 @@ void renderer_upload_rgba(NvnTexture *t, const void *rgba, uint32_t w, uint32_t 
     b->pending_rgba = copy;
     b->pending_w = w; b->pending_h = h; b->pending_stride = stride;
     b->gpu_owned = true;
+    extern uint32_t vk_view_gen;
+    vk_view_gen++;
     pthread_mutex_unlock(&pending_lock);
 }
 

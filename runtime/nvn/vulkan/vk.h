@@ -143,8 +143,9 @@ typedef struct TexBackend {
     int nshare;
     uint32_t w_epoch, w_att, r_epoch;  // [XCDE] T162: full-barrier epoch of the last attachment write, attachment-barrier
                                        // epoch of that write, full-barrier epoch of the last sampling (exec.c pass_barrier)
-    uint64_t w_att_layers;             // [XCDE] Perf: disjoint layer bitmask (0..63) written at level 0 in w_att
-    uint32_t w_att_levels;             // [XCDE] Perf: disjoint mip level bitmask (0..31) written at layer 0 in w_att
+    uint64_t w_att_mask[16];           // [XCDE] Perf: exact per-mip-level (0..15) disjoint layer bitmask (0..63) written in w_att
+    uint16_t w_att_all;                // bit lv set when any layer >= 64 was written at mip lv in w_att
+    bool w_att_overflow;               // true when any mip >= 16 was written in w_att
     bool has_storage;  // [XCDE] T192: created with STORAGE usage (SULD / SUST views)
     uint8_t nlean;      // [XCDE] spec_lowend_gpu R6b: > 0: the image may only be viewed in lean_fmt[0..nlean)
     VkFormat lean_fmt[3];
