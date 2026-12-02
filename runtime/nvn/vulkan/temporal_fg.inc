@@ -68,6 +68,16 @@ static bool fg_on(void) {
     return g_settings.frame_gen || (g_settings.cutscene_mode == 2 && xcde_cutscene_30());
 }
 bool tmp_frame_gen_wanted(void) {
+#ifdef __linux__
+    // [XCDE] Linux: no frame generation. The native libmonado_fsr3.so is AMD's upscaler only; a port of AMD's SDK 1.1.4
+    // frame-generation swapchain worked (2 presents per frame) but cost game FPS and added latency for little gain, so
+    // frame_gen = 1 and cutscenes = 30fg (then plain 30) are ignored here.
+    if (g_settings.frame_gen || g_settings.cutscene_mode == 2) {
+        static bool logged;
+        if (!logged) { logged = true; LOG("[tmp] frame generation is not available on Linux: off\n"); }
+    }
+    return false;
+#endif
     // [XCDE] with DLSS too: AMD's frame generation takes the same depth and motion vectors (prep) whichever upscaler
     // ran, and fg_frame follows either (user: frame generation with DLSS on an RTX GPU)
     return g_settings.gpu_profile != GPU_PROFILE_COMPATIBILITY && g_vk.api_version >= VK_API_VERSION_1_3 &&

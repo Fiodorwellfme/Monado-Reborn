@@ -149,7 +149,7 @@
     },
     {
       "id": "frame_gen", "label": "Frame generation",
-      "help": "FSR 3 frame generation adds frames between the real ones. Needs FSR 3.1 upscaling.",
+      "help": "FSR 3 frame generation adds frames between the real ones. Needs FSR 3.1 upscaling. Windows only (ignored on Linux).",
       "choices": [
         { "label": "Off", "set": { "frame_gen": "0" } },
         { "label": "On", "set": { "frame_gen": "1" } }
