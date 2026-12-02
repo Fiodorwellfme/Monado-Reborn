@@ -28,6 +28,7 @@
 extern "C" {
 #include "../nvn/vulkan/vk.h"
 #include "../settings.h"
+#include "../upscaler_policy.h"
 #include "../hle/foliage_distance.h"
 #include "../graphics_options.h"
 #include "../ui_scale.h"  // [XCDE] GitHub #121
@@ -417,7 +418,7 @@ static void ui(void) {
         if (ImGui::BeginTabItem(T("Gráficos"))) {
             const bool en = g_settings.ui_lang != 0;
             if (monado_quality_controls(&g_settings,en)) {
-                if (g_settings.upscaler_auto && dlss_available()) g_settings.upscaler = UPSCALE_DLSS;
+                if (g_settings.upscaler_auto) g_settings.upscaler = g_upscaler_auto_choice;
                 xcde_graphics_publish(&g_settings.graphics);
                 xcde_foliage_set_preset(g_settings.grass_lod);
             }
@@ -552,11 +553,14 @@ static void ui(void) {
             const int nups = 5;  // [XCDE] T-FSR4-LITE: the native component (Linux and Windows)
             int ui_ = 0;
             for (int i = 0; i < nups; i++) if (upv[i] == g_settings.upscaler) ui_ = i;
-            const char *preview = g_settings.upscaler_auto ? (g_settings.ui_lang ? "Automatic (DLSS on supported RTX)" : "Automático (DLSS en RTX compatible)") : T(ups[ui_]);
+            char auto_preview[96];  // [XCDE] runtime/upscaler_policy.h: what Automatic picked on this GPU
+            snprintf(auto_preview, sizeof auto_preview, g_settings.ui_lang ? "Automatic (%s)" : "Automático (%s)",
+                     xcde_upscaler_name(g_upscaler_auto_choice));
+            const char *preview = g_settings.upscaler_auto ? auto_preview : T(ups[ui_]);
             if (monado_begin_combo(T("Escalado / antialiasing"), preview)) {
                 if (ImGui::Selectable(g_settings.ui_lang ? "Automatic (restart)" : "Automático (reiniciar)", g_settings.upscaler_auto)) {
                     g_settings.upscaler_auto = true;
-                    if (dlss_available()) g_settings.upscaler = UPSCALE_DLSS;
+                    g_settings.upscaler = g_upscaler_auto_choice;
                 }
                 for (int i = 0; i < nups; ++i) {
                     bool unavailable = i == 3 && !dlss_available();
@@ -577,7 +581,7 @@ static void ui(void) {
                     if (ImGui::SmallButton(g_settings.ui_lang ? "Default" : "Predeterminada")) g_settings.upscale_sharpness = -1.0f;
                 }
             }
-            if (g_settings.upscaler == UPSCALE_FSR3 || g_settings.upscaler == UPSCALE_DLSS || g_settings.upscaler == UPSCALE_FSR4_LITE || (g_settings.upscaler_auto && dlss_available())) {
+            if (g_settings.upscaler == UPSCALE_FSR3 || g_settings.upscaler == UPSCALE_DLSS || g_settings.upscaler == UPSCALE_FSR4_LITE || (g_settings.upscaler_auto && g_upscaler_auto_choice != UPSCALE_FSR1)) {
                 static const char *uq[] = {"Nativo (solo antialiasing)", "Calidad (67 %)", "Equilibrado (59 %)", "Rendimiento (50 %)",
                                            "Ultra rendimiento (33 %)"};
                 monado_combo(T("Calidad del escalado"), &g_settings.upscale_quality, TL(uq, 5).p, 5);
@@ -682,7 +686,7 @@ static void ui(void) {
             }
             if (ImGui::Button(g_settings.ui_lang ? "Restore graphics" : "Restaurar gráficos")) {
                 xcde_quality_apply(&g_settings,QUALITY_BALANCED);
-                if (g_settings.upscaler_auto && dlss_available()) g_settings.upscaler = UPSCALE_DLSS;
+                if (g_settings.upscaler_auto) g_settings.upscaler = g_upscaler_auto_choice;
                 g_settings.upscale_sharpness = -1.0f;
                 xcde_graphics_publish(&g_settings.graphics);
                 xcde_foliage_set_preset(g_settings.grass_lod);

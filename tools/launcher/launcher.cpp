@@ -2497,9 +2497,12 @@ static void tab_graphics() {
                          "NVIDIA DLSS (temporal, GPU RTX)", "AMD FSR 4 Lite (temporal, nativo)"};
     const int nups = 5;  // [XCDE] T-FSR4-LITE: the native component (Linux and Windows)
     ImGui::SetNextItemWidth(320 * g_scale);
-    const char *up_preview = g.upscaler_auto ? (g.ui_lang ? "Automatic (DLSS on supported RTX)" : "Automático (DLSS en RTX compatible)") : T(ups[g.upscaler]);
+    const char *up_preview = g.upscaler_auto ? (g.ui_lang ? "Automatic (DLSS / FSR 4 / FSR 3 by GPU)" : "Automático (DLSS / FSR 4 / FSR 3 según la GPU)") : T(ups[g.upscaler]);
     if (monado_begin_combo(T("Escalado / antialiasing"), up_preview)) {
         if (ImGui::Selectable(g.ui_lang ? "Automatic (recommended)" : "Automático (recomendado)", g.upscaler_auto)) g.upscaler_auto = true;
+        // [XCDE] runtime/upscaler_policy.h decides at launch
+        ImGui::SetItemTooltip("%s", g.ui_lang ? "DLSS on NVIDIA RTX; FSR 4 on AMD RDNA 4, and on RDNA 2/3 and Intel Arc cards with 8 GB or more; FSR 3.1 on integrated GPUs and smaller cards." :
+            "DLSS en NVIDIA RTX; FSR 4 en AMD RDNA 4, y en RDNA 2/3 e Intel Arc con 8 GB o más; FSR 3.1 en GPU integradas y tarjetas menores.");
         for (int i = 0; i < nups; ++i) {
             ImGui::BeginDisabled(i == 3 && !dlss_candidate);
             if (ImGui::Selectable(T(ups[i]), !g.upscaler_auto && g.upscaler == i)) { g.upscaler_auto = false; g.upscaler = i; }
