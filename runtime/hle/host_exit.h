@@ -5,8 +5,10 @@
 #include <stdint.h>
 #include <stdio.h>
 void plat_terminate(void);
+void fs_lock_journals_for_exit(void);
 static inline void am_request_host_exit(uint64_t now_ns) {
     (void)now_ns;
+    fs_lock_journals_for_exit();
     fflush(stderr);
     plat_terminate();
 }

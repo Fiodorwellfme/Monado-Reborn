@@ -342,8 +342,7 @@ int quickstep_save_prepare(const char *root,const char *path,const void *payload
     for(unsigned i=0;i<PENDING;++i)
         if(pending[i].used&&!strcmp(pending[i].root,root)&&!strcmp(pending[i].write.name,name))exists=true;
     pthread_mutex_unlock(&lock);
-    bool must=needed()||exists;
-    if(offset||bytes!=QUICKSTEP_SAVE_BYTES)return must?bad(EINVAL):0;
+    if(offset||bytes!=QUICKSTEP_SAVE_BYTES)return 0;
     uint8_t hash[32];quickstep_save_hash(payload,(size_t)bytes,hash);QuickstepSnapshot snapshot={0};bool found=false,ambiguous=false;
     pthread_mutex_lock(&lock);
     for(unsigned i=0;i<CAPTURES;++i)if(captures[i].age&&!memcmp(captures[i].hash,hash,32)) {
@@ -352,7 +351,11 @@ int quickstep_save_prepare(const char *root,const char *path,const void *payload
         else {snapshot=captures[i].snapshot;found=true;}
     }
     pthread_mutex_unlock(&lock);
-    if(!found||ambiguous)return must?bad(EIO):0;
+    if(!found||ambiguous) {
+        if(!exists)return 0;
+        plan->tracked=true;strcpy(plan->name,name);memcpy(plan->payload_hash,hash,32);
+        return 0; // bytes == 0 removes stale optional metadata at commit.
+    }
     uint32_t story,file,automatic;(void)identity(name,&story,&file,&automatic);
     if(!snapshot.count)snapshot.story=story;
     if(snapshot.story!=story)return bad(EINVAL);
@@ -407,6 +410,10 @@ int quickstep_save_changed(const char *root,const char *path,const char *destina
             if(!prior&&errno!=ENOENT)return -1;
         }
     }
+    if(prior||saw_pending) {
+        QuickstepSaveWrite removed={.tracked=true,.deleted=true};strcpy(removed.name,old);
+        if(quickstep_save_stage(root,&removed))return -1;
+    }
     if(next) {
         if(!prior&&!saw_pending&&!needed()) {
             uint8_t destination_meta[QUICKSTEP_META_MAX];size_t n;
@@ -427,10 +434,6 @@ int quickstep_save_changed(const char *root,const char *path,const char *destina
         } else result=quickstep_save_prepare(root,destination,contents,0,QUICKSTEP_SAVE_BYTES,&plan);
         free(contents);if(result||quickstep_save_stage(root,&plan))return -1;
     }
-    if(prior||saw_pending) {
-        QuickstepSaveWrite removed={.tracked=true,.deleted=true};strcpy(removed.name,old);
-        if(quickstep_save_stage(root,&removed))return -1;
-    }
     return 0;
 }
 int quickstep_save_flush(const char *root) {
@@ -442,11 +445,27 @@ int quickstep_save_flush(const char *root) {
         if(entry.write.deleted) {
             int base=open(root,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);if(base<0)return -1;
             struct stat st;int rc=fstatat(base,entry.write.name,&st,AT_SYMLINK_NOFOLLOW);int e=errno;close(base);
-            if(!rc||e!=ENOENT)return bad(!rc?EIO:e);
+            if(!rc||e!=ENOENT) {
+                pthread_mutex_lock(&lock);
+                if(pending[i].used&&!strcmp(pending[i].root,root)&&!strcmp(pending[i].write.name,entry.write.name))
+                    memset(&pending[i],0,sizeof pending[i]);
+                pthread_mutex_unlock(&lock);
+                continue;
+            }
         } else {
-            uint8_t *contents=payload_read(root,entry.write.name);if(!contents)return -1;
-            uint8_t hash[32];quickstep_save_hash(contents,QUICKSTEP_SAVE_BYTES,hash);free(contents);
-            if(memcmp(hash,entry.write.payload_hash,32))return bad(EIO);
+            uint8_t *contents=payload_read(root,entry.write.name);
+            bool stale=!contents;
+            if(!stale) {
+                uint8_t hash[32];quickstep_save_hash(contents,QUICKSTEP_SAVE_BYTES,hash);free(contents);
+                stale=memcmp(hash,entry.write.payload_hash,32)!=0;
+            }
+            if(stale) {
+                pthread_mutex_lock(&lock);
+                if(pending[i].used&&!strcmp(pending[i].root,root)&&!strcmp(pending[i].write.name,entry.write.name))
+                    memset(&pending[i],0,sizeof pending[i]);
+                pthread_mutex_unlock(&lock);
+                continue;
+            }
         }
         int dir=directory(root,entry.write.bytes!=0);
         if(dir<0){if(!entry.write.bytes&&errno==ENOENT)continue;return -1;}
@@ -454,6 +473,7 @@ int quickstep_save_flush(const char *root) {
         if(!entry.write.bytes) {if(unlinkat(dir,entry.write.name,0)&&errno!=ENOENT)error=errno;}
         else {
             char temporary[48];snprintf(temporary,sizeof temporary,"%s.tmp",entry.write.name);
+            unlinkat(dir,temporary,0);
             int fd=openat(dir,temporary,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
             if(fd<0)error=errno;
             else {
