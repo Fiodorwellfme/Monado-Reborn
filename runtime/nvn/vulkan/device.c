@@ -19,6 +19,7 @@
 #include "../../render_policy.h"
 #include "../../native_intervals.h"
 #include "gpu_probe.h"
+#include "../../upscaler_policy.h"
 #include "../../cache_validation.h"
 #include "../../host/atomic_file.h"
 #include "../output_scale.h"
@@ -210,6 +211,45 @@ static void pick_device(void) {
 bool vk_amd_igpu_vendor_driver(void) {
     return g_vk.props.vendorID == 0x1002 && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
            g_vk.driver_props.driverID != VK_DRIVER_ID_MESA_RADV;
+}
+
+// [XCDE] The "Automatic" upscaler (runtime/upscaler_policy.h), once the device exists. A pick whose component does not
+// load here falls back: FSR 4 -> FSR 3.1 -> FSR 1 (Windows: AMD's FSR 4 DLL only serves RDNA 4, so RDNA 2/3 and Arc
+// end on FSR 3.1 there). Without `verify` (another upscaler was chosen) nothing is loaded: the F1 menu's Automatic entry
+// then shows the policy's pick, and the restart it asks for checks it.
+static int auto_upscaler(bool verify) {
+    extern bool dlss_available(void);
+#if defined(__linux__) || defined(_WIN32)
+    extern bool fsr4_device_ok, fsr4_fp8_ok;
+    extern bool fsr4_available(void);
+#else
+    const bool fsr4_device_ok = false, fsr4_fp8_ok = false;
+#define fsr4_available() false
+#endif
+    VkDeviceSize vram = 0;
+    for (uint32_t i = 0; i < g_vk.memory_props.memoryHeapCount; i++)
+        if ((g_vk.memory_props.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && g_vk.memory_props.memoryHeaps[i].size > vram)
+            vram = g_vk.memory_props.memoryHeaps[i].size;
+    XcdeAutoUpscalerGpu gpu = {
+        .vendor_id = g_vk.props.vendorID,
+        .discrete = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
+        .vram_bytes = vram,
+        .temporal_ok = g_vk.api_version >= VK_API_VERSION_1_3,
+        .dlss = dlss_available(),
+        .fsr4_device = fsr4_device_ok,
+        .fsr4_fp8 = fsr4_fp8_ok,
+    };
+    int pick = xcde_auto_upscaler(&gpu);
+    const char *why = !gpu.temporal_ok ? "no Vulkan 1.3" : gpu.dlss ? "RTX with DLSS" : !gpu.discrete ? "integrated GPU" :
+                      pick == UPSCALE_FSR4_LITE ? (gpu.fsr4_fp8 ? "RDNA 4" : "mid-range or better RDNA 2/3 / Arc") :
+                      "low-end or unsupported GPU for FSR 4";
+    if (!verify) return pick;
+    int got = pick;
+    if (got == UPSCALE_FSR4_LITE && !fsr4_available()) got = UPSCALE_FSR3;
+    if (got == UPSCALE_FSR3 && !tmp_fsr3_available()) got = UPSCALE_FSR1;
+    if (got != pick) LOG("[upscaler] auto: %s unavailable on this device, using %s\n", xcde_upscaler_name(pick), xcde_upscaler_name(got));
+    LOG("[upscaler] auto selected %s (%s; %.0f MiB VRAM)\n", xcde_upscaler_name(got), why, (double)vram / (1024.0 * 1024.0));
+    return got;
 }
 
 static bool g_fault_ext;
@@ -2170,10 +2210,13 @@ void ui_window_init(void) {
             g_vk.surface = hooked_surface;
             sc_proxies();
         }
-        if (g_settings.upscaler_auto || g_settings.upscaler == UPSCALE_DLSS) {
+        g_upscaler_auto_choice = auto_upscaler(g_settings.upscaler_auto);
+        if (g_settings.upscaler_auto) {
+            g_settings.upscaler = g_upscaler_auto_choice;
+        } else if (g_settings.upscaler == UPSCALE_DLSS) {
             extern bool dlss_available(void);
-            g_settings.upscaler = dlss_available() ? UPSCALE_DLSS : UPSCALE_FSR1;
-            LOG("[upscaler] auto selected %s\n", dlss_available() ? "DLSS SR" : "FSR 1 spatial");
+            if (!dlss_available()) g_settings.upscaler = UPSCALE_FSR1;
+            LOG("[upscaler] DLSS requested: %s\n", dlss_available() ? "DLSS SR" : "unavailable, FSR 1 spatial");
         }
     }
     create_swapchain();

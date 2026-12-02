@@ -57,6 +57,8 @@ build/test/test_display_options.exe
 # [XCDE] T259/T260: quality policy and default optimizations, no game data.
 $Z -std=c11 -Wall -Wextra -Werror -o build/test/test_render_policy.exe tests/native/test_render_policy.c
 build/test/test_render_policy.exe
+$Z -std=c11 -Wall -Wextra -Werror -o build/test/test_upscaler_policy.exe tests/native/test_upscaler_policy.c
+build/test/test_upscaler_policy.exe
 $Z -std=c11 -Iruntime -o build/test/test_output_scale.exe tests/native/test_output_scale.c runtime/nvn/output_scale.c
 build/test/test_output_scale.exe
 $Z -O1 -ffunction-sections -fdata-sections -Wl,--gc-sections -Iruntime -Ithird_party -o build/test/test_texture_index.exe tests/native/test_texture_index.c

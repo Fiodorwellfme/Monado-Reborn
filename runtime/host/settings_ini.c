@@ -21,6 +21,7 @@ const char *const g_language_codes[N_LANGUAGES] = {"", "ja", "en-US", "fr", "de"
 const char *const g_language_names[N_LANGUAGES] = {"Auto", "Japanese", "English", "French", "German", "Italian", "Spanish",
                                                    "Chinese", "Korean", "Dutch", "Portuguese", "Russian",
                                                    "Chinese (Simplified)", "Chinese (Traditional)"};
+int g_upscaler_auto_choice = UPSCALE_FSR1;
 Settings g_settings = {.fps = 30, .fps_overlay = true, .upscaler_auto = true, .volume = 1.0f, .display_index = -1, .hotkey_menu = XCDE_KEY_F1, .menu_pad_combo = true, .hotkey_party = XCDE_KEY_F2, .hotkey_screenshot = XCDE_KEY_F12, .hotkey_hud = XCDE_KEY_F4, .movie_audio = true, .res_mode = RES_MATCH, .upscaler = UPSCALE_FSR1, .upscale_quality = UQ_QUALITY, .upscale_sharpness = -1.0f, .game_blur = false, .taa_off = true, .vsync = true, .ui_lang = 1, .gpu_index = -1, .gpu_profile = GPU_PROFILE_AUTO, .gpu_gpl = GPU_GPL_AUTO, .occlusion = OCCL_AUTO, .gpu_memory_budget = true, .input_rumble = true, .grass_lod = GRASS_DEFAULT, .run_speed = 1.0f, .ui_scale = 100,
     .hdr_tonemapper = 1, .hdr_saturation_percent = 100, .hdr_gamma_percent = 120,
     .hdr_peak_nits = 1000, .hdr_ui_nits = 250, .hdr_paper_white_nits = 350,
@@ -213,7 +214,7 @@ void settings_load(void) {
         } else if (!strcmp(k, "upscaler")) {
             g_settings.upscaler_auto = !strcmp(v, "auto");
             g_settings.upscaler = !strcmp(v, "fsr") ? UPSCALE_FSR1 : !strcmp(v, "fsr3") ? UPSCALE_FSR3
-                                : !strcmp(v, "fsr4lite") ? UPSCALE_FSR4_LITE : !strcmp(v, "dlss") ? UPSCALE_DLSS : g_settings.upscaler_auto ? UPSCALE_FSR1 : UPSCALE_BILINEAR;
+                                : !strcmp(v, "fsr4lite") ? UPSCALE_FSR4_LITE : !strcmp(v, "dlss") ? UPSCALE_DLSS : g_settings.upscaler_auto ? g_upscaler_auto_choice : UPSCALE_BILINEAR;
         } else if (!strcmp(k, "upscale_quality")) {
             static const char *q[] = {"native", "quality", "balanced", "performance", "ultra"};
             for (int i = 0; i < 5; i++) if (!strcmp(v, q[i])) g_settings.upscale_quality = i;

@@ -120,6 +120,8 @@ static bool ffx_load(void) {
 
 static int env_int(const char *k) { const char *e = getenv(k); return e ? atoi(e) : 0; }
 
+bool tmp_fsr3_available(void) { return g_vk.api_version >= VK_API_VERSION_1_3 && ffx_load(); }
+
 bool tmp_enabled(void) {
     // T250: vendor temporal SDKs use additional 1.3 features. The legacy backend uses spatial scaling.
     if (g_vk.api_version < VK_API_VERSION_1_3) return false;

@@ -13,6 +13,7 @@ typedef struct {
     bool ok;
 } TmpCamera;
 
+bool tmp_fsr3_available(void);  // the FSR 3.1 component loads on this device (the Automatic upscaler's check)
 bool tmp_enabled(void);         // the option is on, a temporal upscaler is usable and this run isn't deterministic
 bool tmp_uses_linear_fp16(void);  // true when tmp_upscale inputs/outputs are linear R16G16B16A16_SFLOAT (post.c encodes to sRGB)
 float tmp_lod_bias(void);
