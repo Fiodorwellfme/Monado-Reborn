@@ -8777,9 +8777,28 @@ static bool cw_draw(const Prog *pr, const CmdRec *r, bool indexed, uint32_t mode
     return true;
 }
 
-// a GPU draw that loads or stores through storage buffers while CPU-written windows are live: what is pending under its
-// bindings is published first (cbuf_info then points the loads at the snapshots); a store into a window drops the
-// snapshots there (later reads see the heap, which the store updates in GPU order)
+// A GPU write to the real heap supersedes any private snapshot of that range.
+static void cw_invalidate_gpu_write(uint64_t lo, uint64_t hi, uint64_t vs) {
+    cw_done_overwritten(lo, hi);
+    for (int i = 0; i < cw_npend; i++)
+        if (cw_pend[i].lo < hi && lo < cw_pend[i].hi)
+            cw_pend[i--] = cw_pend[--cw_npend];
+    bool bindings_changed = false;
+    for (int i = 0; i < cw_novr; i++) {
+        CwOverride snapshot = cw_ovr[i];
+        if (snapshot.base >= hi || lo >= snapshot.base + snapshot.size) continue;
+        static int nlog;
+        if (nlog++ < 8)
+            LOG("[cw] GPU write overlapping snapshot %llx +%llu (vs %llx): snapshot dropped\n",
+                (unsigned long long)snapshot.base, (unsigned long long)snapshot.size,
+                (unsigned long long)vs);
+        cw_ovr[i--] = cw_ovr[--cw_novr];
+        bindings_changed = true;
+    }
+    if (bindings_changed) cw_bindings_changed();
+}
+
+// Publish snapshots for GPU storage reads and invalidate them for GPU stores.
 static void cw_gpu_access(const Prog *pr, bool stores) {
     cw_new_frame();
     for (int stage = 0; stage < 3; stage++) {
@@ -8788,18 +8807,8 @@ static void cw_gpu_access(const Prog *pr, bool stores) {
         for (int k = 0; k < 16; k++) {
             uint64_t a = st.sbuf[stage][k].addr, n = st.sbuf[stage][k].size;
             if (!a || !n) continue;
-            if (!stores) { cw_publish_overlapping(a, a + n); continue; }
-            cw_done_overwritten(a, a + n);
-            for (int i = 0; i < cw_npend; i++)
-                if (cw_pend[i].lo < a + n && a < cw_pend[i].hi) { cw_pend[i] = cw_pend[--cw_npend]; i--; }
-            for (int i = 0; i < cw_novr; i++)
-                if (cw_ovr[i].base < a + n && a < cw_ovr[i].base + cw_ovr[i].size) {
-                    static int nlog;
-                    if (nlog++ < 8) LOG("[cw] GPU store into a CPU-written range %llx +%llu (vs %llx): snapshot dropped\n",
-                                        (unsigned long long)cw_ovr[i].base, (unsigned long long)cw_ovr[i].size, (unsigned long long)pr->code[0]);
-                    cw_ovr[i--] = cw_ovr[--cw_novr];
-                    cw_bindings_changed();
-                }
+            if (stores) cw_invalidate_gpu_write(a, a + n, pr->code[0]);
+            else cw_publish_overlapping(a, a + n);
         }
     }
 }
@@ -12858,6 +12867,13 @@ fast_draw_vtx:;
     if (xfb_bytes || pr->vi->uses_gmem_store || pr->fi->uses_gmem_store || (pr->gi && pr->gi->uses_gmem_store)) atomic_store(&host_read_pending, true);
     gmem_stage_finish(xfb_bytes || pr->vi->uses_gmem_store || pr->fi->uses_gmem_store || (pr->gi && pr->gi->uses_gmem_store));
     if (xfb_bytes) {
+        // Transform feedback writes the heap directly, outside the storage bindings
+        // checked by cw_gpu_access. Retire overlapping snapshots before vertex fetch.
+        if (cw_novr || cw_npend || cw_ndone) {
+            uint64_t end = st.xfb_buf[0].addr + st.xfb_buf[0].size;
+            uint64_t write_end = xfb_at + xfb_bytes;
+            cw_invalidate_gpu_write(xfb_at, write_end < end ? write_end : end, pr->code[0]);
+        }
         vk_end_pass();
         st.rt_dirty = true;
         if (!copy_barrier_full()) pass_untracked = !(mem_track_mode() & 1);
