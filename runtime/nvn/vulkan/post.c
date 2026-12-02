@@ -17,6 +17,7 @@
 #include "fsr4.h"
 #include "../renderer.h"
 #include "../../settings.h"
+#include "../../ui/menu.h"
 #include "../../env_cache.h"  // [XCDE] cached getenv
 
 void vk_watch(VkImage dst, const char *site);
@@ -908,6 +909,14 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     double ow = fsr_w ? fsr_w : (pv[6] > 0 ? vw / pv[6] : vw);
     double oh = fsr_h ? fsr_h : (pv[7] > 0 ? vh / pv[7] : vh);
     VkImageView src = post_process(cb, b, ow, oh, fsr_w != 0, scene_test);
+    if (menu_hud_preview_active()) {
+        // Fit the whole scene between the controls so edge HUD remains selectable.
+        vx += vw * 0.16f;
+        vy += vh * 0.09f;
+        vw *= 0.82f;
+        vh *= 0.82f;
+        menu_hud_preview_present(renderer_present_count(), vx, vy, vw, vh, pv + 4, pv[0] > 0.5f, true);
+    }
     vk_gp_mark(cb, "post: present %ux%u", g_vk.sc_extent.width, g_vk.sc_extent.height);
     VkPipeline p = present_pipeline(g_vk.sc_format, g_vk.hdr_output, scene_test);
     {   // [XCDE] FSR 3 frame generation: the same frame without the HUD, drawn the same way (temporal_fg.inc). Without a

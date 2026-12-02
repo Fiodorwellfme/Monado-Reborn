@@ -403,6 +403,15 @@ def _prefix(helper, returns=False):
     return emit
 
 
+def _speech_compose(gen, addr):
+    return ('{ extern void xcde_speech_interpolate(Cpu *c); xcde_speech_interpolate(c); } '
+            'if (c->x[19] == 0) { goto L_7000754fec; }')
+
+
+PATCHES[0x7000754ef8] = Patch(0xb40007b3, _speech_compose, 'T-SPEECH-FPS',
+                              'interpolate the NPC speech opening transform before parent composition')
+
+
 def _after(helper):
     def emit(gen, addr):
         return _plain(gen, addr) + f' {{ extern void {helper}(Cpu *c); {helper}(c); }}'

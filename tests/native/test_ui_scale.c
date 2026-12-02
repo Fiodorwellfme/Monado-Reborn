@@ -81,6 +81,31 @@ int main(void) {
     assert(all_(0, 10, true));
     for (int i = 0; i < 10; i++) assert(px[i] == 0 && py[i] == py[0]);
 
+    // Reward text and its enlarged glow stay with the party rows, including on their first frame.
+    const float reward[][4] = {
+        {150, 106, 205, 122}, {143, 101, 213, 127},
+        {150, 222, 205, 238}, {143, 217, 213, 243},
+        {150, 338, 205, 354}, {143, 333, 213, 359},
+    };
+    for (int k = 0; k < UI_SCALE_SETTLE + 2; k++) {
+        frame(reward, k % 2 ? 4 : 6, px, py);
+        int n = k % 2 ? 4 : 6;
+        for (int i = 0; i < n; i++) assert(sc[i] && px[i] == 0 && py[i] == 0);
+    }
+    // Party HUD pieces recorded in f->cur[] let adjacent elements past 0.18*W chain to (0, 0).
+    const float party_ext[][4] = {
+        {24, 140, 216, 172}, {222, 144, 270, 168},
+    };
+    frame(party_ext, 2, px, py);
+    assert(sc[0] && px[0] == 0 && py[0] == 0);
+    assert(sc[1] && px[1] == 0 && py[1] == 0);
+
+    const float glyph_m[8] = {1.4f, 0, -0.2f, 0, 0, -1.6f, 1.3f, 0};
+    float gx_bounds[2], gy_bounds[2];
+    ui_scale_glyph_quad(glyph_m, gx_bounds, gy_bounds);
+    assert(near_(gx_bounds[0], -0.2f) && near_(gx_bounds[1], 1.2f));
+    assert(near_(gy_bounds[0], -0.3f) && near_(gy_bounds[1], 1.3f));
+
     // the arts palette with the strip behind the help line and the left gauge: centred, at the bottom
     const float bottom[][4] = {{-1, 640, 639, 720}, {0, 610, 196, 720}, {584, 546, 696, 658}, {523, 680, 946, 710}};
     float bx[4], by[4];
@@ -138,6 +163,18 @@ int main(void) {
         pal[4][0] += d; pal[4][2] += d;
         frame(pal, 10, qx, qy);
         if (k > 3) for (int i = 2; i < 10; i++) assert(sc[i] && qx[i] == W / 2 && qy[i] == H);
+    }
+
+    // Active-battle slots and labels keep their anchor without a connecting strip.
+    const float detached_arts[][4] = {
+        {583, 521, 697, 650}, {361, 578, 417, 634}, {850, 578, 906, 634},
+        {327, 677, 949, 710}, {545, 400, 710, 455},
+    };
+    frame(bottom, 0, qx, qy);
+    for (int k = 0; k < UI_SCALE_SETTLE + 2; k++) {
+        frame(detached_arts, 5, qx, qy);
+        for (int i = 0; i < 4; i++) assert(sc[i] && qx[i] == W / 2 && qy[i] == H);
+        assert(!sc[4]);
     }
 
     // a hint icon sliding in by the right edge stays with its text (the edge band is the HUD's)
@@ -259,6 +296,112 @@ int main(void) {
     frame(popup, 4, ox_, oy_);
     frame(popup, 4, ox_, oy_);
     assert(all_(0, 4, false));
+
+    // F9 frame 5703: the bubble panel, tail, name and line remain aligned.
+    const float field_bubble[][4] = {
+        {649.9f, 184.1f, 1198.0f, 268.9f}, {900, 253.8f, 928.6f, 292.3f},
+        {728.9f, 216.7f, 1117.4f, 248.4f}, {693.1f, 178.1f, 917.6f, 215.0f},
+        {712.1f, 180.6f, 894.5f, 209.7f}, {1102, 2, 1278, 178},
+    };
+    ui_scale_frame_begin(&f, W, H);
+    for (int i = 0; i < 5; i++) assert(ui_scale_world_panel(&f, field_bubble[i], H, i == 0));
+    assert(!ui_scale_world_panel(&f, field_bubble[5], H, false));
+    assert(ui_scale_frame_anchor(&f, field_bubble[5], W, H, &ax, &ay) && ax == W);
+
+    // F9 frame 2454: the Talk prompt keeps its label, button and selector dots.
+    const float action[][4] = {
+        {730.1f, 405.6f, 956.1f, 450.4f}, {770.1f, 414.1f, 812.9f, 441.9f},
+        {736.3f, 411.7f, 768.8f, 444.3f}, {680, 412, 712, 444}, {708, 440, 740, 472},
+    };
+    for (int i = 0; i < 5; i++) assert(ui_scale_world_panel(&f, action[i], H, i == 0));
+    ui_scale_frame_begin(&f, W, H);
+    assert(!ui_scale_world_panel(&f, action[1], H, false));
+
+    // The cutscene pause footer and its right-aligned prompts stay at 100%.
+    const float footer[][4] = {
+        {0, 680, 1280, 720}, {0, 679, 1280, 681},
+        {969, 689, 1106, 711}, {1145, 689, 1253, 711},
+    };
+    frame(bottom, 0, bx, by);
+    frame(footer, 4, bx, by);
+    assert(all_(0, 4, false));
+    frame(footer + 2, 2, bx, by);
+    assert(all_(0, 2, false));
+    frame(field + 8, 2, bx, by);
+    assert(all_(0, 2, true));
+
+    // F9 frame 8272: the pages, arrow and controls share the corner anchor.
+    const float memo[][4] = {
+        {666, 506, 1278, 688}, {650, 514, 1262, 696},
+        {619, 573, 683, 637}, {1229, 573, 1293, 637},
+        {1219.4f, 683.5f, 1254.7f, 718.7f},
+    };
+    for (int i = 0; i < (int)(sizeof memo / sizeof memo[0]); i++) assert(ui_scale_story_memo_piece(memo[i], W, H));
+    assert(!ui_scale_story_memo_piece(field[0], W, H));
+    float msx = 3, msy = 3, mox = 0, moy = 0;
+    ui_scale_fold(0.6f, W * msx, H * msy, &msx, &msy, &mox, &moy);
+    assert(near_(W * msx + mox, 3840) && near_(H * msy + moy, 2160));
+
+    // F9 frame 4799: Chance's plate and both flares use the same anchor.
+    assert(ui_scale_chance_texture(400, 56) && ui_scale_chance_texture(376, 72));
+    assert(ui_scale_chance_texture(160, 184) && ui_scale_chance_texture(168, 184));
+    assert(ui_scale_chance_texture(376, 24) && ui_scale_chance_texture(120, 16));
+    assert(!ui_scale_chance_texture(32, 32));
+    // Frame 3155: the glyph draw stays with the plate even without a flare.
+    const float chance_plate[4] = {442, 462, 838, 512};
+    const float chance_text[4] = {576.9f, 464.6f, 707.2f, 509.5f};
+    const float arts_help[4] = {510, 677, 740, 709};
+    assert(ui_scale_in_plate(chance_text, chance_plate));
+    assert(!ui_scale_in_plate(arts_help, chance_plate));
+    // Frame 6039: the atlas strip inside the enemy banner scales with the banner.
+    const float enemy_plate[4] = {368, 16, 912, 98};
+    const float upa_strip[4] = {816, 42, 880, 64};
+    const float field_strip[4] = {133.7f, 262.3f, 183, 279.2f};
+    assert(ui_scale_in_plate(upa_strip, enemy_plate));
+    assert(!ui_scale_in_plate(field_strip, enemy_plate));
+    const float gauge_icon[4] = {17, 17, 49, 49};
+    const float action_dot[4] = {708, 384, 740, 416};
+    assert(ui_scale_party_gauge_icon(gauge_icon, W, H));
+    assert(!ui_scale_party_gauge_icon(action_dot, W, H));
+
+    // F9 frame 7985: distant enemy indicators keep their game-authored size.
+    assert(ui_scale_enemy_icon_size(36.1f, 36.1f, 44.8f));
+    assert(ui_scale_enemy_icon_size(12.9f, 12.9f, 16));
+    assert(ui_scale_enemy_icon_size(13.7f, 13.7f, 16));
+    assert(!ui_scale_enemy_icon_size(20, 20, 16)); // Screen-space enemy banner icon.
+    assert(!ui_scale_enemy_icon_size(56, 56, 44.8f)); // Shared Arts sprite size.
+
+    // F9 frame 5461: the two layers that immediately follow the marker
+    // belong to the reticle even when the marker is far above its centre.
+    unsigned expected = 40;
+    assert(ui_scale_target_center(&expected, 40, 40, 40, 40));
+    assert(ui_scale_target_center(&expected, 56, 56, 56, 56));
+    assert(!ui_scale_target_center(&expected, 56, 56, 56, 56));
+    expected = 40;
+    assert(!ui_scale_target_center(&expected, 32, 32, 32, 32));
+    assert(!ui_scale_target_center(&expected, 40, 40, 40, 40));
+
+    const float stripes_left[4] = {0, 680, 232, 40};
+    const float stripes_right[4] = {1048, 680, 232, 40};
+    const float minimap_vp[4] = {1118, 18, 144, 144};
+    assert(ui_scale_warning_viewport_anchor(stripes_left, W, H, &ax, &ay) && ax == 0 && ay == H);
+    assert(ui_scale_warning_viewport_anchor(stripes_right, W, H, &ax, &ay) && ax == W && ay == H);
+    assert(!ui_scale_warning_viewport_anchor(minimap_vp, W, H, &ax, &ay));
+    // In a 4K frame at 60%, the outer viewport edges stay at 0 and 3840.
+    float wsx = 3, wsy = 3, wox = 0, woy = 0;
+    assert(ui_scale_warning_viewport_anchor(stripes_right, W, H, &ax, &ay));
+    ui_scale_fold(0.6f, ax * wsx, ay * wsy, &wsx, &wsy, &wox, &woy);
+    assert(near_((stripes_right[0] + stripes_right[2]) * wsx + wox, 3840));
+
+    const float warning_left[4] = {0, 680, 232, 720};
+    const float warning_right[4] = {1048, 680, 1280, 720};
+    const float warning_glow[4] = {0, 658, 232, 722};
+    const float indicator[4] = {600, 492, 680, 572};
+    assert(ui_scale_warning_anchor(warning_left, W, H, &ax, &ay) && ax == 0 && ay == H);
+    assert(ui_scale_warning_anchor(warning_right, W, H, &ax, &ay) && ax == W && ay == H);
+    assert(ui_scale_warning_anchor(warning_glow, W, H, &ax, &ay) && ax == 0 && ay == H);
+    assert(ui_scale_arts_indicator_anchor(indicator, W, H, &ax, &ay) && ax == W / 2 && ay == H);
+    assert(!ui_scale_arts_indicator_anchor(warning_left, W, H, &ax, &ay));
 
     // the fold: X = gx * sx + ox, scaled by s around (ax, ay); the anchor stays put
     float sx = 1.5f, sy = 1.5f, ox = 0, oy = 0;

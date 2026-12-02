@@ -43,6 +43,7 @@ void diag_use_svc(unsigned imm);
 
 // Stall watchdog (T027): XCDE_STALL=<s> (default 5 in windowed builds) reports every thread after s seconds without a frame.
 void diag_watchdog_start(void);
+void diag_watchdog_set_paused(bool paused);
 
 // Crash report (T028): the exception filter calls diag_crash_report(EXCEPTION_POINTERS *); main() hands "--minidump ..." to the helper.
 int diag_minidump_helper(int argc, char **argv);

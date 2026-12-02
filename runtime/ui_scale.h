@@ -10,6 +10,26 @@
 
 // fraction of the frame, per axis: an element whose near side is within it hugs that edge
 #define UI_SCALE_EDGE 0.1f
+typedef enum {
+    HUD_SCALE_PARTY, HUD_SCALE_MAP, HUD_SCALE_COMMANDS, HUD_SCALE_ENEMY,
+    HUD_SCALE_ARTS, HUD_SCALE_WARNING, HUD_SCALE_MEMO, HUD_SCALE_AFFINITY,
+    HUD_SCALE_VISION, HUD_SCALE_TIMING, HUD_SCALE_CHANCE, HUD_SCALE_OTHER,
+    HUD_SCALE_LANDMARK, HUD_SCALE_ACHIEVEMENT,
+    HUD_SCALE_WORLD_MARKER, HUD_SCALE_ENEMY_MARKER, HUD_SCALE_TARGET, HUD_SCALE_AGGRO,
+    HUD_SCALE_ENEMY_EFFECTS, HUD_SCALE_WORLD_HP, HUD_SCALE_COMBAT_TEXT, HUD_SCALE_INTERACTION,
+    HUD_SCALE_ITEMS, HUD_SCALE_TIME_NOTICE, HUD_SCALE_SPEECH, HUD_SCALE_NPC_NAME, HUD_SCALE_SPELL_TARGET, HUD_SCALE_AUTOSAVE,
+    HUD_SCALE_GROUP_COUNT
+} HudScaleGroup;
+
+#define HUD_SCALE_DISABLED_MASK ((1u << HUD_SCALE_GROUP_COUNT) - 1u)
+
+static inline bool hud_scale_group_enabled(uint32_t disabled, HudScaleGroup group) {
+    bool native_default = group == HUD_SCALE_WORLD_MARKER || group == HUD_SCALE_AGGRO ||
+                          group == HUD_SCALE_INTERACTION || group == HUD_SCALE_ITEMS ||
+                          group == HUD_SCALE_SPEECH || group == HUD_SCALE_NPC_NAME;
+    return ((disabled >> group) & 1u) == native_default;
+}
+
 #define UI_SCALE_MIN 50  // (% : smaller and the HUD's text is no longer readable at 1080p)
 
 // xcde.ini ui_scale (percent) -> a valid setting: 100 (the game's own size) when missing or out of range below 1
@@ -32,6 +52,75 @@ static inline float ui_scale_anchor_axis_(float lo, float hi, float size, bool c
 }
 static inline float ui_scale_anchor_x(float lo, float hi, float w) { return ui_scale_anchor_axis_(lo, hi, w, true); }
 static inline float ui_scale_anchor_y(float lo, float hi, float h) { return ui_scale_anchor_axis_(lo, hi, h, false); }
+// The Warning panels and their label/glow use separate draws at each bottom corner.
+static inline bool ui_scale_warning_anchor(const float box[4], float w, float h, float *ax, float *ay) {
+    float cx = (box[0] + box[2]) * 0.5f;
+    if ((box[1] + box[3]) * 0.5f < 0.92f * h || (cx > 0.19f * w && cx < 0.81f * w)) return false;
+    *ax = cx < w * 0.5f ? 0 : w;
+    *ay = h;
+    return true;
+}
+
+// The Warning shader draws both stripes in side viewports that touch the bottom.
+static inline bool ui_scale_warning_viewport_anchor(const float vp[4], float w, float h, float *ax, float *ay) {
+    float right = vp[0] + vp[2];
+    if (vp[2] < 0.15f * w || vp[2] > 0.20f * w ||
+        vp[3] < 0.04f * h || vp[3] > 0.07f * h ||
+        fabsf(vp[1] + vp[3] - h) > 1.0f ||
+        (fabsf(vp[0]) > 1.0f && fabsf(right - w) > 1.0f)) return false;
+    *ax = vp[0] < w * 0.5f ? 0 : w;
+    *ay = h;
+    return true;
+}
+
+// The Party Gauge also uses 32 px sprites, as do the world action selectors.
+static inline bool ui_scale_party_gauge_icon(const float box[4], float w, float h) {
+    return box[0] >= 0 && box[1] >= 0 && box[2] <= 0.045f * w && box[3] <= 0.085f * h &&
+           fabsf(box[2] - box[0] - 32) < 0.5f && fabsf(box[3] - box[1] - 32) < 0.5f;
+}
+
+// Chance's plate and additive sprites belong to the same bottom-centred prompt.
+static inline bool ui_scale_chance_texture(unsigned w, unsigned h) {
+    return (w == 400 && h == 56) || (w == 376 && (h == 72 || h == 24)) ||
+           ((w == 160 || w == 168) && h == 184) || (w == 120 && h == 16);
+}
+
+// Glyph bounds can extend slightly beyond the visible plate during animation.
+static inline bool ui_scale_in_plate(const float box[4], const float plate[4]) {
+    return box[0] >= plate[0] - 2 && box[2] <= plate[2] + 2 &&
+           box[1] >= plate[1] - 2 && box[3] <= plate[3] + 2;
+}
+
+// The Story Memo pages, arrows, and controls are all within the lower-right panel.
+static inline bool ui_scale_story_memo_piece(const float box[4], float w, float h) {
+    // The left page arrow extends past the card to x=619 on a 1280-wide frame.
+    return box[0] >= 0.48f * w && box[2] <= 1.03f * w &&
+           box[1] >= 0.69f * h && box[3] <= 1.02f * h;
+}
+
+// The game shrinks square world indicators as the enemy gets farther away.
+static inline bool ui_scale_enemy_icon_size(float width, float height, float max) {
+    return width > 0 && height > 0 && fabsf(width - height) < 0.5f &&
+           fmaxf(width, height) <= max + 0.5f;
+}
+
+// The reticle centre follows its marker as a 40 px dot and a 56 px layer.
+static inline bool ui_scale_target_center(unsigned *expected, unsigned tw, unsigned th, float bw, float bh) {
+    bool match = *expected && tw == *expected && th == tw &&
+                 fabsf(bw - tw) < 0.5f && fabsf(bh - th) < 0.5f;
+    *expected = match && tw == 40 ? 56 : 0;
+    return match;
+}
+
+static inline bool ui_scale_arts_indicator_anchor(const float box[4], float w, float h, float *ax, float *ay) {
+    float cx = (box[0] + box[2]) * 0.5f;
+    float cy = (box[1] + box[3]) * 0.5f;
+    if (fabsf(cx - w * 0.5f) > 0.035f * w || cy < 0.69f * h || cy > 0.82f * h) return false;
+    *ax = w * 0.5f;
+    *ay = h;
+    return true;
+}
+
 // both axes of a HUD box. Over the middle of the width and at the top or bottom edge (a banner, the arts palette, a
 // subtitle): centred across. A box on the left or right edge goes to a corner: down the height it hugs the top or the
 // bottom edge it is near, else the half its top is in - the hints under the minimap, the party list, the "Location"
@@ -78,6 +167,14 @@ static inline bool ui_scale_box(const float m[8], float lx0, float ly0, float lx
     box[1] = vp[1] + (1 - cy1) * 0.5f * vp[3];
     box[3] = vp[1] + (1 - cy0) * 0.5f * vp[3];
     return true;
+}
+
+// The layout text shaders transform their unit quad before applying each glyph rectangle.
+static inline void ui_scale_glyph_quad(const float *m, float x[2], float y[2]) {
+    x[0] = m[2] + m[3] + fminf(0, m[0]) + fminf(0, m[1]);
+    x[1] = m[2] + m[3] + fmaxf(0, m[0]) + fmaxf(0, m[1]);
+    y[0] = m[6] + m[7] + fminf(0, m[4]) + fminf(0, m[5]);
+    y[1] = m[6] + m[7] + fmaxf(0, m[4]) + fmaxf(0, m[5]);
 }
 
 // Pieces of one HUD component (the minimap and its icons, a hint list, a dialogue box and its text) must share one
@@ -170,9 +267,13 @@ typedef struct {
     UiScalePrev prev[UI_SCALE_MAX_ITEMS]; // the last frame's
     int nprev;
     UiScaleGroup chain;
+    bool world_panel;
+    float world_panel_box[4];
     bool bubble;     // the draws since a speech bubble's panel (ui_scale_frame_anchor) are the bubble's
     float bx, by;    // that panel's point
     bool dlg;        // GitHub #241: a non-cutscene bottom dialogue speaker bar was seen this frame
+    bool footer, footer_prev; // A full-width bottom footer was drawn this frame or last frame.
+    bool arts, arts_prev; // The Arts palette was identified this frame or last frame.
     bool dlg_prev;   // ...or last frame (the "A" icon and dialogue text draw before the bar)
 } UiScaleFrame;
 
@@ -288,14 +389,44 @@ static inline void ui_scale_frame_begin(UiScaleFrame *f, float w, float h) {
     f->nprev = n;
     f->ncur = 0;
     f->chain.valid = false;
+    f->world_panel = false;
     f->bubble = false;
+    f->footer_prev = f->footer;
+    f->footer = false;
+    f->arts_prev = f->arts;
+    f->arts = false;
     f->dlg_prev = f->dlg;
     f->dlg = false;
+}
+
+// Speech panels and action prompts draw their background before the label
+// and icons. Keep those pieces together until the sequence leaves the panel.
+static inline bool ui_scale_world_panel(UiScaleFrame *f, const float box[4], float h, bool begins) {
+    if (begins) {
+        f->world_panel = true;
+        for (int i = 0; i < 4; i++) f->world_panel_box[i] = box[i];
+        return true;
+    }
+    if (!f->world_panel) return false;
+    const float *p = f->world_panel_box;
+    float x = 0.08f * h, y = 0.065f * h;
+    f->world_panel = box[0] >= p[0] - x && box[2] <= p[2] + x &&
+                     box[1] >= p[1] - y && box[3] <= p[3] + y;
+    return f->world_panel;
 }
 
 // this draw's anchor; false: not scaled (away from the frame's edges, a marker, a window, or it covers the frame)
 static inline bool ui_scale_frame_anchor(UiScaleFrame *f, const float box[4], float w, float h, float *ax, float *ay) {
     if (ui_scale_is_full_frame(box, w, h)) return false;
+    // The cutscene pause footer spans both sides of the frame. Preserve its
+    // background, border and button prompts at the game's layout size.
+    if (box[0] <= 0.01f * w && box[2] >= 0.99f * w &&
+        box[1] >= 0.93f * h && box[1] <= 0.96f * h && box[3] <= 1.02f * h) {
+        if (box[3] >= 0.99f * h) f->footer = true;
+        return false;
+    }
+    if ((f->footer || f->footer_prev) && box[0] >= 0.70f * w && box[2] <= 1.01f * w &&
+        box[1] >= 0.93f * h && box[3] <= 1.02f * h) return false;
     // a box of no size: the draw's shape does not come from the positions read (an NPC's speech bubble panel, built
     // from its constants) - its extent is unknown, it is left as drawn
     if (box[2] - box[0] < 0.5f && box[3] - box[1] < 0.5f) {
@@ -442,6 +573,26 @@ static inline bool ui_scale_frame_anchor(UiScaleFrame *f, const float box[4], fl
                 }
             }
         }
+    }
+    // The party gauge, rows and reward text share the upper-left anchor.
+    // Keep them in f->cur[] so adjacent party HUD pieces extending past 0.18*w can chain.
+    if (box[0] >= -0.025f * w && box[2] <= 0.18f * w &&
+        box[1] >= -0.025f * h && box[3] <= 0.59f * h) {
+        *ax = 0; *ay = 0;
+        res = true;
+    }
+    // The Arts palette uses the same transform with or without the bottom strip.
+    // Keep its geometry in the frame groups for the neighbouring HUD pieces.
+    float bw = box[2] - box[0], bh = box[3] - box[1];
+    if (fabsf(cx - w * 0.5f) <= 0.01f * w &&
+        bw >= 0.08f * w && bw <= 0.095f * w &&
+        bh >= 0.14f * h && bh <= 0.19f * h &&
+        box[1] >= 0.71f * h && box[1] <= 0.79f * h &&
+        box[3] >= 0.90f * h) f->arts = true;
+    if ((f->arts || f->arts_prev) && box[0] >= 0.18f * w && box[2] <= 0.82f * w &&
+        box[1] >= 0.71f * h && box[3] <= 1.02f * h) {
+        *ax = w * 0.5f; *ay = h;
+        res = true;
     }
     if (cur_idx >= 0) {
         f->cur[cur_idx].scaled = res;

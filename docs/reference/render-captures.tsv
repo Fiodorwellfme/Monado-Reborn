@@ -23,3 +23,91 @@ Water Ether Deposit frame 15130	Image	System Menu HUD after field split	47633	22
 Expanded minimap frame 3828	Image	Expanded minimap route dots	32713	218		build/pass_3828_218.png	3840x2160
 Expanded minimap frame 3828	Image	Expanded minimap route dots	32774	219		build/pass_3828_219.png	3840x2160
 Expanded minimap frame 3828	Image	Expanded minimap route dots	33116	220		build/pass_3828_220.png	3840x2160
+Monado V2 Affinity Change	Draw	Affinity Change portrait ring	345273	5932		pass_5932.png	1704x960	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	t0 32x32/0x4d @72894af000
+Monado V2 Main Menu frame 12331	Draw	Main Menu opening trim	104679	717		pass_717.png	1280x720	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	t0 368x8/0x4d @728b803000
+Monado V2 frame 19975	Draw	Bottom HUD strip	691333	262		pass_19975_262.png	2560x1440	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	t0 640x80/0x4d @72872a2000
+Monado V2 frame 872740	Draw	Minimap location caption moon	1323193	213		pass_872740_213.png	2560x1440	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	t0 56x56/0x4d @728b468000
+Monado V2 frame 872740	Draw	Battle timing button	1324581	217		pass_872740_217.png	2560x1440	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	t0 96x96/0x4d @728aa7e000
+Monado HUD preview frame 5210	Draw	Achievement notification	19682	218		pass_5210_219.png	1920x1080	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	344x88/0x4d @7289490000
+Monado HUD preview frame 5210	Draw	Landmark discovery banner	19827	219		pass_5210_219.png	1920x1080	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	656x432/0x4d @728bd5c000
+Monado HUD preview frame 11179	Draw	World marker atlas	18678			pass_11179_223.png	1920x1080			8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	672x384/0x4d @7286a55000
+Monado HUD preview frame 11179	Draw	Aggro indicators	18944			pass_11179_223.png	1920x1080			667acba11fccef3f	2f27feadc02db328		yes	4	6	1	128x176/0x4d @728cbf4000
+Monado HUD preview frame 18869	Draw	Enemy buff and debuff icon	28462	233				72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	448x280/4d
+Monado HUD preview frame 18869	Draw	Overhead HP bar sprite	27942	223				72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	56x24/4d
+Monado HUD preview frame 18869	Draw	Overhead HP masked fill	27943	223				72d7bccf00	72d7bcd300	81502cc47d5be13e	22d2d0ca8e135fe4		yes	7	4	1	40x8/4d,40x8/4d
+Monado HUD preview frame 18869	Draw	Floating status arrow layer	28022	229						f39db69c7fec4b72	e3e86ad310e794ea		yes	4	6	1	32x32/4d
+Monado HUD preview frame 18869	Draw	Floating status text	28058	229				72d7be5e00	72d7be6100	1ab787fcb8842a77	8cb487e7c14cf9bb		yes	7	4	10	2052x2144/1
+Monado HUD preview frame 18869	Draw	Floating combat digit	28059	229				72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	792x88/4d
+Monado HUD preview frame 18869	Image		27947	223		build/pass_18869_223.png	1920x1080
+Monado HUD preview frame 18869	Image		27958	225		build/pass_18869_225.png	1920x1080
+Monado HUD preview frame 18869	Image		28016	227		build/pass_18869_227.png	1920x1080
+Monado HUD preview frame 18869	Image		28426	229		build/pass_18869_229.png	1920x1080
+Monado HUD preview frame 18869	Image		29609	233		build/pass_18869_233.png	1920x1080
+Monado HUD preview frame 17854	Draw	Item name marker	48991	212		pass_17854_215.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	32x32/4d
+Monado HUD preview frame 17854	Draw	Examine action plate	49415	215		pass_17854_215.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	224x48/4d
+Monado HUD preview frame 17208	Draw	Damage digit	31928	215		pass_17208_215.png	2256x1272	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	792x88/4d
+Monado HUD preview frame 17208	Draw	Following damage digit	31932	215		pass_17208_215.png	2256x1272	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	792x88/4d
+Monado HUD preview frame 16919	Draw	Paralysis text	16948	221		pass_16919_224.png	2256x1272	72d7be5e00	72d7be6100	1ab787fcb8842a77	8cb487e7c14cf9bb		yes	7	4	9	2052x2144/1
+Monado HUD preview frame 16919	Draw	Paralysis icon	16952	221		pass_16919_224.png	2256x1272	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	144x48/4d
+Monado HUD preview frame 16919	Draw	Thunderbolt II portrait	16972	224		pass_16919_224.png	2256x1272	72d7c03100	72d7c03500	4fc8fb32ce0e7f7e	e306e8d82c797fe4		yes	7	4	1	1584x528/4d,256x72/4d
+Monado HUD preview frame 16919	Draw	Vision streak	17078	224		pass_16919_224.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	368x24/4d
+Monado HUD preview frame 49894	Draw	Items window tile	67509	221		pass_49894_221.png	1280x720	72d7bf9b00	72d7bf9e00	f39db69c7fec4b72	e3e86ad310e794ea		yes	4	6	1	16x16/44
+Monado HUD preview frame 49894	Draw	Items window footer glyphs	67603	221		pass_49894_221.png	1280x720	72d7be6500	72d7be6900	ebabf577426310ba	45ccbe0f3e1edc87		yes	7	4	5	2052x2144/1,512x64/4d
+Monado HUD preview frame 53321	Draw	Pickup notification item icon	82174	221		pass_53321_221.png	1280x720	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	416x320/4d
+Monado HUD preview frame 1721	Draw	Night-time moon	16186	212		pass_1721_212.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	80x80/4d
+Monado HUD preview frame 1721	Draw	Night-time caption	16182	212		pass_1721_212.png	2256x1272	72d7be5e00	72d7be6100	1ab787fcb8842a77	8cb487e7c14cf9bb		yes	7	4	10	1852x2196/1
+Monado HUD preview frame 8487	Draw	Affinity notification portrait	23556	229		pass_8487_229.png	2256x1272	72d7c03100	72d7c03500	4fc8fb32ce0e7f7e	e306e8d82c797fe4		yes	7	4	1	576x192/4d,32x32/4d
+Monado HUD preview frame 8487	Draw	Affinity notification hearts	23574	229		pass_8487_229.png	2256x1272	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	480x64/4d
+Monado HUD preview frame 13097	Draw	Treasure chest triangle	36639	214		pass_13097_217.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	32x32/4d
+Monado HUD preview frame 13097	Draw	Treasure chest label glyphs	36643	214		pass_13097_217.png	2256x1272	72d7be8300	72d7be8700	6e9cb8abbdb6526a	a273bfef2c460957		yes	7	4	14	2052x2144/1
+Monado HUD preview frame 43974	Draw	NPC speech bubble tile	61997	220		pass_43974_223.png	2256x1272	72d7bf9b00	72d7bf9e00	f39db69c7fec4b72	e3e86ad310e794ea		yes	4	6	1	88x8/4d
+Monado HUD preview frame 43974	Draw	NPC speech bubble tail	62029	220		pass_43974_223.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	40x56/4d
+Monado HUD preview frame 43974	Draw	Talk selector dot opening	62575	223		pass_43974_223.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	32x32/4d
+Monado HUD preview frame 43974	Draw	Talk prompt opening	62579	223		pass_43974_223.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	224x48/4d
+Monado HUD preview frame 44524	Draw	Talk selector dot closing	75423	223		pass_44524_223.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	32x32/4d
+Monado HUD preview frame 44524	Draw	Talk prompt closing	75427	223		pass_44524_223.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	224x48/4d
+Monado HUD preview frame 57524	Draw	Speech bubble Shop name	85450	223		pass_57524_226.png	2256x1272	72d7be6500	72d7be6900	ebabf577426310ba	45ccbe0f3e1edc87		yes	7	4	4	2052x2144/1,512x64/4d
+Monado HUD preview frame 2113	Draw	Time-of-day icon	16254	209		pass_2113_209.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	80x80/4d
+Monado HUD preview frame 3703	Draw	Speech bubble indicator	45322	225		pass_3703_225.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	24x16/4d
+Monado HUD preview frame 5367	Draw	Damage immunity icon	82069	207		pass_5367_207.png	2256x1272	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	144x48/4d
+Monado HUD preview frame 5922	Draw	Enemy rose status icon	100719	220		pass_5922_220.png	2256x1272	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	224x56/4d
+Monado HUD preview frame 5922	Draw	Projected rose status icon	100277	216		pass_5922_220.png	2256x1272	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	224x56/4d
+Monado HUD preview frame 6607	Draw	Critical hit flare	107236	204		pass_6607_208.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	392x256/4d
+Monado HUD preview frame 16772	Draw	Poison Hit particles	115767	235		pass_16772_235.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	408x64/4d
+Monado HUD preview frame 17403	Draw	Buff Effect Check button	149072	244		pass_17403_244.png	2256x1272	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	512x256/4d
+Monado HUD preview frame 17403	Draw	Buff Effect symbol	149080	244		pass_17403_244.png	2256x1272	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	448x280/4d
+Monado HUD preview frame 18409	Draw	Miss text	181280	234		pass_18409_238.png	2256x1272	72d7be5e00	72d7be6100	1ab787fcb8842a77	8cb487e7c14cf9bb		yes	7	4	4	1852x2196/1
+Monado HUD preview frame 19074	Draw	Resist text	218812	232		pass_19074_236.png	2256x1272	72d7be5e00	72d7be6100	1ab787fcb8842a77	8cb487e7c14cf9bb		yes	7	4	6	1852x2196/1
+Monado HUD preview frame 21450	Draw	Clipped reticle center	248733	226		pass_21450_230.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	40x40/4d
+Monado HUD preview frame 21450	Draw	Clipped reticle arm	248741	226		pass_21450_230.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	48x80/4d
+Monado HUD preview frame 24659	Draw	Projected speaker triangle	261608	221		pass_24659_228.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	32x32/4d
+Monado HUD preview frame 42053	Draw	Right-edge speech bubble corner	16973	218		pass_42053_221.png	2256x1272	72d7bf9b00	72d7bf9e00	f39db69c7fec4b72	e3e86ad310e794ea		yes	4	6	1	88x72/4d
+Monado HUD preview frame 5074	Draw	Speech bubble tail without interaction prompt	15531	221		pass_5074_221.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	40x56/4d
+Monado HUD preview frame 10207	Draw	Time-of-day sheen	32201	220		pass_10207_220.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	288x72/4d
+Monado HUD preview frame 10207	Draw	Time-of-day additive sheen	32229	220		pass_10207_220.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	288x72/4d
+Monado HUD preview frame 10207	Draw	Time-of-day sparkle	32261	220		pass_10207_220.png	2256x1272	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	32x32/4d
+Monado HUD preview frame 10808	Draw	Projected NPC name during fade	39066	219		pass_10808_223.png	2256x1272	72d7be5e00	72d7be6100	1ab787fcb8842a77	8cb487e7c14cf9bb		yes	7	4	7	2052x2144/1
+Monado HUD preview frame 38904	Draw	Shop marker between bubble panel and tail	37924	224		pass_38904_224.png	2560x1440	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	672x384/4d
+Monado HUD preview frame 30412	Draw	Standalone Colony 9 Resident name	11859	220		pass_30412_220.png	2560x1440	72d7be5e00	72d7be6100	1ab787fcb8842a77	8cb487e7c14cf9bb		yes	7	4	17	2052x2144/1
+Monado HUD preview frame 2485	Draw	Title screen opening sprite	3952	176		pass_2485_176.png	2560x1440	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	600x80/4d
+Monado HUD preview frame 8200	Draw	Projected Kenny Rohan name glow	14994	217		pass_8200_217.png	2560x1440	72d7be8300	72d7be8700	6e9cb8abbdb6526a	a273bfef2c460957		yes	7	4	11	2052x2144/1
+Monado HUD preview frame 8201	Draw	Projected Kenny Rohan name glow	25941	217		pass_8201_217.png	2560x1440	72d7be8300	72d7be8700	6e9cb8abbdb6526a	a273bfef2c460957		yes	7	4	11	2052x2144/1
+Monado HUD preview frame 10720	Draw	Standalone tent marker	41145	219		pass_10720_219.png	2560x1440	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	672x384/4d
+Monado HUD preview frame 12790	Draw	Tent badge on speech bubble	57142	218		pass_12790_218.png	2560x1440	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	672x384/4d
+Monado HUD preview frame 2265	Draw	Title screen opening sprite at 50%	3907	176		pass_2265_176.png	2560x1440	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	600x80/4d
+Monado HUD preview frame 10460	Draw	Projected NPC triangle	39140	215		pass_10460_215.png	2560x1440	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	32x32/4d
+Monado HUD preview frame 10462	Draw	Projected NPC triangle	51613	219		pass_10462_219.png	2560x1440	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	32x32/4d
+Monado HUD preview frame 55264	Draw	Projected spell target arrow	14432	212		pass_55264_220.png	2560x1440	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	48x48/4d
+Monado HUD preview frame 55264	Draw	Projected spell target ring	14448	212		pass_55264_220.png	2560x1440	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	152x64/4d
+Monado HUD preview frame 55264	Draw	Party spell target frame	15024	220		pass_55264_220.png	2560x1440	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	184x80/4d
+Monado HUD preview frame 17121	Draw	Auto-save icon layer	13391	225		pass_17121_225.png	2560x1440	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	144x144/4d
+Monado HUD preview frame 17121	Draw	Auto-save spinner layer	13395	225		pass_17121_225.png	2560x1440	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	80x80/4d
+Monado HUD preview frame 151841	Draw	Battle timing flash	24364	220		pass_151841_220.png	2560x1440	72d7bd1a00	72d7bd1d00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	488x488/4d
+Monado HUD preview frame 153227	Draw	Block combat result	40229	215		pass_153227_219.png	2560x1440	72d7bebe00	72d7bec100	1ab787fcb8842a77	8cb487e7c14cf9bb		yes	7	4	5	1852x2196/1
+Monado HUD preview frame 26424	Draw	Battle timing flare first layer	13126	169		pass_26424_169.png	2560x1440	72d764f900	72d764fc00	6471a01cb01ab300	e5045f7ea32dd918		yes	7	4	1	32x32/25
+Monado HUD preview frame 26424	Draw	Battle timing flare second layer	13130	170		pass_26424_170.png	2560x1440	72d764f900	72d764fc00	6471a01cb01ab300	e5045f7ea32dd918		yes	7	4	1	64x64/25
+Monado HUD preview frame 136610	Draw	Enemy rose timer cap	6306	198		pass_136610_198.png	3840x2160	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	24x24/4d
+Monado HUD preview frame 136610	Draw	Enemy rose timer glow	6310	198		pass_136610_198.png	3840x2160	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	48x48/4d
+Monado HDR frame 154866	Draw	Transparent menu feedback fade	24343	195		pass_154866_195.png	3840x2160	72d7bcc400	72d7bcc700	667acba11fccef3f	6800de7120f4d600		yes	7	4	1	640x360/29,1280x720/25
+Monado HDR frame 185272	Draw	Transparent menu feedback fade	92387	191		pass_185272_191.png	3840x2160	72d7bcc400	72d7bcc700	667acba11fccef3f	6800de7120f4d600		yes	7	4	1	640x360/29,1280x720/25
+Monado HDR frame 189242	Draw	Transparent menu feedback fade	109121	193		pass_189242_193.png	3840x2160	72d7bcc400	72d7bcc700	667acba11fccef3f	6800de7120f4d600		yes	7	4	1	640x360/29,1280x720/25
