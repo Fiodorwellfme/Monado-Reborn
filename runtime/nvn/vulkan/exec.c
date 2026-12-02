@@ -3862,6 +3862,11 @@ static void compile_program(void *arg) {
 #include "hdr_lut.inc"
         ;
         if (!hdr || !strstr(hdr, "// MONADO_HDR_COMBINED")) hdr = bundled_hdr;
+#else
+        // A build path that skipped tools/build/gen_smaa_inc.py for tools/hdr: HDR output then has no scene grade.
+        static _Atomic bool warned;
+        if ((!hdr || !strstr(hdr, "// MONADO_HDR_COMBINED")) && !atomic_exchange(&warned, true))
+            LOG("[hdr] built without hdr_lut.inc: the HDR scene grade is unavailable (SDR LUT kept)\n");
 #endif
         if (hdr) fs_hdr = combine_hdr_lut(fs_src, hdr, single_lut);
         // The LUT override must provide the original SDR entry point for a live switch.
