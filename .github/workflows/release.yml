@@ -132,8 +132,10 @@ jobs:
           sudo ldconfig
       - name: Vulkan headers (Ubuntu 24.04's 1.3.275 lack extensions the renderer uses)
         run: |
+          # Install into /usr (not /usr/local): zig cc searches /usr/include before /usr/local/include, so
+          # /usr/local would still be shadowed by Ubuntu 24.04's libvulkan-dev (1.3.275).
           git clone --depth 1 --branch v1.4.366 https://github.com/KhronosGroup/Vulkan-Headers.git /tmp/vkh
-          cmake -S /tmp/vkh -B /tmp/vkh/build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake -S /tmp/vkh -B /tmp/vkh/build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr
           sudo cmake --install /tmp/vkh/build
       - name: Vulkan Memory Allocator header
         run: |
@@ -277,7 +279,8 @@ jobs:
           if ($hash -ne $env:FFX_SHA256) { throw "FidelityFX SDK zip: sha256 $hash, expected $env:FFX_SHA256" }
           $dll = (tar -tf ffx.zip | Select-String 'PrebuiltSignedDLL/amd_fidelityfx_vk.dll$' | Select-Object -First 1).ToString()
           tar -xf ffx.zip $dll
-          New-Item -ItemType Directory -Force build | Out-Null
+          New-Item -ItemType Directory -Force build, sdk/ffx/PrebuiltSignedDLL | Out-Null
+          Copy-Item $dll sdk/ffx/PrebuiltSignedDLL/amd_fidelityfx_vk.dll
           Copy-Item $dll build/amd_fidelityfx_vk.dll
           $sig = Get-AuthenticodeSignature build/amd_fidelityfx_vk.dll
           "amd_fidelityfx_vk.dll signature: $($sig.Status) ($($sig.SignerCertificate.Subject))"
@@ -316,7 +319,7 @@ jobs:
           $env:PATH = "$PWD\.venv\Scripts;C:\msys64\ucrt64\bin;$env:PATH"
           cmake --preset windows -B build/cmake/release -DMONADO_RELEASE=ON "-DMONADO_VERSION=${{ needs.version.outputs.version }}" "-DMONADO_PGO=build/pgo/monado.profdata"
           cmake --build build/cmake/release
-          foreach ($f in 'build/xcde.exe', 'build/xcde_launcher.exe', 'build/amd_fidelityfx_upscaler_vk.dll', 'build/gamebuild/xcde_imports.a') {
+          foreach ($f in 'build/xcde.exe', 'build/xcde_launcher.exe', 'build/amd_fidelityfx_vk.dll', 'build/amd_fidelityfx_upscaler_vk.dll', 'build/gamebuild/xcde_imports.a') {
             if (-not (Test-Path $f)) { throw "missing $f" }
           }
       - name: Freeze the builder
