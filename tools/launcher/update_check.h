@@ -183,6 +183,25 @@ static inline std::string upd_plain(const std::string &tag) {
     return !tag.empty() && (tag[0] == 'v' || tag[0] == 'V') ? tag.substr(1) : tag;
 }
 
+// The public name of a version. Releases v1-v20 used a new major number every time; from v21.0.0 the project follows
+// semantic versioning and calls v21 "1.0": the build number keeps rising (so every update check, ours and other
+// launchers', still sees each release as newer) and the name is derived from it. See CONTRIBUTING.md, "Versions".
+//   "21.0.0" -> "1.0 (build 21.0.0)"   "21.1.0" -> "1.1 (build 21.1.0)"   "21.0.2" -> "1.0.2 (build 21.0.2)"
+//   "21.0.0-rc.1" -> "1.0-rc.1 (build 21.0.0-rc.1)"   "v20.0.0" / "dev" -> unchanged (without the "v")
+static const long UPD_NAME_EPOCH = 20;  // the last major of the old numbering
+static inline std::string upd_display(const std::string &tag) {
+    std::string plain = upd_plain(tag);
+    UpdVersion v;
+    if (!upd_version_parse(plain.c_str(), v) || v.part[0] <= UPD_NAME_EPOCH) return plain;
+    size_t i = 0;  // (the text after the numbers: "-rc.1", "+build5")
+    while (i < plain.size() && ((plain[i] >= '0' && plain[i] <= '9') ||
+                                (plain[i] == '.' && i + 1 < plain.size() && plain[i + 1] >= '0' && plain[i + 1] <= '9'))) i++;
+    std::string name = std::to_string(v.part[0] - UPD_NAME_EPOCH) + "." + std::to_string(v.part[1]);
+    if (v.part[2] || v.part[3]) name += "." + std::to_string(v.part[2]);
+    if (v.part[3]) name += "." + std::to_string(v.part[3]);
+    return name + plain.substr(i) + " (build " + plain + ")";
+}
+
 // ------------------------------------------------------------------ the release
 struct UpdRelease {
     std::string tag, title, notes, page;  // page: the release on github.com

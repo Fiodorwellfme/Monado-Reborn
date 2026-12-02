@@ -1,9 +1,9 @@
 # ADR 0013 — Publish the precompilation variant seed despite Article I
 
-- **Status:** Proposed · **Date:** 2026-11-20
+- **Status:** Accepted · **Date:** 2026-11-20 (accepted 2026-12-02)
 - **Requirements:** Art. I, SC-005, T211, T240
 
-## Decision (proposed)
+## Decision
 
 `data/variants_seed.bin` may stay in the repository and in published packages as a narrow, explicit exception to
 Article I.1 ("anything generated from [the game] ... caches"). The exception covers only pipeline-state keys recorded
@@ -37,8 +37,8 @@ compresses to ~859 KiB in git, and it has been published in every release so far
 
 ## Consequences
 
-- Accepting this ADR requires a one-line amendment of `CONTRIBUTING.md` Article I and the changelog entry that
-  Article I requires for a change of rules; this ADR does not amend the constitution by itself.
+- Accepted 2026-12-02 with the amendment it asked for: `CONTRIBUTING.md` Article I.5 names this exception, and the
+  development changelog records the change of rules (2026-12-02).
 - Budget: one record-layout revision per release train. Changing the record format or adding a field class requires a
   new ADR, and the file size/format must stay reproducible with the merge tool.
 - If game-derived content (strings, assets, shaders) is ever added to a seed, this exception does not apply.

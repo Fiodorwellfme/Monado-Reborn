@@ -270,6 +270,17 @@ def copy_launcher_manifest(out):
     shutil.copyfile(os.path.join(REPO, 'recomplauncher.json'), os.path.join(out, 'recomplauncher.json'))
 
 
+# The project's own licence and notices travel with every package (MIT: "the above copyright notice and this permission
+# notice shall be included in all copies"; NOTICE.md carries the LASRecomp and Monado II attribution).
+LEGAL_FILES = ('LICENSE', 'NOTICE.md')
+
+
+def copy_legal(out):
+    """LICENSE and NOTICE.md at the top of the package, unchanged."""
+    for name in LEGAL_FILES:
+        shutil.copyfile(os.path.join(REPO, name), os.path.join(out, name))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('out', help='destination folder (created if needed)')
@@ -332,6 +343,7 @@ def main():
 
     print(f'Packaging into {out}')
     os.makedirs(os.path.join(out, 'build'), exist_ok=True)
+    copy_legal(out)
     for e in exes:
         shutil.copy2(e, os.path.join(out, 'build', os.path.basename(e)))
     for d in build_dlls:  # DLSS / FSR 3 / FSR 4 (amd_fidelityfx_upscaler_vk.dll) / Reflex / SDL...: loaded by name at run time

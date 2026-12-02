@@ -23,6 +23,16 @@ int main() {
     CHECK(upd_version_parse("0.0.0-dev.12-abc", v) && v.pre);  // (CI test packages: a pre-release)
     CHECK(upd_plain("v14.0.1") == "14.0.1" && upd_plain("14.0.1") == "14.0.1");
 
+    // the public name (v21 = "1.0"): the build number still orders the releases
+    CHECK(upd_display("v21.0.0") == "1.0 (build 21.0.0)");
+    CHECK(upd_display("21.1.0") == "1.1 (build 21.1.0)");
+    CHECK(upd_display("21.0.2") == "1.0.2 (build 21.0.2)");
+    CHECK(upd_display("22.3.1") == "2.3.1 (build 22.3.1)");
+    CHECK(upd_display("21.0.0-rc.1") == "1.0-rc.1 (build 21.0.0-rc.1)");
+    CHECK(upd_display("v20.0.0") == "20.0.0" && upd_display("14.0.1") == "14.0.1");
+    CHECK(upd_display("dev") == "dev" && upd_display("0.0.0-dev.12-abc") == "0.0.0-dev.12-abc");
+    CHECK(upd_compare("21.0.0", "v20.0.0") > 0 && upd_compare("21.0.0-rc.1", "20.0.0") > 0);
+
     // a release as the API returns it (trimmed): the author's html_url must not be taken for the release's
     const char *json = R"({"url":"https://api.github.com/x","author":{"login":"a","html_url":"https://github.com/a"},
         "html_url":"https://github.com/o/r/releases/tag/14.0.2","tag_name":"14.0.2","name":"14.0.2 - fixes é 😀",

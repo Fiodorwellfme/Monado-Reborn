@@ -11,6 +11,9 @@ entry with the reason.
 2. Everything derived lives in `targets/`, `build/`, `generated/`, `cache/`, ignored by git.
 3. The packager MUST fail when it finds a derived file (`tools/package/package_guard.py`, run by CI and by a unit test).
 4. Allowed: public SDK API names, addresses, counts and version-check hashes.
+5. One named exception: `data/variants_seed.bin`, numeric pipeline-state keys recorded by our own runtime (no shader
+   code, assets or text), may be in the repository and in packages ([ADR 0013](docs/adr/0013-variant-seed-publication.md);
+   changelog 2026-12-02). Anything else of that kind needs its own ADR.
 
 ### Article II — Your own dump, no keys
 1. Only `exefs/` and `romfs/` already decrypted from the user's own copy are accepted: extracted to folders, or in a
@@ -95,3 +98,24 @@ Performance or refactoring changes must not change the picture or the game logic
 `tools/tours/tour_batch.py` runs tours (`tests/tours/*.txt`: warps, events, battles generated from the game's own tables by
 `tools/tours/tour_gen.py`) as many short game runs in parallel; `tools/diag/soak.py` runs a long multi-map session and samples
 memory every 30 s. Neither reads anything into the repository: their output goes to a work folder you choose.
+
+## Versions
+
+Releases v1–v20 took a new major number every time. From **v21.0.0** the project follows
+[semantic versioning](https://semver.org/), and v21 is published as **Monado Reborn 1.0**.
+
+- **The build number (the git tag) only goes up.** Our launcher, RecompLauncher and the release workflow compare tags
+  as numbers, so a tag must never be lower than an earlier one. Never delete or reuse a tag.
+- **The public name is derived from the build number:** major − 20. `v21.0.0` is "1.0", `v21.1.0` is "1.1",
+  `v21.0.2` is "1.0.2", and `v22.0.0` would be "2.0". The launcher shows both, e.g. "1.0 (build 21.0.0)"
+  (`upd_display` in `tools/launcher/update_check.h`). Use the same form in release titles: `Monado Reborn 1.0 (build 21.0.0)`.
+- **Which number to raise:**
+  - **major**: only for a breaking change for players — a different game dump or update requirement, a save format
+    that older builds can't read, `xcde.ini` keys renamed or removed, or a step players must redo by hand beyond
+    the usual first-start rebuild.
+  - **minor**: new features and options, renderer and performance work, new platforms, anything that stays
+    compatible with existing saves and settings.
+  - **patch**: fixes only.
+- **Pre-releases** use a hyphen suffix and are published as GitHub pre-releases: `v21.1.0-rc.1`. The launcher's update
+  check skips them (it asks for GitHub's latest full release) and orders them before the same numbers without a suffix.
+- Release notes go in `RELEASE_NOTES_v<version>.md`; move older ones to `docs/history/releases/` once they are published.
