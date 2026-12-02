@@ -1,0 +1,17 @@
+capture	record	name	log_line	entry_pass_or_image_number	draw_in_capture	image_path	image_size	vs_guest_address	fs_guest_address	vs_content_hash	fs_content_hash	fs_trace_hash	indexed	mode	count	instances	fragment_textures
+Monado HDR frame 3944	Draw	Landmark notification backdrop	36394	200				72d7bce700	72d7bceb00	81502cc47d5be13e	2ce1fef6d2fe4bd0	3c1b58e4ee3ae9b5	1	7	4	1	344x88/4d,8x8/29,1280x720/25
+Monado HDR frame 3943	Image	Landmark notification HUD	28137	205		build/pass_3943_205.png	3840x2160
+Monado HDR frame 3944	Image	Landmark notification HUD with scene rectangle	36626	205		build/pass_3944_205.png	3840x2160
+Monado HDR frame 3837	Image	Start Menu field marker coverage	9984	201		build/pass_3837_201.png	3840x2160
+Monado HDR frame 3838	Image	Start Menu field marker coverage	17315	198		build/pass_3838_198.png	3840x2160
+Monado HDR frame 3838	Image	Start Menu field marker coverage	17369	202		build/pass_3838_202.png	3840x2160
+Bright marker.log frame 10143	Image	Gameplay center red quest flag HUD	10496	201		build/pass_10143_201.png	3840x2160
+Bright marker.log frame 10144	Image	System Menu scene before center red quest flag	17415	197		build/pass_10144_197.png	3840x2160
+Bright marker.log frame 10144	Image	System Menu live center red quest flag HUD	17732	198		build/pass_10144_198.png	3840x2160
+Bright marker.log frame 10144	Image	System Menu scene after center red quest flag	17749	201		build/pass_10144_201.png	3840x2160
+Water Ether Deposit frame 15128	Image	Water Ether Deposit gameplay HUD	36708	211		build/pass_15128_211.png	3840x2160
+Water Ether Deposit frame 15129	Image	System Menu late deposit label and minimap HUD	42007	205		build/pass_15129_205.png	3840x2160
+Water Ether Deposit frame 15129	Image	System Menu late Examine and Story HUD	42076	208		build/pass_15129_208.png	3840x2160
+Water Ether Deposit frame 15129	Image	Opening System Menu HUD with field widgets	42129	212		build/pass_15129_212.png	3840x2160
+Water Ether Deposit frame 15130	Image	Field HUD before System Menu blur	47528	211		build/pass_15130_211.png	3840x2160
+Water Ether Deposit frame 15130	Image	System Menu HUD after field split	47633	222		build/pass_15130_222.png	3840x2160

@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "../cpu.h"
+bool xcde_system_menu_active(void);
 void xcde_system_exit_construct(Cpu *c);
 void xcde_system_exit_destroy(Cpu *c);
 void xcde_system_exit_update(Cpu *c);

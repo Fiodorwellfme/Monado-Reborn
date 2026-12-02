@@ -481,8 +481,8 @@ static void ui(void) {
                                        "%.2f", ImGuiSliderFlags_AlwaysClamp))
                     g_settings.hdr_gamma_percent = (int)lroundf(gamma * 100.0f);
                 ImGui::SetItemTooltip("%s", en
-                    ? "Above 1.00 darkens midtones. Black, paper white and highlights above paper white are preserved."
-                    : "Por encima de 1,00 oscurece los tonos medios. Conserva el negro, el blanco papel y los brillos por encima de este.");
+                    ? "Above 1.00 darkens HDR scene and UI midtones. Black and reference whites are preserved."
+                    : "Por encima de 1,00 oscurece los tonos medios de la escena y la interfaz en HDR. Conserva el negro y los blancos de referencia.");
                 ImGui::SliderInt(en ? "HDR saturation" : "Saturación HDR",
                                  &g_settings.hdr_saturation_percent, 0, 200, "%d%%", ImGuiSliderFlags_AlwaysClamp);
                 if (ImGui::SliderInt(g_settings.ui_lang ? "Maximum brightness" : "Brillo máximo",
@@ -907,6 +907,13 @@ static void overlay_encode_hdr(ImDrawData *draw_data) {
                 float r = overlay_srgb_to_linear(((rgb >> IM_COL32_R_SHIFT) & 255u) / 255.0f);
                 float g = overlay_srgb_to_linear(((rgb >> IM_COL32_G_SHIFT) & 255u) / 255.0f);
                 float b = overlay_srgb_to_linear(((rgb >> IM_COL32_B_SHIFT) & 255u) / 255.0f);
+                float y = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                if (y > 0.0f && y < 1.0f) {
+                    float gain = powf(y, g_settings.hdr_gamma_percent / 100.0f - 1.0f);
+                    r *= gain;
+                    g *= gain;
+                    b *= gain;
+                }
                 encoded =
                     (overlay_pq_byte(white * (0.6274040f * r + 0.3292820f * g + 0.0433136f * b)) << IM_COL32_R_SHIFT) |
                     (overlay_pq_byte(white * (0.0690970f * r + 0.9195400f * g + 0.0113612f * b)) << IM_COL32_G_SHIFT) |
