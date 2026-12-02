@@ -2211,9 +2211,14 @@ static void vk_end_pass_at(int line) {
         static uint64_t debug_pass_frame = ~0ull;
         static int multi = -1;
         if (multi < 0) multi = getenv("LARECOMP_DEBUG_FRAMES") != NULL;
-        if (multi && renderer_present_count() != debug_pass_frame) { debug_pass_frame = renderer_present_count(); debug_pass_no = 0; }
-        if (multi) snprintf(path, sizeof path, "build/pass_%llu_%03d.png", (unsigned long long)debug_pass_frame, debug_pass_no++);
-        else snprintf(path, sizeof path, "build/pass_%03d.png", debug_pass_no++);
+    extern bool g_hud_debug_dump;
+    bool numbered = multi || g_hud_debug_dump;
+    if (numbered && renderer_present_count() != debug_pass_frame) {
+        debug_pass_frame = renderer_present_count();
+        debug_pass_no = 0;
+    }
+    if (numbered) snprintf(path, sizeof path, "build/pass_%llu_%03d.png", (unsigned long long)debug_pass_frame, debug_pass_no++);
+    else snprintf(path, sizeof path, "build/pass_%03d.png", debug_pass_no++);
         renderer_save_texture_tex(pass_dbg_rt, path);
     }
     {   // [XCDE] T119: XCDE_PASS_HASH=<from>:<to>: hash of each pass's colour target in those presented frames

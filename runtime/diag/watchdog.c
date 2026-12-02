@@ -3,6 +3,7 @@
 // -- to stderr and to crash/stall_<n>.txt, and repeats every <s> seconds while the stall lasts. It takes no locks it could
 // block on, so it also works when the hang is inside the kernel lock.
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <time.h>
 // [XCDE] T-LINUX: native pthread watchdog alongside the Windows implementation.
@@ -17,6 +18,9 @@
 #include "../rt.h"
 #include "diag.h"
 
+static atomic_bool watchdog_paused;
+void diag_watchdog_set_paused(bool paused) { atomic_store(&watchdog_paused, paused); }
+
 #ifdef _WIN32
 static DWORD WINAPI stall_main(LPVOID p)
 #else
@@ -28,7 +32,7 @@ static void *stall_main(void *p)
     for (;;) {
         plat_sleep_until_ns(plat_now_ns() + 1000000000);
         uint64_t n = diag_frame();
-        if (n != last || n == 0) { last = n; still = 0; continue; }  // (loading before the first frame is not a stall)
+        if (atomic_load(&watchdog_paused) || n != last || n == 0) { last = n; still = 0; continue; }  // (loading before the first frame is not a stall)
         if (++still < secs || (still - secs) % secs) continue;
         LOG("[stall] no frame for %u s (last frame %llu): report %u\n", still, (unsigned long long)n, ++reports);
         kernel_dump_threads(stderr);

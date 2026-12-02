@@ -17,6 +17,11 @@ typedef union SDL_Event SDL_Event;
 bool menu_handle_event(const SDL_Event *e);
 bool menu_is_open(void);
 bool menu_hud_preview_active(void);
+// Local HUD debugging. The renderer consumes requests at a native frame boundary.
+bool menu_hud_debug_begin(void);
+bool menu_hud_debug_active(void);
+bool menu_hud_debug_advance(uint64_t now_ns, bool *capture);
+
 int menu_hud_preview_scale(void);
 uint32_t menu_hud_preview_disabled(void);
 void menu_hud_preview_hit(uint64_t frame, unsigned group, const float box[4]);

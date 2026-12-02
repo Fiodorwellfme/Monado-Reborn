@@ -61,6 +61,46 @@ static void hud_preview_begin() {
     hud_preview_open = true;
 }
 
+// Local-only controls. Event requests are atomic; ImGui and the frame latch
+// are owned by the render thread.
+static std::atomic<bool> hud_debug_enabled, hud_debug_step;
+static std::atomic<uint64_t> hud_debug_space_since;
+static bool hud_debug_started, hud_debug_capture, hud_debug_refresh;
+static uint64_t hud_debug_next_frame_ns;
+
+extern "C" bool menu_hud_debug_begin(void) {
+    if (!hud_debug_enabled || hud_debug_started) return false;
+    hud_debug_capture = false;
+    hud_debug_refresh = false;
+    hud_debug_next_frame_ns = 0;
+    hud_debug_started = true;
+    open_ = true;
+    hud_preview_begin();
+    return true;
+}
+
+extern "C" bool menu_hud_debug_active(void) {
+    if (!hud_debug_enabled || !open_ || !hud_preview_open) {
+        hud_debug_started = false;
+        hud_debug_enabled = false;
+        return false;
+    }
+    return hud_debug_started;
+}
+
+extern "C" bool menu_hud_debug_advance(uint64_t now_ns, bool *capture) {
+    *capture = hud_debug_capture;
+    hud_debug_capture = false;
+    const uint64_t down_at = hud_debug_space_since.load();
+    const bool held = down_at && now_ns >= down_at + 250000000;
+    const bool pressed = hud_debug_step.exchange(false);
+    const bool refresh = hud_debug_refresh;
+    hud_debug_refresh = false;
+    if (!*capture && !refresh && !pressed && !(held && now_ns >= hud_debug_next_frame_ns)) return false;
+    hud_debug_next_frame_ns = now_ns + 100000000;
+    return true;
+}
+
 static void hud_preview_pick(bool en, float top, float bottom) {
     if (!hud_visible || hud_present_frame != hud_hit_frame || !hud_hit_count ||
         hud_crop[2] <= 0 || hud_crop[3] <= 0 || hud_view[2] <= 0 || hud_view[3] <= 0) {
@@ -155,16 +195,19 @@ static void hud_preview_pick(bool en, float top, float bottom) {
 }
 
 static void hud_preview_set_scale(uint32_t groups, bool custom) {
+    const uint32_t previous = hud_preview_disabled;
     for (unsigned group = 0; group < HUD_SCALE_GROUP_COUNT; ++group) {
         const uint32_t bit = 1u << group;
         if ((groups & bit) &&
             hud_scale_group_enabled(hud_preview_disabled, (HudScaleGroup)group) != custom)
             hud_preview_disabled ^= bit;
     }
+    if (hud_debug_started && hud_preview_disabled != previous) hud_debug_refresh = true;
 }
 
 static void hud_preview_load_preset(const HudPreset &preset) {
     hud_preview_disabled = preset.overrides;
+    if (hud_debug_started) hud_debug_refresh = true;
 }
 
 static void hud_preview_preset_picker(bool en, float width) {
@@ -239,6 +282,20 @@ static void hud_preview_render() {
         ImGui::TextUnformatted(en ? "Configure HUD scaling" : "Configurar escala del HUD");
         ImGui::TextDisabled("%s", en ? "Click to select. Drag, Ctrl-click, or Shift-click to select multiple elements."
                                     : "Pulsa para seleccionar. Arrastra o usa Ctrl o Mayús para seleccionar varios elementos.");
+        if (hud_debug_started) {
+            const char *save = en ? "Save debug frame" : "Guardar fotograma de depuración";
+            const char *hint = en ? "Hold space to advance gameplay" : "Mantén Espacio para avanzar la partida";
+            const ImGuiStyle &style = ImGui::GetStyle();
+            const float button_width = ImGui::CalcTextSize(save).x + 2 * style.FramePadding.x;
+            const float width = ImGui::CalcTextSize(hint).x + style.ItemSpacing.x + button_width;
+            const float right = vp->Size.x - style.WindowPadding.x;
+            ImGui::SetCursorPos(ImVec2(right - width, style.WindowPadding.y));
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("%s", hint);
+            ImGui::SameLine();
+            if (ImGui::Button(save)) hud_debug_capture = true;
+        }
+
         const float footer = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().WindowPadding.y;
         if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
             hud_selecting = false;
@@ -269,13 +326,16 @@ static void hud_preview_render() {
         if (ImGui::Button(en ? "Revert" : "Revertir")) {
             hud_preview_scale = original_scale;
             hud_preview_disabled = original_overrides;
+            if (hud_debug_started) hud_debug_refresh = true;
         }
         ImGui::EndDisabled();
 
 
         ImGui::SetCursorPosY(vp->Size.y - footer);
         ImGui::SetNextItemWidth(vp->Size.x * 0.46f);
-        ImGui::SliderInt(en ? "HUD scale" : "Escala del HUD", &hud_preview_scale, UI_SCALE_MIN, 100, "%d%%");
+        if (ImGui::SliderInt(en ? "HUD scale" : "Escala del HUD", &hud_preview_scale, UI_SCALE_MIN, 100, "%d%%") &&
+            hud_debug_started)
+            hud_debug_refresh = true;
         ImGui::SameLine();
         if (ImGui::Button(en ? "Apply" : "Aplicar")) {
             g_settings.ui_scale = hud_preview_scale;

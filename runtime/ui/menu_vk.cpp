@@ -1,3 +1,4 @@
+#include <atomic>
 #include "../fps_meter.h"
 #include "gpu_picker.h"
 // [XCDE] In-game settings overlay (runtime/ui/menu.h; Windows / Vulkan): F1 opens and closes it (Esc closes), the
@@ -113,6 +114,28 @@ static bool is_input(Uint32 t) {
 }
 
 extern "C" bool menu_handle_event(const SDL_Event *e) {
+    const bool debug_key = e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F2;
+    const bool debug_pad = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                           e->gbutton.button == SDL_GAMEPAD_BUTTON_BACK;
+    if (debug_key || debug_pad) {
+        if (debug_pad || !e->key.repeat) {
+            if (hud_debug_enabled.exchange(!hud_debug_enabled.load())) open_ = false;
+            hud_debug_space_since = 0;
+            hud_debug_step = false;
+            input_reset();
+        }
+        return true;
+    }
+    if (e->type == SDL_EVENT_WINDOW_FOCUS_LOST) hud_debug_space_since = 0;
+    if (hud_debug_enabled && (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) &&
+        e->key.scancode == SDL_SCANCODE_SPACE) {
+        if (e->type == SDL_EVENT_KEY_UP) hud_debug_space_since = 0;
+        else if (!e->key.repeat) {
+            hud_debug_space_since = SDL_GetTicksNS();
+            hud_debug_step = true;
+        }
+        return true;
+    }
     int mk = g_settings.hotkey_menu > 0 ? g_settings.hotkey_menu : XCDE_KEY_F1;
     if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat &&
         ((int)e->key.scancode == mk || (open_ && e->key.scancode == SDL_SCANCODE_ESCAPE))) {

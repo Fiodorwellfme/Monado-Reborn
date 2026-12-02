@@ -1446,6 +1446,36 @@ static void rec_frame(TexBackend *b) {
     slot++;
 }
 
+// Local-only frame debugger. Re-present the cached cutout so ImGui stays
+// responsive while the guest renderer waits at a frame boundary.
+bool g_hud_debug_dump;
+static void hud_debug_wait(const float black[4]) {
+    if (menu_hud_debug_begin() || !menu_hud_debug_active()) return;
+    extern bool g_debug_frame;
+    extern void vk_present_redraw(VkCommandBuffer cb);
+    diag_watchdog_set_paused(true);
+    while (menu_hud_debug_active()) {
+        bool capture;
+        if (menu_hud_debug_advance(SDL_GetTicksNS(), &capture)) {
+            if (capture) {
+                g_debug_frame = g_hud_debug_dump = true;
+                LOG("[hud debug] capturing frame %llu\n", (unsigned long long)total_frames);
+            }
+            break;
+        }
+        if (vk_frame_begin(black)) {
+            vk_present_redraw(vk_cmd());
+            vkq_drain();
+            menu_render((void *)vk_cmd(), g_vk.sc_extent.width, g_vk.sc_extent.height);
+            g_repeat_present_active = true;
+            vk_frame_end(NULL);
+            g_repeat_present_active = false;
+        }
+        SDL_Delay(8);
+    }
+    diag_watchdog_set_paused(false);
+}
+
 void backend_present(NvnTexture *t) {
     // T260: a repeat may consume only unused budget, never delay an already-late native frame.
     static uint64_t native_cycle_start;
@@ -1698,6 +1728,7 @@ void backend_present(NvnTexture *t) {
     // LARECOMP_DEBUG_FRAMES=<n> (with LARECOMP_DEBUG_FRAME / F9): dump n consecutive frames (build/pass_<frame>_NNN.png)
     static long debug_n = -1;
     if (debug_n < 0) { const char *e = getenv("LARECOMP_DEBUG_FRAMES"); debug_n = e && atol(e) > 1 ? atol(e) : 1; }
+    g_hud_debug_dump = false;
     g_debug_frame = debug_at && total_frames >= (uint64_t)debug_at && total_frames < (uint64_t)debug_at + (uint64_t)debug_n;
     {   // LARECOMP_GPUPROF_AT=<frame>[,<frame>...]: GPU time per pass of those frames ("[gpuprof]" in the log)
         extern bool g_gpuprof_frame;
@@ -1812,6 +1843,7 @@ void backend_present(NvnTexture *t) {
         frames = 0;
         last_fps_time = now;
     }
+    hud_debug_wait(black);
 }
 
 // ================================================================== UI thread
