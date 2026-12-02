@@ -157,12 +157,15 @@ static void add_new_files(int fd, const uint64_t *h, const uint8_t *dmeta, uint6
     int n = 0, cap = 0;
     walk_new(root, "", known, rom_nfiles, &nf, &n, &cap);
     free(known);
-    if (!n) return;
+    if (!n) { free(nf); return; }
     rom_files = realloc(rom_files, sizeof(RomFile) * (rom_nfiles + n));
     uint64_t hoff = h[5], hsz = h[6];
     uint8_t *dcopy = malloc(dsz), *hcopy = malloc(hsz), *head = malloc(0x50);
+    if (!dcopy || !hcopy || !head) { free(dcopy); free(hcopy); free(head); free(nf); return; }
     memcpy(dcopy, dmeta, dsz);
-    if (pread(fd, hcopy, hsz, (off_t)hoff) != (ssize_t)hsz || pread(fd, head, 0x50, 0) != 0x50) return;
+    if (pread(fd, hcopy, hsz, (off_t)hoff) != (ssize_t)hsz || pread(fd, head, 0x50, 0) != 0x50) {
+        free(dcopy); free(hcopy); free(head); free(nf); return;
+    }
     // the file-meta table to extend: the override-patched copy if there is one
     const uint8_t *base_meta = ov_meta;
     uint8_t *tmp = NULL;
@@ -228,6 +231,7 @@ static void add_new_files(int fd, const uint64_t *h, const uint8_t *dmeta, uint6
     patches[npatches++] = (Patch){0, 0x50, head};
     patches[npatches++] = (Patch){h[3], dsz, dcopy};
     patches[npatches++] = (Patch){hoff, hsz, hcopy};
+    free(nf);
     LOG("[fs] randomizer: %d new romfs files\n", added);
 }
 
@@ -238,7 +242,9 @@ static void rom_index(int fd) {
     uint64_t doff = h[3], dsz = h[4], foff = h[7], fsz = h[8];
     rom_data_off = h[9];
     uint8_t *dmeta = malloc(dsz), *fmeta = malloc(fsz);
-    if (pread(fd, dmeta, dsz, (off_t)doff) != (ssize_t)dsz || pread(fd, fmeta, fsz, (off_t)foff) != (ssize_t)fsz) return;
+    if (!dmeta || !fmeta || pread(fd, dmeta, dsz, (off_t)doff) != (ssize_t)dsz || pread(fd, fmeta, fsz, (off_t)foff) != (ssize_t)fsz) {
+        free(dmeta); free(fmeta); return;
+    }
     int cap = 4096;
     rom_files = malloc(sizeof(RomFile) * cap);
     for (uint64_t o = 0; o + 0x20 <= fsz;) {
@@ -502,9 +508,11 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
             resp->result = errno_result(); break;
         }
         if (journal_touch(f->journal)) { resp->result = errno_result(); break; }
-        if (plan.tracked && quickstep_save_stage(f->root, &plan)) { resp->result = errno_result(); break; }
-        if (pwrite_all(f->fd, (const void *)(uintptr_t)a->addr, (size_t)size, off)) resp->result = errno_result();
-        else if (f->save) {
+        if (pwrite_all(f->fd, (const void *)(uintptr_t)a->addr, (size_t)size, off)) {
+            resp->result = errno_result();
+        } else if (plan.tracked && quickstep_save_stage(f->root, &plan)) {
+            resp->result = errno_result();
+        } else if (f->save) {
             extern void flags_ext_save_written(const char *path, uint64_t addr, int64_t off, int64_t size);
             flags_ext_save_written(f->path, a->addr, off, size);
         }
@@ -716,6 +724,46 @@ static void save_backup(const char *root) {
     }
 }
 
+static int fsync_parent_dir(const char *path) {
+#ifdef _WIN32
+    (void)path;
+    return 0;
+#else
+    char parent[1200];
+    const char *slash = strrchr(path, '/');
+    if (!slash) snprintf(parent, sizeof parent, ".");
+    else if (slash == path) snprintf(parent, sizeof parent, "/");
+    else snprintf(parent, sizeof parent, "%.*s", (int)(slash - path), path);
+    int fd = open(parent, O_RDONLY | O_DIRECTORY);
+    if (fd < 0) return -1;
+    int rc = fsync_retry(fd);
+    int err = errno;
+    close(fd);
+    if (rc && err == EINVAL) return 0;
+    if (rc) errno = err;
+    return rc;
+#endif
+}
+
+// Atomically retire a journal by renaming to .journal.dead and fsyncing its parent before deleting,
+// so a crash mid-rm_rf never leaves a partial .journal that would overwrite committed saves on next mount.
+static int journal_retire(const char *jp, const char *dp) {
+    rm_rf(dp, false);
+    if (xcde_utf8_rename(jp, dp)) {
+        if (errno == ENOENT) return 0;
+        return -1;
+    }
+    int sync_rc = fsync_parent_dir(dp);
+    int sync_err = errno;
+    rm_rf(dp, false);
+    if (sync_rc) { errno = sync_err; return -1; }
+    return 0;
+}
+
+void fs_lock_journals_for_exit(void) {
+    pthread_mutex_lock(&g_journal_lock);
+}
+
 // (mount) the journal of root, restoring a save left uncommitted; -1: none (table full)
 static int journal_mount(const char *root) {
     pthread_mutex_lock(&g_journal_lock);
@@ -725,16 +773,18 @@ static int journal_mount(const char *root) {
         if (j == (int)(sizeof g_journals / sizeof g_journals[0])) { pthread_mutex_unlock(&g_journal_lock); return -1; }
         g_njournals++;
         snprintf(g_journals[j].root, sizeof g_journals[j].root, "%s", root);
-        char jp[1100], tp[1100];
+        char jp[1100], tp[1100], dp[1100];
         snprintf(jp, sizeof jp, "%s.journal", root);
         snprintf(tp, sizeof tp, "%s.journal.tmp", root);
+        snprintf(dp, sizeof dp, "%s.journal.dead", root);
         rm_rf(tp, false);  // (a copy cut short: the save itself was not touched yet)
+        rm_rf(dp, false);  // (a retired journal whose cleanup was cut short: the save is already committed)
         struct stat sb;
         if (!xcde_utf8_stat(jp, &sb) && S_ISDIR(sb.st_mode)) {
             LOG("[save] %s: a save was not committed (the game stopped mid-save) - the last committed one is put back\n", root);
             rm_rf(root, true);
             if (copy_tree(jp, root)) LOG("[save] restoring %s failed: %s kept\n", root, jp);
-            else rm_rf(jp, false);
+            else { fsync_tree(root); journal_retire(jp, dp); }
         }
         save_backup(root);
     }
@@ -749,10 +799,12 @@ static int journal_touch(int j) {
     SaveJournal *sj = &g_journals[j];
     int rc = 0;
     if (!sj->dirty) {
-        char jp[1100], tp[1100];
+        char jp[1100], tp[1100], dp[1100];
         snprintf(jp, sizeof jp, "%s.journal", sj->root);
         snprintf(tp, sizeof tp, "%s.journal.tmp", sj->root);
+        snprintf(dp, sizeof dp, "%s.journal.dead", sj->root);
         rm_rf(tp, false);
+        rm_rf(dp, false);
         rm_rf(jp, false);
         if (copy_tree(sj->root, tp) || xcde_utf8_rename(tp, jp)) {
             int error = errno ? errno : EIO;
@@ -774,15 +826,16 @@ static int journal_commit(int j) {
     SaveJournal *sj = &g_journals[j];
     int rc = 0;
     if (sj->dirty) {
-        char jp[1100];
+        char jp[1100], dp[1100];
         snprintf(jp, sizeof jp, "%s.journal", sj->root);
+        snprintf(dp, sizeof dp, "%s.journal.dead", sj->root);
         int error = 0;
         if (quickstep_save_flush(sj->root)) {  // [XCDE] Quick Step metadata becomes final with the native Commit
             error = errno ? errno : EIO;
             LOG("[save] Quick Step metadata of %s could not be flushed (%s)\n", sj->root, strerror(error));
         }
         if (fsync_tree(sj->root) && !error) error = errno ? errno : EIO;
-        if (!error && rm_rf(jp, false) && errno != ENOENT) error = errno ? errno : EIO;
+        if (!error && journal_retire(jp, dp)) error = errno ? errno : EIO;
         if (error) {
             LOG("[save] commit of %s failed (%s); the journal is kept\n", sj->root, strerror(error));
             errno = error;
@@ -791,6 +844,21 @@ static int journal_commit(int j) {
             sj->dirty = false;
             quickstep_save_committed(sj->root);
         }
+    }
+    pthread_mutex_unlock(&g_journal_lock);
+    return rc;
+}
+
+static int journal_commit_unjournaled(const char *root) {
+    pthread_mutex_lock(&g_journal_lock);
+    int rc = 0;
+    if (quickstep_save_flush(root)) {
+        int error = errno ? errno : EIO;
+        LOG("[save] Quick Step metadata of %s could not be flushed (%s)\n", root, strerror(error));
+        errno = error;
+        rc = -1;
+    } else {
+        quickstep_save_committed(root);
     }
     pthread_mutex_unlock(&g_journal_lock);
     return rc;
@@ -866,7 +934,8 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
     case 10:  // Commit
-        if (journal_commit(fs->journal)) resp->result = errno_result();
+        if (fs->journal >= 0 ? journal_commit(fs->journal) : (fs->save ? journal_commit_unjournaled(fs->root) : 0))
+            resp->result = errno_result();
         break;
     case 11: case 12: OUT(int64_t, 0) = 0x40000000; resp_size(resp, 8); break;
     case 13:

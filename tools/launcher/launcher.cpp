@@ -2262,8 +2262,8 @@ static void tab_diagnostics() {
     // [XCDE] environment variables for the game: NAME=VALUE rows, saved to xcde_env.ini and applied when PLAY starts
     // the game (or the shader precompiler). Useful for the XCDE_* diagnostic switches (e.g. XCDE_RSC_PIXEL=1).
     ImGui::SeparatorText(T("Variables de entorno"));
-    ImGui::TextWrapped(T("Se pasan al juego al iniciar. Ejemplo: XCDE_RSC_PIXEL=1 (se aplica la próxima vez que pulses JUGAR)."));
-    ImGui::TextDisabled(T("Se guardan en xcde_env.ini (también puedes editarlas ahí)."));
+    ImGui::TextWrapped("%s", T("Se pasan al juego al iniciar. Ejemplo: XCDE_RSC_PIXEL=1 (se aplica la próxima vez que pulses JUGAR)."));
+    ImGui::TextDisabled("%s", T("Se guardan en xcde_env.ini (también puedes editarlas ahí)."));
     int focus_row = -1;  // (an existing blank row is reused instead of adding another one)
     bool env_changed = false;
     ImGui::BeginDisabled(g.nenv >= NENV);
@@ -2312,7 +2312,7 @@ static void tab_diagnostics() {
         apply_env();  // (the rows are status/precompile inputs: make the edit effective before the next action)
         pc_env_changed();
     }
-    if (!g.nenv) ImGui::TextDisabled(T("No hay variables de entorno."));
+    if (!g.nenv) ImGui::TextDisabled("%s", T("No hay variables de entorno."));
     bool bad_name = false;
     for (int i = 0; i < g.nenv; i++) if (g.env[i].name[0] && !env_name_valid(g.env[i].name)) bad_name = true;
     if (bad_name) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", T("Nombre no válido: usa letras, números y _ (sin empezar por un número)."));
@@ -2402,7 +2402,7 @@ static void tab_graphics() {
         if (monado_combo(g.ui_lang ? "Occlusion culling (restart)" : "Culling por oclusión (al reiniciar)",
                          &occl, g.ui_lang ? occl_en : occl_ui, 3))
             g.occlusion = occl == 1 ? 0 : occl == 2 ? 1 : -1;
-        ImGui::SetItemTooltip(T("Desactiva el culling por oclusión si desaparece el suelo o algún objeto con tu GPU/controlador.\n"
+        ImGui::SetItemTooltip("%s", T("Desactiva el culling por oclusión si desaparece el suelo o algún objeto con tu GPU/controlador.\n"
                                 "Automático: activado."));
     }
     ImGui::TextDisabled(g.ui_lang ? "GPU changes apply on next launch." : "Los cambios GPU se aplican al iniciar el juego.");
@@ -2472,7 +2472,7 @@ static void tab_graphics() {
     ImGui::SeparatorText(T("Resolución y escalado"));
     ImGui::SetNextItemWidth(360 * g_scale);
     monado_combo(T("Resolución interna"), &g.res, TL(k_res_ui, 8).p, 8);
-    ImGui::TextDisabled(T("El juego original renderiza a 720p. Más resolución = imagen más nítida y más carga para la GPU."));
+    ImGui::TextDisabled("%s", T("El juego original renderiza a 720p. Más resolución = imagen más nítida y más carga para la GPU."));
     const char *ups[] = {"Bilineal (suave)", "AMD FSR 1.0 (nítido)", "AMD FSR 3.1 (temporal, cualquier GPU)",
                          "NVIDIA DLSS (temporal, GPU RTX)", "AMD FSR 4 Lite (temporal, nativo)"};
     const int nups = 5;  // [XCDE] T-FSR4-LITE: the native component (Linux and Windows)
@@ -2503,7 +2503,7 @@ static void tab_graphics() {
 #endif
     if (!g.upscaler_auto && g.upscaler == 4) fp_section();  // [XCDE] FSR 4 Lite's model files (prepared on this PC)
     else if (dlss_candidate) ImGui::TextDisabled(g.ui_lang ? "DLSS runtime installed; GPU/driver checked on launch." : "DLSS instalado; la GPU/controlador se comprueba al iniciar.");
-    ImGui::SetItemTooltip(T("FSR 1.0: escalado espacial, solo cuando la resolución interna es menor que la ventana.\n"
+    ImGui::SetItemTooltip("%s", T("FSR 1.0: escalado espacial, solo cuando la resolución interna es menor que la ventana.\n"
                           "FSR 3.1 y DLSS: reconstrucción temporal - renderizan a menos resolución (según la calidad)\n"
                           "y reconstruyen la imagen de la ventana con varios frames: más FPS y bordes sin dientes.\n"
                           "Sustituyen al antialiasing temporal del juego. DLSS necesita una GPU NVIDIA RTX; si no\n"
@@ -2524,31 +2524,31 @@ static void tab_graphics() {
                             "Rendimiento (50 %)", "Ultra rendimiento (33 %)"};
         ImGui::SetNextItemWidth(320 * g_scale);
         monado_combo(T("Calidad del escalado"), &g.uquality, TL(uq, 5).p, 5);
-        ImGui::SetItemTooltip(T("Con 'Resolución interna' en 'Igual que la ventana': la resolución a la que se renderiza\n"
+        ImGui::SetItemTooltip("%s", T("Con 'Resolución interna' en 'Igual que la ventana': la resolución a la que se renderiza\n"
                               "antes de reconstruir (porcentaje del lado de la ventana)."));
         ImGui::Checkbox(T("Generación de frames (FSR 3)"), &g.frame_gen);
-        ImGui::SetItemTooltip(T("Inserta un frame interpolado entre cada dos del juego en todo el juego: el doble de imágenes\n"
+        ImGui::SetItemTooltip("%s", T("Inserta un frame interpolado entre cada dos del juego en todo el juego: el doble de imágenes\n"
                               "por segundo (p. ej. FPS 30 -> 60 en pantalla). La de AMD: funciona con FSR 3.1 y con DLSS.\n"
                               "Añade algo de latencia. Se aplica al iniciar el juego."));
         ImGui::BeginDisabled(g.frame_gen);
         ImGui::Checkbox(T("Generación de frames solo en cinemáticas"), &g.cut_fg);
         ImGui::EndDisabled();
-        ImGui::SetItemTooltip(T("El juego va a tus FPS sin generación de frames; en las cinemáticas (donde el juego anima a\n"
+        ImGui::SetItemTooltip("%s", T("El juego va a tus FPS sin generación de frames; en las cinemáticas (donde el juego anima a\n"
                               "los personajes a 30) baja a 30 parejos y la generación las lleva a 60 en pantalla.\n"
                               "Pensado para jugar a 60 en un monitor de 60 Hz. Se aplica al iniciar el juego."));
     } else {
-        ImGui::TextDisabled(T("Se aplica cuando la resolución interna es menor que la ventana."));
+        ImGui::TextDisabled("%s", T("Se aplica cuando la resolución interna es menor que la ventana."));
     }
     // [XCDE] One place per option, grouped as in Monado-Reborn: anti-aliasing, shadows, detail, effects, indicators.
     const bool en = g.ui_lang != 0;
     ImGui::SeparatorText("Antialiasing");
     ImGui::Checkbox(T("Antialiasing SMAA"), &g.smaa);
     ImGui::Checkbox(T("Antialiasing y desenfoque de movimiento del juego"), &g.game_blur);
-    ImGui::SetItemTooltip(T("El antialiasing temporal (TMAA), el desenfoque de movimiento y el del pelo que el juego\n"
+    ImGui::SetItemTooltip("%s", T("El antialiasing temporal (TMAA), el desenfoque de movimiento y el del pelo que el juego\n"
                           "aplica para los 720p de la Switch: a 1080p o más suavizan toda la imagen.\n"
                           "Desactivado: imagen nítida (combínalo con SMAA para los bordes)."));
     ImGui::Checkbox(T("Antialiasing temporal (TAA) del juego"), &g.taa);
-    ImGui::SetItemTooltip(T("Solo el TAA, sin tocar el desenfoque de movimiento ni el del pelo.\nDesactivado: quita el emborronado del TAA (combínalo con SMAA para los bordes)."));
+    ImGui::SetItemTooltip("%s", T("Solo el TAA, sin tocar el desenfoque de movimiento ni el del pelo.\nDesactivado: quita el emborronado del TAA (combínalo con SMAA para los bordes)."));
     ImGui::SeparatorText(en ? "Shadows" : "Sombras");
     monado_gfx_group(&g.graphics, gfx_ui_shadows, en, 260 * g_scale);
     ImGui::SeparatorText(en ? "Detail" : "Detalle");
@@ -2561,7 +2561,7 @@ static void tab_graphics() {
     monado_gfx_group(&g.graphics, gfx_ui_detail, en, 260 * g_scale);
     ImGui::SeparatorText(en ? "Effects" : "Efectos");
     ImGui::Checkbox(T("Profundidad de campo (desenfoque del juego)"), &g.dof);
-    ImGui::SetItemTooltip(T("El desenfoque de lo cercano y lo lejano que el juego aplica también en Switch.\n"
+    ImGui::SetItemTooltip("%s", T("El desenfoque de lo cercano y lo lejano que el juego aplica también en Switch.\n"
                           "Desactivado: toda la escena nítida (y algo menos de trabajo para la GPU)."));
     monado_gfx_group(&g.graphics, gfx_ui_effects, en, 260 * g_scale);
     ImGui::TextDisabled("%s", en ? "Original keeps the game's (and mods') own values. Also in F1 (live, except \"restart\")."
@@ -2588,12 +2588,12 @@ static void tab_graphics() {
     ImGui::Checkbox(T("Mostrar FPS en la barra de título"), &g.show_fps);
     ImGui::SeparatorText(T("Velocidad"));
     ImGui::Checkbox(T("V-Sync (con 30 / 60 FPS)"), &g.vsync);
-    ImGui::SetItemTooltip(T("Cada imagen se muestra exactamente una vez, sincronizada con la pantalla: movimiento\n"
+    ImGui::SetItemTooltip("%s", T("Cada imagen se muestra exactamente una vez, sincronizada con la pantalla: movimiento\n"
                           "fluido (sin imágenes repetidas o saltadas). Con más de 60 FPS o sin límite no se aplica."));
     static const char *cut_ui[] = {"Como el resto del juego", "30 estables (como en Switch)"};
     ImGui::SetNextItemWidth(320 * g_scale);
     monado_combo(T("Cinemáticas"), &g.cutscenes, TL(cut_ui, 2).p, 2);
-    ImGui::SetItemTooltip(T("Como el resto del juego: las cinemáticas en tiempo real se animan suavemente a tus FPS.\n"
+    ImGui::SetItemTooltip("%s", T("Como el resto del juego: las cinemáticas en tiempo real se animan suavemente a tus FPS.\n"
                           "30 estables: las cinemáticas van a 30 parejos como en Switch (con V-Sync en un monitor\n"
                           "de 60 Hz cada imagen dura exactamente dos refrescos).\n"
                           "Con 'Generación de frames solo en cinemáticas' también van a 30, con generación encima."));
@@ -2623,7 +2623,7 @@ static void tab_controls() {
         ImGui::TextColored(ImVec4(1, 0.8f, 0.2f, 1), T("Pulsa %s para \"%s\"... (%d s, Supr = ninguna)"),
                            cap_dev == 1 ? T("un botón del mando") : T("una tecla o un botón del ratón"), T(k_names[cap_slot]), left);
     } else {
-        ImGui::TextDisabled(T("Haz clic en una asignación y pulsa la tecla, botón del ratón o del mando nuevo. Si ya estaba en uso, se intercambian."));
+        ImGui::TextDisabled("%s", T("Haz clic en una asignación y pulsa la tecla, botón del ratón o del mando nuevo. Si ya estaba en uso, se intercambian."));
     }
     if (ImGui::Button(T("Restaurar teclado"))) for (int i = 0; i < NACT; i++) g.key[i] = k_def_key[i], g.key2[i] = k_def_key2[i];
     ImGui::SameLine();
@@ -2636,16 +2636,16 @@ static void tab_controls() {
         pad_name=name ? name : ""; SDL_free(ids); pad_at=SDL_GetTicks();
     }
     if (!pad_name.empty()) ImGui::Text(T("   Mando conectado: %s"),pad_name.c_str());
-    else ImGui::TextDisabled(T("   (ningún mando detectado)"));
+    else ImGui::TextDisabled("%s", T("   (ningún mando detectado)"));
     ImGui::Checkbox(T("Cambiar de personaje como en Xenoblade 3 (mantén L2 y pulsa L1 / R1: el de arriba / abajo; F2)"), &g.party_switch);
-    ImGui::SetItemTooltip(T("Pasa el control al siguiente miembro del grupo, en el campo y en combate. Cada uno se queda\n"
+    ImGui::SetItemTooltip("%s", T("Pasa el control al siguiente miembro del grupo, en el campo y en combate. Cada uno se queda\n"
                           "donde está y conserva sus recargas de artes; el anterior pasa a la IA. No funciona en menús ni\n"
                           "escenas, y en combate salta a los miembros caídos."));
     ImGui::Checkbox(T("Ranura de gema Paso Veloz dedicada (Cambiar equipo, a la derecha de las botas)"), &g.quickstep_slot);
-    ImGui::SetItemTooltip(T("Cada personaje tiene una ranura extra solo para una gema Paso Veloz que ya tengas.\n"
+    ImGui::SetItemTooltip("%s", T("Cada personaje tiene una ranura extra solo para una gema Paso Veloz que ya tengas.\n"
                           "Se guarda con cada partida (en una carpeta oculta junto a la partida). Actívalo antes de jugar."));
     ImGui::Checkbox(T("Vibración del mando"), &g.rumble);  // [XCDE] the game's vibration -> SDL gamepad rumble
-    ImGui::SetItemTooltip(T("Activa el motor del mando cuando el juego manda vibración (por ejemplo en combate).\n"
+    ImGui::SetItemTooltip("%s", T("Activa el motor del mando cuando el juego manda vibración (por ejemplo en combate).\n"
                             "También se puede cambiar dentro del juego, en el menú, pestaña Controles."));
     {
         static const char *ic_ui[] = {"Automático (el mando conectado; sin mando, teclado)", "Switch", "Xbox", "PlayStation",
@@ -2656,14 +2656,14 @@ static void tab_controls() {
         if ((ic == 2 || ic == 3) && !exists((std::string("mods/") + k_icon_mod[ic - 2] + "/romfs").c_str()))  // (4: keyboard, no pack)
             ImGui::TextColored(ImVec4(1, 0.6f, 0.2f, 1), T("Falta el pack: descarga \"%s\" de GameBanana y pon su carpeta romfs en mods\\%s"),
                                ic == 2 ? "Xbox control layout" : "PS5 DualSense control layout", k_icon_mod[ic - 2]);
-        ImGui::SetItemTooltip(T("Xbox / PlayStation: packs de iconos de CompC (GameBanana). Teclado: el juego dibuja en cada\n"
+        ImGui::SetItemTooltip("%s", T("Xbox / PlayStation: packs de iconos de CompC (GameBanana). Teclado: el juego dibuja en cada\n"
                               "icono la tecla asignada a ese botón (también ratón). Se aplica al iniciar el juego."));
     }
     {
         static const char *ml_ui[] = {"No", "Manteniendo el botón derecho", "Siempre"};
         ImGui::SetNextItemWidth(260 * g_scale);
         monado_combo(T("Cámara con el ratón"), &g.mouse_look, TL(ml_ui, 3).p, 3);
-        ImGui::SetItemTooltip(T("Siempre: el ratón mueve la cámara directamente y el cursor queda oculto dentro del juego.\n"
+        ImGui::SetItemTooltip("%s", T("Siempre: el ratón mueve la cámara directamente y el cursor queda oculto dentro del juego.\n"
                               "F1 (menú) o Alt+Tab lo liberan; al mover el ratón sobre el juego vuelve a capturarse."));
     }
     ImGui::BeginDisabled(!g.mouse_look);
@@ -2675,7 +2675,7 @@ static void tab_controls() {
     ImGui::EndDisabled();
     ImGui::SetNextItemWidth(140 * g_scale);
     ImGui::SliderInt(T("Zona muerta de los sticks (%)"), &g.stick_deadzone, 0, 30);
-    ImGui::SetItemTooltip(T("Para un mando con drift (el personaje o la cámara se mueven solos): esa parte del recorrido\n"
+    ImGui::SetItemTooltip("%s", T("Para un mando con drift (el personaje o la cámara se mueven solos): esa parte del recorrido\n"
                           "del stick cuenta como centrada. 0 = sin cambios (el juego ya tiene la suya)."));
     if (ImGui::CollapsingHeader(g.ui_lang ? "Overlay, Party Switch, Screenshot & HUD Hotkeys" : "Atajos de menú, cambio de personaje, captura y HUD")) {
         auto hk_combo = [](const char *label, int *sc, int fb, bool allow_none, bool en) {
@@ -2699,7 +2699,7 @@ static void tab_controls() {
         hk_combo(en ? "Screenshot key" : "Tecla captura de pantalla", &g.hotkey_screenshot, XCDE_KEY_F12, true, en);
         hk_combo(en ? "Toggle field HUD key" : "Tecla ocultar/mostrar HUD", &g.hotkey_hud, XCDE_KEY_F4, true, en);
     }
-    ImGui::TextDisabled(T("Artes 1-8 y talento: en combate seleccionan el arte de ese hueco de la paleta y lo usan."));
+    ImGui::TextDisabled("%s", T("Artes 1-8 y talento: en combate seleccionan el arte de ese hueco de la paleta y lo usan."));
     if (ImGui::BeginTable("binds", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY,
                           ImVec2(0, ImGui::GetContentRegionAvail().y))) {
         ImGui::TableSetupColumn(T("Acción (botón de Switch)"), ImGuiTableColumnFlags_WidthFixed, 220 * g_scale);
@@ -2725,9 +2725,9 @@ static void tab_controls() {
                 snprintf(lbl, sizeof lbl, "%s##p", cap_dev == 1 && cap_slot == i ? "..." : T(k_pad_label[g.pad[i]]));
                 if (ImGui::Button(lbl, ImVec2(-1, 0))) { cap_dev = 1; cap_slot = i; cap_since = SDL_GetTicks(); cap_until = cap_since + 5000; }
             } else if (i < NSTICK) {
-                ImGui::TextDisabled(T("(stick del mando)"));
+                ImGui::TextDisabled("%s", T("(stick del mando)"));
             } else if (i < NACT - 2) {
-                ImGui::TextDisabled(T("(cruceta + A)"));
+                ImGui::TextDisabled("%s", T("(cruceta + A)"));
             } else {
                 ImGui::TextDisabled(i == NACT - 2 ? "(L2 + L1)" : "(L2 + R1)");
             }
@@ -2754,7 +2754,7 @@ static void tab_cheats() {
     int rsi = g.run_speed >= 1.75f ? 2 : g.run_speed >= 1.25f ? 1 : 0;
     ImGui::SetNextItemWidth(340 * g_scale);
     if (monado_combo(T("Velocidad al correr"), &rsi, TL(rs_ui, 3).p, 3)) g.run_speed = rs_val[rsi];
-    ImGui::SetItemTooltip(T("Multiplica la velocidad del personaje controlado (también en combate). El juego sigue\n"
+    ImGui::SetItemTooltip("%s", T("Multiplica la velocidad del personaje controlado (también en combate). El juego sigue\n"
                             "resolviendo el suelo y las colisiones; las animaciones mantienen su ritmo original.\n"
                             "También se puede cambiar dentro del juego, en el menú, pestaña Trucos."));
     // [XCDE] Monado II cheats, with the F1 menu's own controls (runtime/ui/cheats_controls.h): Combat, Rewards and
@@ -2992,7 +2992,7 @@ static void tab_mods() {
     for (size_t i = 0; i < g_mods.size(); i++)
         if (g_mods[i].present && !is_icon_mod(g_mods[i].name)) visible.push_back(i);
     if (visible.empty()) {
-        ImGui::TextDisabled(T("No hay mods instalados."));
+        ImGui::TextDisabled("%s", T("No hay mods instalados."));
         return;
     }
     for (size_t vi = 0; vi < visible.size(); vi++) {
@@ -3060,7 +3060,7 @@ static void tab_audio() {
     ImGui::SeparatorText(T("Idioma del juego"));
     ImGui::SetNextItemWidth(260 * g_scale);
     monado_combo(T("Idioma"), &g.lang, TL(k_lang_ui, 10).p, 10);
-    ImGui::TextDisabled(T("Textos del juego. Solo los idiomas que incluya tu copia; si uno falla, vuelve a Inglés."));
+    ImGui::TextDisabled("%s", T("Textos del juego. Solo los idiomas que incluya tu copia; si uno falla, vuelve a Inglés."));
 }
 
 // [XCDE] start-up trace (build/launcher.log) and a visible error instead of a silent exit: a PC where the launcher "did

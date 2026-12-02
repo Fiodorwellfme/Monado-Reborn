@@ -9,6 +9,7 @@
 #include <stdbool.h>
 
 static uint32_t div_up(uint32_t a, uint32_t b) { return (a + b - 1) / b; }
+static uint64_t div_up64(uint64_t a, uint64_t b) { return (a + b - 1) / b; }
 static uint64_t align_up(uint64_t a, uint64_t b) { return (a + b - 1) / b * b; }
 
 uint32_t tegra_default_block_height_log2(uint32_t height_in_blocks) {
@@ -61,7 +62,7 @@ static uint64_t level_size(const TexLayout *t, uint32_t level, LevelLayout *out)
     uint32_t bh = level_block_height(t->block_height_log2, hb);
     uint32_t bd = level_block_depth(t->block_depth_log2, d);
     uint32_t gob_rows = 8u << bh, gob_depth = 1u << bd;
-    uint64_t width_gobs = div_up(wb * t->fmt->bpb, 64);
+    uint64_t width_gobs = div_up64((uint64_t)wb * t->fmt->bpb, 64);
     uint64_t size = width_gobs * 512 * (1u << bh) * (1u << bd) * div_up(hb, gob_rows) * div_up(d, gob_depth);
     if (out) {
         out->w = w; out->h = h; out->d = d;
@@ -100,17 +101,18 @@ uint64_t tegra_total_size(const TexLayout *t) {
 }
 
 // Offset of byte (x bytes, y rows, z slices) within a block-linear surface.
-static inline uint64_t gob_offset(uint32_t xb, uint32_t y, uint32_t z, uint32_t width_gobs, uint32_t bh_log2,
+static inline uint64_t gob_offset(uint64_t xb, uint32_t y, uint32_t z, uint64_t width_gobs, uint32_t bh_log2,
                                   uint32_t bd_log2, uint64_t slice_blocks_rows) {
-    uint32_t gob_x = xb >> 6, gob_y = y >> 3;
+    uint64_t gob_x = xb >> 6;
+    uint32_t gob_y = y >> 3;
     uint32_t block_y = gob_y >> bh_log2, gob_in_block_y = gob_y & ((1u << bh_log2) - 1);
     uint32_t block_z = z >> bd_log2, z_in_block = z & ((1u << bd_log2) - 1);
     uint64_t block_size = 512ull << (bh_log2 + bd_log2);
     uint64_t off = ((uint64_t)block_z * slice_blocks_rows + block_y) * width_gobs * block_size;
-    off += (uint64_t)gob_x * block_size;
+    off += gob_x * block_size;
     off += ((uint64_t)z_in_block << bh_log2 | gob_in_block_y) * 512;
     // within the GOB: 64x8 bytes arranged in 16-byte sectors
-    uint32_t xi = xb & 63, yi = y & 7;
+    uint32_t xi = (uint32_t)(xb & 63), yi = y & 7;
     off += ((xi >> 5) << 8) | ((yi >> 1) << 6) | (((xi >> 4) & 1) << 5) | ((yi & 1) << 4) | (xi & 0x0F);
     return off;
 }
@@ -123,8 +125,8 @@ typedef struct {
 // [XCDE] perf: one GOB row (64 bytes) at a time - its four 16-byte sectors sit at fixed offsets from the GOB's base,
 // so the full address is computed once per 64 bytes instead of per 16 (texture loads were ~280 ms hitches).
 static void copy_rows(const CopyJob *j) {
-    uint32_t row_bytes = j->wb * j->bpb;
-    uint32_t width_gobs = (row_bytes + 63) / 64;
+    uint64_t row_bytes = (uint64_t)j->wb * j->bpb;
+    uint64_t width_gobs = (row_bytes + 63) / 64;
     uint32_t gob_rows = 8u << j->bh_log2;
     uint64_t blocks_rows = (j->hb + gob_rows - 1) / gob_rows;
     for (uint32_t z = 0; z < j->d; z++) {
@@ -133,9 +135,9 @@ static void copy_rows(const CopyJob *j) {
             uint8_t *blk = j->to_linear ? (uint8_t *)j->src : j->dst;
             uint32_t yi = y & 7;
             uint32_t rowpart = ((yi >> 1) << 6) | ((yi & 1) << 4);
-            for (uint32_t x = 0; x < row_bytes; x += 64) {
+            for (uint64_t x = 0; x < row_bytes; x += 64) {
                 uint64_t g = gob_offset(x, y, z, width_gobs, j->bh_log2, j->bd_log2, blocks_rows) - rowpart;  // GOB base
-                uint32_t n = row_bytes - x < 64 ? row_bytes - x : 64;
+                uint32_t n = row_bytes - x < 64 ? (uint32_t)(row_bytes - x) : 64;
                 for (uint32_t s = 0; s < n; s += 16) {
                     uint32_t m = n - s < 16 ? n - s : 16;
                     uint64_t o = g + (((s >> 5) << 8) | rowpart | (((s >> 4) & 1) << 5));
@@ -184,7 +186,7 @@ void tegra_swizzle(const uint8_t *src, uint8_t *dst, uint32_t wb, uint32_t hb, u
 }
 
 double tegra_layout_roughness(const uint8_t *src, uint64_t avail, uint32_t wb, uint32_t hb, uint32_t bpb, uint32_t bh_log2) {
-    uint64_t width_gobs = div_up(wb * bpb, 64), rows = 8ull << bh_log2;
+    uint64_t width_gobs = div_up64((uint64_t)wb * bpb, 64), rows = 8ull << bh_log2;
     uint64_t need = width_gobs * 512 * (1ull << bh_log2) * ((hb + rows - 1) / rows);
     if (need > avail || hb < 2 || !wb || !bpb) return -1;
     uint8_t *lin = malloc((uint64_t)wb * hb * bpb);

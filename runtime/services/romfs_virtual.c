@@ -344,7 +344,7 @@ bool rvfs_init(const char *dir, char *why, size_t why_size) {
     l.dirs = malloc(sizeof *l.dirs * 64), l.cd = 64;
     l.dirs[l.nd++] = root;
     flatten(root, &l);
-    if (!l.nf) { snprintf(why, why_size, "no files in %s", dir); return false; }
+    if (!l.nf) { free(l.dirs); free(l.files); snprintf(why, why_size, "no files in %s", dir); return false; }
 
     uint32_t dsize = 0, fsize = 0;
     for (int i = 0; i < l.nd; i++) l.dirs[i]->off = dsize, dsize += 0x18 + align4((uint32_t)strlen(l.dirs[i]->name));

@@ -22,10 +22,13 @@ static void put32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2]
 static uint8_t *read_file(const char *path, size_t *len) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
-    *len = (size_t)ftell(f);
-    fseek(f, 0, SEEK_SET);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long sz = ftell(f);
+    if (sz < 0) { fclose(f); return NULL; }
+    *len = (size_t)sz;
+    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
     uint8_t *p = malloc(*len + 4);
+    if (!p) { fclose(f); return NULL; }
     if (fread(p, 1, *len, f) != *len) { free(p); p = NULL; }
     fclose(f);
     return p;

@@ -63,12 +63,17 @@ void rt_logf(const char *fmt, ...) { (void)fmt; }
 void diag_unimplemented(const char *kind, const char *fmt, ...) { (void)kind; (void)fmt; }
 void plat_will_write(uint64_t addr, uint64_t size) { (void)addr; (void)size; }
 
-static int qs_flush_fail, qs_committed_calls;
+static int qs_flush_fail, qs_committed_calls, qs_stage_calls, qs_prepare_track;
 int quickstep_save_prepare(const char *root, const char *path, const void *payload, int64_t offset, int64_t bytes,
                            QuickstepSaveWrite *plan) {
-    (void)root; (void)path; (void)payload; (void)offset; (void)bytes; (void)plan; return 0;
+    (void)root; (void)path; (void)payload; (void)offset; (void)bytes;
+    memset(plan, 0, sizeof *plan);
+    if (qs_prepare_track) plan->tracked = true;
+    return 0;
 }
-int quickstep_save_stage(const char *root, const QuickstepSaveWrite *plan) { (void)root; (void)plan; return 0; }
+int quickstep_save_stage(const char *root, const QuickstepSaveWrite *plan) {
+    (void)root; (void)plan; qs_stage_calls++; return 0;
+}
 int quickstep_save_flush(const char *root) {
     (void)root;
     if (qs_flush_fail) { errno = ENOSPC; return -1; }
@@ -296,6 +301,72 @@ static void test_journal_commit(void) {
     g_journals[1].dirty = false;
     CHECK(journal_touch(1) == -1);
     CHECK(!g_journals[1].dirty);
+
+    // A leftover .journal.dead (crash mid-cleanup) must be deleted at mount without overwriting root.
+    reset_tree();
+    g_njournals = 0;
+    char dead[1200];
+    snprintf(dead, sizeof dead, "%s.journal.dead", root);
+    path_join(file, sizeof file, root, "live.bin");
+    CHECK(write_text(file, "new") == 0);
+    CHECK(xcde_utf8_mkdir(dead) == 0);
+    path_join(file, sizeof file, dead, "stale.bin");
+    CHECK(write_text(file, "old") == 0);
+    CHECK(journal_mount(root) == 0);
+    CHECK(!exists(dead));
+    path_join(file, sizeof file, root, "live.bin");
+    CHECK(read_text(file, text, sizeof text) == 0 && !strcmp(text, "new"));
+}
+
+static void test_save_write_and_unjournaled_commit(void) {
+    char p[1200];
+    reset_tree();
+    // A failed save write must not stage Quick Step metadata; a succeeding write does.
+    path_join(p, sizeof p, root, "save.bin");
+    int fd = open(p, O_CREAT | O_TRUNC | O_RDWR, 0644);
+    CHECK(fd >= 0);
+    HostFile hf = {0};
+    hf.fd = fd;
+    strlcpy(hf.path, p, sizeof hf.path);
+    strlcpy(hf.root, root, sizeof hf.root);
+    hf.save = true;
+    hf.journal = -1;
+    Service fsvc = {.name = "IFile", .state = &hf};
+    char buf[] = "abc";
+    uint8_t wdata[32] = {0};
+    *(int64_t *)(wdata + 8) = 0;
+    *(int64_t *)(wdata + 16) = 3;
+    IpcReq wreq = {.cmd = 1, .data = wdata};
+    wreq.a[0] = (IpcBuf){(uint64_t)(uintptr_t)buf, 3};
+    wreq.na = 1;
+    IpcResp wresp = {0};
+    qs_prepare_track = 1;
+    qs_stage_calls = 0;
+    mock_write_mode = MOCK_FAIL;
+    file(&fsvc, &wreq, &wresp);
+    mock_write_mode = MOCK_NORMAL;
+    CHECK(wresp.result != 0);
+    CHECK(qs_stage_calls == 0);
+
+    memset(&wresp, 0, sizeof wresp);
+    file(&fsvc, &wreq, &wresp);
+    CHECK(wresp.result == 0);
+    CHECK(qs_stage_calls == 1);
+    qs_prepare_track = 0;
+    close(fd);
+
+    // An unjournaled save mount (e.g. XCDE_SAVE_JOURNAL_OFF) still flushes and clears Quick Step metadata on Commit.
+    HostFs hfs = {0};
+    strlcpy(hfs.root, root, sizeof hfs.root);
+    hfs.save = true;
+    hfs.journal = -1;
+    Service fssvc = {.name = "IFileSystem", .state = &hfs};
+    IpcReq creq = {.cmd = 10};
+    IpcResp cresp = {0};
+    qs_committed_calls = 0;
+    filesystem(&fssvc, &creq, &cresp);
+    CHECK(cresp.result == 0);
+    CHECK(qs_committed_calls == 1);
 }
 
 int main(void) {
@@ -303,6 +374,7 @@ int main(void) {
     test_pwrite_all();
     test_file_write();
     test_journal_commit();
+    test_save_write_and_unjournaled_commit();
     rm_rf(base, false);
     printf(fails ? "FAILED (%d)\n" : "OK\n", fails);
     return fails ? 1 : 0;

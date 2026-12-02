@@ -242,7 +242,7 @@ static void scan_spch(const uint8_t *d, size_t n, size_t b) {
     size_t nnamed = ctl_of && mask_of ? spch_inputs(d, n, b, ctl_of, mask_of, MAXP) : 0, ni = 0;
     size_t code = b + rd32(d + b + 0x20), code_end = code + rd32(d + b + 0x24);
     size_t ctl = b + rd32(d + b + 0x28), ctl_end = ctl + rd32(d + b + 0x2C);
-    if (code_end > n || ctl_end > n || code_end < code || ctl_end < ctl) return;
+    if (code_end > n || ctl_end > n || code_end < code || ctl_end < ctl) { free(ctl_of); free(mask_of); return; }
     size_t pos = code;
     uint32_t last_vs = UINT32_MAX;  // a vertex shader waiting for its fragment shader
     for (size_t c = ctl; c + 0x710 <= ctl_end; c += 4) {
