@@ -408,7 +408,6 @@ static void create_device(void) {
             }
         }
     }
-    free(ep);
 
     // features the backend relies on (all present on current desktop drivers)
     VkPhysicalDeviceRobustness2FeaturesEXT r2have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
@@ -473,6 +472,8 @@ static void create_device(void) {
         g_vk.feedback_local_read = local_read.dynamicRenderingLocalRead == VK_TRUE;
         if (g_vk.feedback_local_read) ext[n_ext++] = VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME;
     }
+    free(ep);
+    LOG("[vk] dynamic rendering local read: %s\n", g_vk.feedback_local_read ? "on" : "not available");
     local_read.pNext = NULL;
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3_en = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT,

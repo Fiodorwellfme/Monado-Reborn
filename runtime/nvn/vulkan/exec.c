@@ -7713,16 +7713,26 @@ static bool gmem_import(uint64_t size) {
     return true;
 }
 
+#define CW_SLACK (48ull << 20)  // (the top of the heap import, past the game's heap: 3 frames x 16 MB of snapshots)
 static uint64_t gmem_tried;  // heap size the import was last attempted for (gmem_info imports / re-imports)
 
 static VkDescriptorBufferInfo gmem_info(void) {
     static int off = -1;
     if (off < 0) off = getenv("LARECOMP_VK_NO_GMEM") != NULL || (!g_vk.host_import && !g_vk.dmabuf_import);  // [XCDE] T-LINUX-GTT
-    uint64_t want = (kernel_heap_size() + 0xFFFF) & ~0xFFFFull;
-    if (want > HEAP_MAX) want = HEAP_MAX;
-    if (!off && want > gmem_size && !gmem_import(want)) {
-        LOG("[vk] guest heap import failed (%llu MB): using staging for shader global memory\n", (unsigned long long)(want >> 20));
-        off = 1;
+    uint64_t base_want = (kernel_heap_size() + 0xFFFF) & ~0xFFFFull;
+    if (base_want > HEAP_MAX) base_want = HEAP_MAX;
+    uint64_t want = base_want;
+    // [XCDE] Reserve CW_SLACK above the guest heap so hoisted GPU skinning writers (gw_draw) have a snapshot area
+    // on host-pointer import platforms (Windows), matching Linux dma-buf (which imports the full HEAP_MAX).
+    if (base_want && base_want <= HEAP_MAX - CW_SLACK) want = base_want + CW_SLACK;
+    if (!off && want > gmem_size) {
+        if (want > base_want) plat_commit(HEAP_BASE + base_want, want - base_want);
+        if (!gmem_import(want)) {
+            if (want == base_want || base_want <= gmem_size || !gmem_import(base_want)) {
+                LOG("[vk] guest heap import failed (%llu MB): using staging for shader global memory\n", (unsigned long long)(base_want >> 20));
+                off = 1;
+            }
+        }
     }
     // [PERF-V5] a descriptor range above maxStorageBufferRange is invalid (Intel HD: 1 GiB): bind the first window only.
     if (gmem_buf) return (VkDescriptorBufferInfo){gmem_buf, 0, gmem_size > g_vk.props.limits.maxStorageBufferRange ? g_vk.props.limits.maxStorageBufferRange : gmem_size};
@@ -8687,7 +8697,6 @@ static uint64_t g_direct_limit;  // (declared again below with its note)
 typedef struct { uint64_t base, size, slot; } CwOverride;  // guest range [base, base + size) is read at slot
 #define CW_NOVR 128
 #define CW_NPEND 64
-#define CW_SLACK (48ull << 20)  // (the top of the heap import, past the game's heap: 3 frames x 16 MB of snapshots)
 static CwOverride cw_ovr[CW_NOVR];
 static int cw_novr;
 static struct { uint64_t lo, hi; } cw_pend[CW_NPEND];

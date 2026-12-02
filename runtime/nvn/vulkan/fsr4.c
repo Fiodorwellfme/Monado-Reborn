@@ -51,7 +51,11 @@ static bool fsr4_beside_exe(char *path, size_t n, const char *leaf) {
 }
 #endif
 
-#define FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK 0x0000003u
+// [XCDE] FidelityFX SDK 2.4 moved the Vulkan backend descriptor to FFX_API_MAKE_BACKEND_SUB_ID(FFX_API_BACKEND_ID_VK, 3).
+// The old 0x3 value is kept only for FSR 3.1.x ("_DEPRECATED" in ffx_api_vk.h); the FSR 4 provider refuses it with
+// FFX_API_RETURN_NO_PROVIDER. Try the new type first and fall back to the old one for older libraries.
+#define FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK 0x01000003u
+#define FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_DEPRECATED 0x0000003u
 #ifndef FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION
 #define FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION (1u << 11)
 #endif
@@ -241,6 +245,12 @@ bool fsr4_record(const MonadoFsr4Frame *f) {
         };
         ffxContext fresh = NULL;
         ffxReturnCode_t rc = ffx4_create(&fresh, &cd.header, NULL);
+        if (rc != FFX_API_RETURN_OK || !fresh) {
+            LOG("[fsr4] ffxCreateContext rc=%u with the SDK 2.4 VK backend type; retrying with the deprecated type\n", rc);
+            be.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_DEPRECATED;
+            fresh = NULL;
+            rc = ffx4_create(&fresh, &cd.header, NULL);
+        }
         if (rc != FFX_API_RETURN_OK || !fresh) {
             LOG("[fsr4] ffxCreateContext failed: %u\n", rc);
             load_state = -1;
