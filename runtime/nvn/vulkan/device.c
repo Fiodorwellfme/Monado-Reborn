@@ -59,20 +59,42 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBi
     return VK_FALSE;
 }
 
+static bool instance_has_ext(const char *name) {
+    uint32_t n = 0;
+    if (vkEnumerateInstanceExtensionProperties(NULL, &n, NULL) != VK_SUCCESS) return false;
+    VkExtensionProperties *p = n ? calloc(n, sizeof *p) : NULL;
+    if (n && !p) return false;
+    bool found = false;
+    if (vkEnumerateInstanceExtensionProperties(NULL, &n, p) == VK_SUCCESS)
+        for (uint32_t i = 0; i < n; i++) found |= !strcmp(p[i].extensionName, name);
+    free(p);
+    return found;
+}
+
 // LARECOMP_VK_VALIDATION=1: Khronos validation layer (MSYS2 package vulkan-validation-layers)
 static void create_instance(void) {
     Uint32 n_sdl = 0;
     const char *const *sdl_ext = SDL_Vulkan_GetInstanceExtensions(&n_sdl);
-    const char *ext[16];
+    const char *ext[32];
     uint32_t n_ext = 0;
-    for (Uint32 i = 0; i < n_sdl && n_ext < 14; i++) ext[n_ext++] = sdl_ext[i];
+    for (Uint32 i = 0; i < n_sdl && n_ext < 28; i++) ext[n_ext++] = sdl_ext[i];
     bool validate = getenv("LARECOMP_VK_VALIDATION") != NULL;
-    if (validate) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+    if (validate && n_ext < 32) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+    const char *hdr = getenv("XCDE_HDR_OUTPUT");
+    if (hdr) g_settings.hdr_enabled = atoi(hdr) != 0;
+    g_vk.hdr_requested = g_settings.hdr_enabled && !getenv("XCDE_PRECOMPILING");
+    if (instance_has_ext(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME) && n_ext < 32) {
+        bool already_enabled = false;
+        for (uint32_t i = 0; i < n_ext; i++)
+            already_enabled |= !strcmp(ext[i], VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+        if (!already_enabled) ext[n_ext++] = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
+        g_vk.hdr_colorspace = true;
+    }
     {   // [XCDE] DLSS (dlss.cpp): Streamline's instance extensions
         extern int dlss_instance_exts(const char **out, int max);
         const char *dx[8];
         int nd = dlss_instance_exts(dx, 8);
-        for (int i = 0; i < nd && n_ext < 16; i++) {
+        for (int i = 0; i < nd && n_ext < 32; i++) {
             bool dup = false;
             for (uint32_t j = 0; j < n_ext; j++) dup |= !strcmp(ext[j], dx[i]);
             if (!dup) ext[n_ext++] = dx[i];
@@ -95,7 +117,7 @@ static void create_instance(void) {
         // Retry without validation, but remove debug-utils by name. DLSS may append its
         // instance extensions after it; decrementing the count drops the last DLSS extension.
         LOG("[vk] validation instance creation failed (%d); retrying without validation\n", r);
-        const char *retry_ext[16];
+        const char *retry_ext[32];
         uint32_t retry_n = 0;
         for (uint32_t i = 0; i < n_ext; i++)
             if (strcmp(ext[i], VK_EXT_DEBUG_UTILS_EXTENSION_NAME) != 0) retry_ext[retry_n++] = ext[i];
@@ -895,13 +917,29 @@ static void create_swapchain(void) {
     if (!ext.width || !ext.height) return;  // minimised
     uint32_t nf = 0;
     vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, g_vk.surface, &nf, NULL);
-    VkSurfaceFormatKHR fmts[64];
-    if (nf > 64) nf = 64;
+    // Read the whole list: RADV on KDE Wayland reports 90 formats, with every HDR10 / ST2084 entry past index 63, so a
+    // fixed 64-entry array never saw them and HDR always fell back to SDR.
+    VkSurfaceFormatKHR *fmts = nf ? calloc(nf, sizeof *fmts) : NULL;
+    if (!fmts) { LOG("[vk] no surface formats (%u)\n", nf); return; }
     vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, g_vk.surface, &nf, fmts);
-    // scanout shows the bytes the game wrote (see the raw views in the present pass): a UNORM swapchain like Metal's
+    // SDR scanout shows the bytes the game wrote (see the raw views in the present pass): a UNORM swapchain like Metal's
     VkSurfaceFormatKHR sf = fmts[0];
+    bool hdr_output = false;
+    if (g_vk.hdr_requested && g_vk.hdr_colorspace) {
+        for (uint32_t i = 0; i < nf; i++) {
+            if (fmts[i].colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT &&
+                (fmts[i].format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || fmts[i].format == VK_FORMAT_UNDEFINED)) {
+                sf = fmts[i];
+                if (sf.format == VK_FORMAT_UNDEFINED) sf.format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+                hdr_output = true;
+                break;
+            }
+        }
+    }
+    if (!hdr_output)
     for (uint32_t i = 0; i < nf; i++)
         if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; break; }
+    free(fmts);
     uint32_t count = caps.minImageCount + 1;
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
     if (count > 8) count = 8;
@@ -925,6 +963,13 @@ static void create_swapchain(void) {
         tmp_fg_install(&g_vk.swapchain, &ci, &sc_create, &sc_destroy, &sc_images, &sc_acquire, &sc_present);
     }
     g_vk.sc_format = sf.format;
+    g_vk.sc_color_space = sf.colorSpace;
+    g_vk.hdr_output = hdr_output;
+    if (g_vk.hdr_requested) {
+        LOG("[hdr] %s: surface format %d color space %d\n",
+            hdr_output ? "HDR10 output active" : "HDR10 surface unavailable; SDR fallback",
+            sf.format, sf.colorSpace);
+    }
     g_vk.sc_extent = ext;
     // [XCDE] v12: the wide-box UV remap (uvb, translate.c) can only matter when the window is not 16:9.
     // Set here, right after the swapchain is (re)created; shaders compiled earlier keep true by default.
@@ -1085,6 +1130,34 @@ static void save_window_image(VkCommandBuffer cb, VkSpan *out) {
 }
 
 static bool g_repeat_present_active;
+static float pq_to_nits(float v) {
+    const float m1 = 0.1593017578125f, m2 = 78.84375f, c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
+    float p = powf(fmaxf(v, 0.0f), 1.0f / m2);
+    float d = c2 - c3 * p;
+    return d > 0.0f ? 10000.0f * powf(fmaxf(p - c1, 0.0f) / d, 1.0f / m1) : 10000.0f;
+}
+static uint8_t sdr_byte(float v) {
+    v = fminf(fmaxf(v, 0.0f), 1.0f);
+    float e = v <= 0.0031308f ? 12.92f * v : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
+    return (uint8_t)lrintf(e * 255.0f);
+}
+static void hdr10_readback_to_sdr(uint8_t *px, uint64_t count) {
+    uint32_t *packed = (uint32_t *)px;
+    for (uint64_t i = 0; i < count; i++) {
+        uint32_t w = packed[i];
+        float r = pq_to_nits((w & 1023u) / 1023.0f);
+        float g = pq_to_nits(((w >> 10) & 1023u) / 1023.0f);
+        float b = pq_to_nits(((w >> 20) & 1023u) / 1023.0f);
+        float rr = (1.660491f * r - 0.587641f * g - 0.072850f * b) / 203.0f;
+        float gg = (-0.124550f * r + 1.132900f * g - 0.008349f * b) / 203.0f;
+        float bb = (-0.018151f * r - 0.100579f * g + 1.118730f * b) / 203.0f;
+        px[i * 4 + 0] = sdr_byte(rr);
+        px[i * 4 + 1] = sdr_byte(gg);
+        px[i * 4 + 2] = sdr_byte(bb);
+        px[i * 4 + 3] = 255;
+    }
+}
+
 // End rendering into the window image and present it. shot_path: also save the window image as PNG.
 void vk_frame_end(const char *shot_path) {
     if (!cur_frame.ok) return;
@@ -1122,9 +1195,13 @@ void vk_frame_end(const char *shot_path) {
         vk_wait_seq(seq);
         uint32_t w = shot_w, h = shot_h;
         uint8_t *px = shot.ptr;
-        bool bgr = shot_format == VK_FORMAT_B8G8R8A8_UNORM || shot_format == VK_FORMAT_B8G8R8A8_SRGB;
-        for (uint64_t i = 0; bgr && i < (uint64_t)w * h; i++) { uint8_t t = px[i * 4]; px[i * 4] = px[i * 4 + 2]; px[i * 4 + 2] = t; }
-        for (uint64_t i = 0; i < (uint64_t)w * h; i++) px[i * 4 + 3] = 255;
+        if (shot_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32) {
+            hdr10_readback_to_sdr(px, (uint64_t)w * h);
+        } else {
+            bool bgr = shot_format == VK_FORMAT_B8G8R8A8_UNORM || shot_format == VK_FORMAT_B8G8R8A8_SRGB;
+            for (uint64_t i = 0; bgr && i < (uint64_t)w * h; i++) { uint8_t t = px[i * 4]; px[i * 4] = px[i * 4 + 2]; px[i * 4 + 2] = t; }
+            for (uint64_t i = 0; i < (uint64_t)w * h; i++) px[i * 4 + 3] = 255;
+        }
         if (diag_hash_wanted()) diag_frame_hash(diag_frame() + 1, px, w, h);
         { extern void diag_flicker_check(uint64_t, const uint8_t *, uint32_t, uint32_t, void (*)(const char *, const uint8_t *, uint32_t, uint32_t));
           if (diag_flicker_wanted()) diag_flicker_check(diag_frame() + 1, px, w, h, vk_save_png); }
@@ -1141,7 +1218,8 @@ void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) 
 
 // ================================================================== game presentation (metal.m backend_present)
 // Draws the game's image into the window with the widescreen crop, then the overlay menu.
-extern void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8]);
+extern void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8],
+                            unsigned fsr_w, unsigned fsr_h);
 void renderer_submit(void);
 void renderer_set_scale(float sx, float sy);
 uint64_t renderer_present_count(void);
@@ -1149,6 +1227,15 @@ void renderer_save_texture_tex(TexBackend *b, const char *path);
 
 static uint64_t frames, total_frames, g_frame_counter;
 uint64_t renderer_present_count(void) { return total_frames; }
+
+// Renderer frame numbers, before the corresponding present increments the counter.
+static uint64_t hdr_input_pair_start = UINT64_MAX;
+int vk_hdr_input_pair_mode(void) {
+    if (total_frames == hdr_input_pair_start && hdr_input_pair_start != UINT64_MAX) return 1;
+    if (hdr_input_pair_start != UINT64_MAX && total_frames == hdr_input_pair_start + 1) return 0;
+    return -1;
+}
+
 uint64_t vk_frame_counter(void) { return g_frame_counter; }
 static float g_shot_crop[4] = {0, 0, 1, 1};
 static double last_fps_time;
@@ -1558,6 +1645,14 @@ void backend_present(NvnTexture *t) {
     bool shot = win_shot && (long)total_frames + 1 == win_shot;
     { extern void xcde_graphics_debug_frame(uint64_t); xcde_graphics_debug_frame(total_frames + 1); }  // [XCDE] XCDE_GRAPHICS_LIVE
     const char *xshot = diag_shot_path(total_frames + 1);
+    int pair_mode = vk_hdr_input_pair_mode();
+    char pair_shot[128];
+    if (pair_mode >= 0) {
+        snprintf(pair_shot, sizeof pair_shot, "build/float_input_%llu_%s_%s.png",
+                 (unsigned long long)total_frames, g_vk.hdr_output ? "hdr" : "sdr",
+                 pair_mode ? "fp16" : "packed");
+        xshot = pair_shot;
+    }
     extern bool diag_flicker_wanted(void);
     bool want_window = !headless || shot || xshot || diag_hash_wanted() || diag_flicker_wanted();
     bool have = want_window && vk_frame_begin(black);
@@ -1569,6 +1664,8 @@ void backend_present(NvnTexture *t) {
     double vx = 0, vy = 0, vw = 0, vh = 0;  // the game image's placement in the window
     float crop[4] = {0, 0, 1, 1};           // uv origin and size
     bool aspect_changed = false;
+    unsigned fsr_w = 0, fsr_h = 0;
+    static unsigned previous_fsr_w, previous_fsr_h;
     if (have || !want_window) {  // (headless frames still advance the scale state as a presented one would)
         double dw = g_vk.sc_extent.width, dh = g_vk.sc_extent.height;
         double ratio = dw / dh;
@@ -1604,10 +1701,17 @@ void backend_present(NvnTexture *t) {
         output_scale(dw, dh, probe && scene, SDL_GetTicksNS() / 1e9, vk_native_gpu_ms(), &os);
         double sx = os.sx, sy = os.sy, shape = os.shape;
         vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh;
+        fsr_w = os.fsr_w;
+        fsr_h = os.fsr_h;
         float next_aspect = probe && scene && shape != 1.0 ? (float)(shape * (16.0 / 9.0)) : 0;
         aspect_changed = old_aspect != next_aspect;
         if (aspect_changed) {
-            // This image was rendered before the next scale took effect. Fit its previous shape.
+            // This image was rendered before the next scale took effect. Use its previous shape
+            // for both the fixed FSR target and the presentation rectangle.
+            if (fsr_w && previous_fsr_w) {
+                fsr_w = previous_fsr_w;
+                fsr_h = previous_fsr_h;
+            }
             double rendered_aspect = old_aspect > 0 ? old_aspect : 16.0 / 9.0;
             vw = fmin(dw, dh * rendered_aspect);
             vh = vw / rendered_aspect;
@@ -1615,6 +1719,8 @@ void backend_present(NvnTexture *t) {
             vy = (dh - vh) * 0.5;
             LOG("[aspect] next scene aspect %.4f (0 = original)\n", next_aspect);
         }
+        previous_fsr_w = os.fsr_w;
+        previous_fsr_h = os.fsr_h;
         renderer_set_scale((float)sx, (float)sy);
         if (aspect_changed) atomic_store(&aspect_for_render, next_aspect);
         if (probe != was_probing) atomic_store(&aspect_probe, probe);
@@ -1639,7 +1745,7 @@ void backend_present(NvnTexture *t) {
                 vh = fh;
             }
         }
-        vk_present_draw(cb, b, (float)vx, (float)vy, (float)vw, (float)vh, pv);
+        vk_present_draw(cb, b, (float)vx, (float)vy, (float)vw, (float)vh, pv, fsr_w, fsr_h);
         static long menu_at = -1;
         if (menu_at < 0) menu_at = getenv("LARECOMP_MENU_AT") ? atol(getenv("LARECOMP_MENU_AT")) : 0;
         if (menu_at && (long)total_frames + 1 == menu_at) { extern void menu_test_open(void); menu_test_open(); }
@@ -1649,7 +1755,7 @@ void backend_present(NvnTexture *t) {
         vk_gp_mark(cb, "post: imgui");
         menu_render((void *)cb, g_vk.sc_extent.width, g_vk.sc_extent.height);
         vk_gp_mark(cb, "(frame end)");
-        vk_frame_end(shot ? "build/window.png" : xshot);
+        vk_frame_end(shot && pair_mode < 0 ? "build/window.png" : xshot);
         {   // XCDE_PRESENT_STATS=1: game frame intervals (first present of each), every 120 frames
             static int on = -1;
             if (on < 0) on = getenv("XCDE_PRESENT_STATS") != NULL;
@@ -1691,7 +1797,14 @@ void backend_present(NvnTexture *t) {
         vk_frame_maintenance();
     }
     extern void vk_prof_frame(uint64_t frame, uint64_t present_ns);
-    if (aspect_changed) tmp_reset_history();
+    // Complete all presents of the old frame before changing its output encoding.
+    bool hdr_requested = g_settings.hdr_enabled && !getenv("XCDE_PRECOMPILING");
+    bool previous_hdr_output = g_vk.hdr_output;
+    if (hdr_requested != g_vk.hdr_requested) {
+        g_vk.hdr_requested = hdr_requested;
+        recreate_swapchain();
+    }
+    if (aspect_changed || previous_hdr_output != g_vk.hdr_output) tmp_reset_history();
     vk_prof_frame(total_frames, SDL_GetTicksNS() - t0);
     xcde_native_interval(total_frames,SDL_GetTicksNS(),g_vk.props.deviceName,g_vk.props.driverVersion,xshot!=NULL || shot);
     vk_metrics_frame(total_frames, SDL_GetTicksNS(), SDL_GetTicksNS()-t0);
@@ -1724,7 +1837,25 @@ void backend_present(NvnTexture *t) {
     static long debug_at = -1;
     if (debug_at < 0) { const char *e = getenv("LARECOMP_DEBUG_FRAME"); debug_at = e ? atol(e) : 0; }
     extern volatile int g_debug_frame_request;
-    if (g_debug_frame_request) { g_debug_frame_request = 0; debug_at = (long)total_frames + 1; }
+    if (g_debug_frame_request) {
+        g_debug_frame_request = 0;
+        const char *pair = getenv("XCDE_HDR_FLOAT_INPUT_AB");
+        if (pair && atoi(pair) != 0) {
+            extern volatile int g_hdr_raw_frame_request;
+            g_hdr_raw_frame_request = 0;
+            if (vk_hdr_input_pair_mode() < 0 &&
+                (hdr_input_pair_start == UINT64_MAX || total_frames > hdr_input_pair_start + 1)) {
+                hdr_input_pair_start = total_frames + 1;
+                LOG("[float-input A/B] queued consecutive frames %llu (FP16), %llu (packed)\n",
+                    (unsigned long long)hdr_input_pair_start,
+                    (unsigned long long)(hdr_input_pair_start + 1));
+            }
+        } else debug_at = (long)total_frames + 1;
+    }
+    if (pair_mode != vk_hdr_input_pair_mode()) {
+        extern void vk_hdr_input_refresh_format(void);
+        vk_hdr_input_refresh_format();
+    }
     // LARECOMP_DEBUG_FRAMES=<n> (with LARECOMP_DEBUG_FRAME / F9): dump n consecutive frames (build/pass_<frame>_NNN.png)
     static long debug_n = -1;
     if (debug_n < 0) { const char *e = getenv("LARECOMP_DEBUG_FRAMES"); debug_n = e && atol(e) > 1 ? atol(e) : 1; }

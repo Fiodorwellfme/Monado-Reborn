@@ -26,6 +26,15 @@ static pthread_mutex_t system_lock = PTHREAD_MUTEX_INITIALIZER;
 static SystemExitBinding *bindings;
 static SystemExitStrings *text;
 
+bool xcde_system_menu_active(void) {
+    pthread_mutex_lock(&system_lock);
+    bool active = false;
+    for (SystemExitBinding *b = bindings; b && !active; b = b->next)
+        active = b->live;
+    pthread_mutex_unlock(&system_lock);
+    return active;
+}
+
 static bool range(uint64_t address, uint64_t bytes) {
     return address >= GUEST_LO && address < GUEST_HI && bytes <= GUEST_HI - address;
 }

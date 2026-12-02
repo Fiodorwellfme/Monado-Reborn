@@ -22,6 +22,8 @@ const char *const g_language_names[N_LANGUAGES] = {"Auto", "Japanese", "English"
                                                    "Chinese", "Korean", "Dutch", "Portuguese", "Russian",
                                                    "Chinese (Simplified)", "Chinese (Traditional)"};
 Settings g_settings = {.fps = 30, .fps_overlay = true, .upscaler_auto = true, .volume = 1.0f, .display_index = -1, .hotkey_menu = XCDE_KEY_F1, .menu_pad_combo = true, .hotkey_party = XCDE_KEY_F2, .hotkey_screenshot = XCDE_KEY_F12, .hotkey_hud = XCDE_KEY_F4, .movie_audio = true, .res_mode = RES_MATCH, .upscaler = UPSCALE_FSR1, .upscale_quality = UQ_QUALITY, .upscale_sharpness = -1.0f, .game_blur = false, .taa_off = true, .vsync = true, .ui_lang = 1, .gpu_index = -1, .gpu_profile = GPU_PROFILE_AUTO, .gpu_gpl = GPU_GPL_AUTO, .occlusion = OCCL_AUTO, .gpu_memory_budget = true, .input_rumble = true, .grass_lod = GRASS_DEFAULT, .run_speed = 1.0f, .ui_scale = 100,
+    .hdr_tonemapper = 1, .hdr_saturation_percent = 100, .hdr_gamma_percent = 120,
+    .hdr_peak_nits = 1000, .hdr_ui_nits = 250, .hdr_paper_white_nits = 350,
     .cheat_damage_dealt_percent = 100, .cheat_damage_received_percent = 100, .cheat_exp_percent = 100, .cheat_ap_percent = 100,
     .cheat_sp_percent = 100, .cheat_gold_percent = 100, .cheat_enemy_health_percent = 100, .save_slots_99 = true,
     .graphics = {.value = {[GFX_SHADOW_MASK] = 1, [GFX_MOTION_BLUR] = 1}}};
@@ -243,6 +245,14 @@ void settings_load(void) {
         else if (!strcmp(k, "game_blur")) g_settings.game_blur = atoi(v) != 0;
         else if (!strcmp(k, "taa")) g_settings.taa_off = atoi(v) == 0;  // [XCDE] taa = 0 removes the game's temporal AA only
         else if (!strcmp(k, "vsync")) g_settings.vsync = atoi(v) != 0;
+        else if (!strcmp(k, "hdr_enabled")) g_settings.hdr_enabled = atoi(v) != 0;
+        else if (!strcmp(k, "hdr_tonemapper")) g_settings.hdr_tonemapper = atoi(v) == 1;
+        else if (!strcmp(k, "hdr_gamma_percent")) { int n = atoi(v); g_settings.hdr_gamma_percent = n < 50 ? 50 : n > 200 ? 200 : n; }
+        else if (!strcmp(k, "hdr_saturation_percent")) { int n = atoi(v); g_settings.hdr_saturation_percent = n < 0 ? 0 : n > 200 ? 200 : n; }
+        else if (!strcmp(k, "hdr_peak_nits")) { int n = atoi(v); g_settings.hdr_peak_nits = n < 400 ? 400 : n > 4000 ? 4000 : n; }
+        else if (!strcmp(k, "hdr_ui_nits")) { int n = atoi(v); g_settings.hdr_ui_nits = n < 80 ? 80 : n > 500 ? 500 : n; }
+        else if (!strcmp(k, "hdr_visions_paper_white")) g_settings.hdr_visions_paper_white = atoi(v) != 0;
+        else if (!strcmp(k, "hdr_paper_white_nits")) { int n = atoi(v); g_settings.hdr_paper_white_nits = n < 80 ? 80 : n > 500 ? 500 : n; }
         else if (!strcmp(k, "launcher_lang")) g_settings.ui_lang = !strcmp(v, "es") ? 0 : 1;
         else if (!strcmp(k, "skip_launcher")) g_settings.skip_launcher = atoi(v) != 0 || !strcmp(v, "true");
         else if (!strcmp(k, "stick_deadzone")) { int d = atoi(v); g_settings.stick_deadzone = d < 0 ? 0 : d > 30 ? 30 : d; }
@@ -299,6 +309,14 @@ void settings_load(void) {
     if (g_window_h < 180) g_window_h = 180;
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
+    if (g_settings.hdr_peak_nits < 400) g_settings.hdr_peak_nits = 400;
+    if (g_settings.hdr_peak_nits > 4000) g_settings.hdr_peak_nits = 4000;
+    if (g_settings.hdr_ui_nits < 80) g_settings.hdr_ui_nits = 80;
+    if (g_settings.hdr_ui_nits > 500) g_settings.hdr_ui_nits = 500;
+    if (g_settings.hdr_paper_white_nits < 80) g_settings.hdr_paper_white_nits = 80;
+    if (g_settings.hdr_paper_white_nits > 500) g_settings.hdr_paper_white_nits = 500;
+    if (g_settings.hdr_peak_nits < g_settings.hdr_paper_white_nits)
+        g_settings.hdr_peak_nits = g_settings.hdr_paper_white_nits;
     if (g_settings.dynamic_min_height < 0) g_settings.dynamic_min_height = 0;
     if (g_settings.dynamic_max_height < 0) g_settings.dynamic_max_height = 0;
     if (g_settings.dynamic_min_height > 4320) g_settings.dynamic_min_height = 4320;
@@ -330,6 +348,13 @@ void settings_save(void) {
     fprintf(f, "game_blur = %d\n", g_settings.game_blur);
     fprintf(f, "taa = %d\n", !g_settings.taa_off);
     fprintf(f, "vsync = %d\n", g_settings.vsync);
+    fprintf(f, "hdr_enabled = %d\nhdr_tonemapper = %d\n",
+            g_settings.hdr_enabled, g_settings.hdr_tonemapper);
+    fprintf(f, "hdr_saturation_percent = %d\nhdr_gamma_percent = %d\n",
+            g_settings.hdr_saturation_percent, g_settings.hdr_gamma_percent);
+    fprintf(f, "hdr_peak_nits = %d\nhdr_ui_nits = %d\nhdr_paper_white_nits = %d\n",
+            g_settings.hdr_peak_nits, g_settings.hdr_ui_nits, g_settings.hdr_paper_white_nits);
+    fprintf(f, "hdr_visions_paper_white = %d\n", g_settings.hdr_visions_paper_white);
     fprintf(f, "stick_deadzone = %d\n", g_settings.stick_deadzone);
     fprintf(f, "launcher_lang = %s\n", g_settings.ui_lang ? "en" : "es");  // (the launcher's key: kept when the game saves)
     fprintf(f, "skip_launcher = %d\n", g_settings.skip_launcher);
