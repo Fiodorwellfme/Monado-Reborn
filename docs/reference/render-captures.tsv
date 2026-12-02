@@ -1,0 +1,25 @@
+capture	record	name	log_line	entry_pass_or_image_number	draw_in_capture	image_path	image_size	vs_guest_address	fs_guest_address	vs_content_hash	fs_content_hash	fs_trace_hash	indexed	mode	count	instances	fragment_textures
+HDR Vision exit	Draw	Vision white fade	1127885	9808		pass_9808.png	1280x720	72d7bbc700	72d7bbc900	a685500922f4ead7	a7e0523761a10e91		yes	4	6	1	none
+SDR Vision entry	Draw	Vision white fade	1150082	10022		pass_10022.png	1280x720	72d7bbc700	72d7bbc900	a685500922f4ead7	a7e0523761a10e91		yes	4	6	1	none
+HDR Save frame 36688	Draw	Options blur composite	65802	856		pass_856.png	1280x720	72d7bcc400	72d7bcc700	667acba11fccef3f	6800de7120f4d600		yes	7	4	1	640x360/0x29,1280x720/0x25
+HDR Save menu	Draw	Save thumbnail buffer upload	153798	1636		pass_1636.png	320x180	72d7c18400	72d7c18600	0ed9c2ca57cb2952	705a98eca6720b2f		yes	7	4	1	storage buffer
+HDR save frame 2422	Draw	Save thumbnail capture	51103	217		pass_2422_217.png	320x180	72c2881400	72c2881600	964ede7b65a2ef30	67f9fe4b5f734db1	b515bb7fd9974090	yes	7	4	1	t0 1280x720/0x25 @724d510400
+Monado HDR frame 3944	Draw	Landmark notification backdrop	36394	200				72d7bce700	72d7bceb00	81502cc47d5be13e	2ce1fef6d2fe4bd0	3c1b58e4ee3ae9b5	1	7	4	1	344x88/4d,8x8/29,1280x720/25
+Monado HDR frame 3943	Image	Landmark notification HUD	28137	205		build/pass_3943_205.png	3840x2160
+Monado HDR frame 3944	Image	Landmark notification HUD with scene rectangle	36626	205		build/pass_3944_205.png	3840x2160
+Monado HDR frame 3837	Image	Start Menu field marker coverage	9984	201		build/pass_3837_201.png	3840x2160
+Monado HDR frame 3838	Image	Start Menu field marker coverage	17315	198		build/pass_3838_198.png	3840x2160
+Monado HDR frame 3838	Image	Start Menu field marker coverage	17369	202		build/pass_3838_202.png	3840x2160
+Bright marker.log frame 10143	Image	Gameplay center red quest flag HUD	10496	201		build/pass_10143_201.png	3840x2160
+Bright marker.log frame 10144	Image	System Menu scene before center red quest flag	17415	197		build/pass_10144_197.png	3840x2160
+Bright marker.log frame 10144	Image	System Menu live center red quest flag HUD	17732	198		build/pass_10144_198.png	3840x2160
+Bright marker.log frame 10144	Image	System Menu scene after center red quest flag	17749	201		build/pass_10144_201.png	3840x2160
+Water Ether Deposit frame 15128	Image	Water Ether Deposit gameplay HUD	36708	211		build/pass_15128_211.png	3840x2160
+Water Ether Deposit frame 15129	Image	System Menu late deposit label and minimap HUD	42007	205		build/pass_15129_205.png	3840x2160
+Water Ether Deposit frame 15129	Image	System Menu late Examine and Story HUD	42076	208		build/pass_15129_208.png	3840x2160
+Water Ether Deposit frame 15129	Image	Opening System Menu HUD with field widgets	42129	212		build/pass_15129_212.png	3840x2160
+Water Ether Deposit frame 15130	Image	Field HUD before System Menu blur	47528	211		build/pass_15130_211.png	3840x2160
+Water Ether Deposit frame 15130	Image	System Menu HUD after field split	47633	222		build/pass_15130_222.png	3840x2160
+Expanded minimap frame 3828	Image	Expanded minimap route dots	32713	218		build/pass_3828_218.png	3840x2160
+Expanded minimap frame 3828	Image	Expanded minimap route dots	32774	219		build/pass_3828_219.png	3840x2160
+Expanded minimap frame 3828	Image	Expanded minimap route dots	33116	220		build/pass_3828_220.png	3840x2160
