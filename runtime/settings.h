@@ -65,6 +65,7 @@ typedef struct {
     bool menu_pad_combo; // [XCDE] Start + Select opens the overlay menu (default true)
     int hotkey_party;    // [XCDE] party switch key (default XCDE_KEY_F2)
     int hotkey_screenshot; // [XCDE] screenshot key (default XCDE_KEY_F12)
+    int hotkey_hud_config; // [XCDE] HUD Scaling menu key (default XCDE_KEY_F3)
     int hotkey_hud;      // [XCDE] toggle field HUD visibility key (default XCDE_KEY_F4)
     bool hide_hud;       // [XCDE] live runtime toggle (not saved): hide field/battle HUD for screenshots
     bool reverb;         // room reverb effect

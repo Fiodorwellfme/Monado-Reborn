@@ -29,8 +29,6 @@ void menu_hud_preview_present(uint64_t frame, float x, float y, float w, float h
                               const float crop[4], bool flip, bool visible);
 // Main thread: apply window requests (fullscreen) made from the menu.
 void menu_apply_window_requests(void *sdl_window);
-// Open it like F1 does (the controller: Start + Select, GitHub #22): same thread that runs the event loop.
-void menu_open_request(void);
 // Brief fading toast banner (screenshots, HUD toggle, etc.), safe to call from any thread.
 void menu_toast(const char *msg);
 // T258: renderer thread, once per native game frame (not repeated presents / generated frames).
@@ -43,6 +41,7 @@ void menu_frame_info(uint32_t image_w, uint32_t image_h);
 void menu_render(id<MTLDevice> dev, id<MTLCommandBuffer> cb, id<MTLTexture> target);
 #elif !defined(__APPLE__)
 // Render thread, inside the window image's rendering (Vulkan command buffer cmd).
+void menu_preload_skin(void);
 void menu_render(void *cmd, uint32_t target_w, uint32_t target_h);
 #endif
 

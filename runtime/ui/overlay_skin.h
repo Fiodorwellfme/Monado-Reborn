@@ -29,7 +29,9 @@ static ImFont *overlay_font;
 // Distinguishes sprite vertices from glyphs and solid-color widgets in the HDR pass.
 static constexpr ImU32 overlay_sprite_rgb = IM_COL32(254,255,255,0);
 
-static void overlay_load_skin(ImFontAtlas &atlas, float font_size) {
+#include "overlay_romfs.h"
+
+static std::vector<overlay_romfs::Record> overlay_load_pack() {
     char path[4096];
     FILE *file = fopen("overlay-skin.bin", "rb");
     if (!file && rt_resource("overlay-skin.bin", "overlay-skin.bin", path, sizeof path))
@@ -39,11 +41,8 @@ static void overlay_load_skin(ImFontAtlas &atlas, float font_size) {
         if (base && snprintf(path, sizeof path, "%soverlay-skin.bin", base) < int(sizeof path))
             file = fopen(path, "rb");
     }
-    if (!file) return;
-    struct Record {
-        unsigned code, width, height, top, advance;
-        std::vector<unsigned char> pixels;
-    };
+    if (!file) return {};
+    using overlay_romfs::Record;
     unsigned char header[8];
     const auto word = [](const unsigned char *p) { return unsigned(p[0]) | (unsigned(p[1]) << 8); };
     const bool valid = fread(header, 1, sizeof header, file) == sizeof header &&
@@ -70,7 +69,51 @@ static void overlay_load_skin(ImFontAtlas &atlas, float font_size) {
         records.push_back(std::move(r));
     }
     fclose(file);
-    if (!count || records.size() != count) return;
+    if (!count || records.size() != count) return {};
+    return records;
+}
+
+static std::vector<overlay_romfs::Record> overlay_preloaded;
+static bool overlay_romfs_attempted;
+
+static void overlay_preload_romfs() {
+    if (overlay_romfs_attempted) return;
+    overlay_romfs_attempted = true;
+    const uint64_t start = SDL_GetTicksNS();
+    overlay_preloaded = overlay_romfs::load();
+    rt_logf("[overlay-skin] RomFS decoded %zu records in %.2f ms\n",
+            overlay_preloaded.size(), (SDL_GetTicksNS() - start) / 1e6);
+}
+
+static constexpr int knob_padding = 2;
+
+static void overlay_load_skin(ImFontAtlas &atlas, float font_size) {
+    using overlay_romfs::Record;
+    const uint64_t start = SDL_GetTicksNS();
+    overlay_preload_romfs();
+    auto records = std::move(overlay_preloaded);
+    const bool native = !records.empty();
+    if (!native) records = overlay_load_pack();
+    if (records.empty()) return;
+    const unsigned count = records.size();
+    // Give bilinear filtering transparent texels around the original knob.
+    Record &knob = records[Knob];
+    const unsigned knob_width = knob.width, knob_height = knob.height;
+    const auto knob_pixels = std::move(knob.pixels);
+    knob.width += 2 * knob_padding;
+    knob.height += 2 * knob_padding;
+    knob.pixels.resize(4 * knob.width * knob.height);
+    for (int y = 0; y < knob.height; ++y) {
+        const int source_y = ImClamp(y - knob_padding, 0, int(knob_height) - 1);
+        for (int x = 0; x < knob.width; ++x) {
+            const int source_x = ImClamp(x - knob_padding, 0, int(knob_width) - 1);
+            auto *dst = &knob.pixels[4 * (y * knob.width + x)];
+            memcpy(dst, &knob_pixels[4 * (source_y * knob_width + source_x)], 4);
+            if (source_x != x - knob_padding || source_y != y - knob_padding)
+                dst[3] = 0;
+        }
+    }
+
 
     ImFontConfig cfg;
     cfg.SizePixels = font_size;
@@ -128,12 +171,23 @@ static void overlay_load_skin(ImFontAtlas &atlas, float font_size) {
     }
     atlas.TexPixelsUseColors = true;
     overlay_font = font;
+    rt_logf("[overlay-skin] %s loaded in %.2f ms (%u records)\n",
+            native ? "RomFS" : "local pack", (SDL_GetTicksNS() - start) / 1e6, count);
 }
 
 static void overlay_image(ImDrawList *draw, OverlayArt art, float x, float y, float w, float h,
                           ImU32 tint = IM_COL32_WHITE) {
     if (w <= 0 || h <= 0) return;
     const OverlaySprite &s = overlay_art[art];
+    if (art == Knob) {
+        // UVs start and end at texel centers, so each side spans padding minus half a texel.
+        const float dx = w * (knob_padding - .5f) / (s.width - 2 * knob_padding);
+        const float dy = h * (knob_padding - .5f) / (s.height - 2 * knob_padding);
+        x -= dx;
+        y -= dy;
+        w += 2 * dx;
+        h += 2 * dy;
+    }
     draw->AddImage(ImGui::GetIO().Fonts->TexID, ImVec2(x, y), ImVec2(x + w, y + h), s.min, s.max, (tint & IM_COL32_A_MASK) | overlay_sprite_rgb);
 }
 
@@ -159,11 +213,15 @@ static void overlay_strip(ImDrawList *draw, OverlayArt left, ImVec2 p, ImVec2 si
     overlay_image(draw, OverlayArt(left+1), p.x+size.x-cap, p.y, cap, size.y, tint);
 }
 
+static float overlay_key_width(const char *label) {
+    return ImGui::CalcTextSize(label).x + ImGui::GetFontSize();
+}
+
 static void overlay_key(const char *label) {
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const float h = ImGui::GetFrameHeight();
     const float size = ImGui::GetFontSize();
-    const float width = ImGui::CalcTextSize(label).x + size;
+    const float width = overlay_key_width(label);
     ImDrawList *draw = ImGui::GetWindowDrawList();
     overlay_image(draw, KeyPlate, p.x, p.y+(h-size)*.5f, width, size);
     draw->AddText(ImVec2(p.x+size*.5f,p.y+(h-size)*.5f), IM_COL32(52,45,39,255), label);
@@ -241,16 +299,8 @@ static bool overlay_button(const char *label, ImVec2 size = {}, OverlayButton ki
     return pressed;
 }
 
-static void overlay_divider() {
-    if (!overlay_font) { ImGui::Separator(); return; }
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float width = ImGui::GetContentRegionAvail().x;
-    overlay_image(ImGui::GetWindowDrawList(), Divider, p.x, p.y, width, 3);
-    ImGui::Dummy(ImVec2(width, 3));
-}
-
 template<typename T>
-static bool overlay_slider(const char *label, T *value, T min, T max, const char *format = nullptr, ImGuiSliderFlags flags = 0, bool raise_value = false) {
+static bool overlay_slider(const char *label, T *value, T min, T max, const char *format = nullptr, ImGuiSliderFlags flags = 0) {
     constexpr ImGuiDataType type = std::is_same_v<T, int> ? ImGuiDataType_S32 : ImGuiDataType_Float;
     if (!overlay_font) return ImGui::SliderScalar(label, type, value, &min, &max, format, flags);
     const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -264,7 +314,7 @@ static bool overlay_slider(const char *label, T *value, T min, T max, const char
     const ImU32 text_color = ImGui::GetColorU32(ImGuiCol_Text);
     const ImGuiID id = ImGui::GetID(label);
     // Keep ImGui's own text rendering while the slider is in direct-entry mode.
-    const bool custom_text = raise_value && !ImGui::TempInputIsActive(id) &&
+    const bool custom_text = !ImGui::TempInputIsActive(id) &&
         !(ImGui::GetIO().KeyCtrl && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) &&
         !(GImGui->NavActivateId == id && (GImGui->NavActivateFlags & ImGuiActivateFlags_PreferInput));
     if (custom_text) ImGui::PushStyleColor(ImGuiCol_Text, 0u);
@@ -280,18 +330,19 @@ static bool overlay_slider(const char *label, T *value, T min, T max, const char
             char display[64];
             ImGui::DataTypeFormatString(display, sizeof display, type, value, format);
             const float text_width = ImGui::CalcTextSize(display).x;
-            draw->AddText(ImVec2(p.x+(width-text_width)*.5f,y-ImGui::GetFontSize()-5.f),
+            draw->AddText(ImVec2(p.x+(width-text_width)*.5f,y - ImGui::GetFontSize() - 6.f),
                           text_color, display);
             draw->AddText(ImVec2(p.x+width+ImGui::GetStyle().ItemInnerSpacing.x,
                                  p.y+ImGui::GetStyle().FramePadding.y),
                           text_color, label, ImGui::FindRenderedTextEnd(label));
         }
-        overlay_strip(draw, TrackLeft, ImVec2(x,y-2), ImVec2(w,4));
-        if (fraction > 0) overlay_strip(draw, FillLeft, ImVec2(x,y-2), ImVec2(w*fraction,4));
+        const ImU32 tint = ImGui::GetColorU32(IM_COL32_WHITE);
+        overlay_strip(draw, TrackLeft, ImVec2(x,y-2), ImVec2(w,4), tint);
+        if (fraction > 0) overlay_strip(draw, FillLeft, ImVec2(x,y-2), ImVec2(w*fraction,4), tint);
         if (ImGui::IsItemFocused() || ImGui::IsItemActive())
-            overlay_strip(draw, FocusLeft, ImVec2(x+w*fraction-7, y-14*.475f), ImVec2(14,14));
+            overlay_strip(draw, FocusLeft, ImVec2(x+w*fraction-7, y-14*.475f), ImVec2(14,14), tint);
         else
-            overlay_image(draw, Knob, x+w*fraction-6, y-6, 12, 12);
+            overlay_image(draw, Knob, x+w*fraction-6, y-6, 12, 12, tint);
     }
     return changed;
 }
@@ -342,13 +393,24 @@ static bool overlay_begin_combo(const char *label, const char *preview) {
     return opened;
 }
 
-static void overlay_back_prompt(const char *label) {
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float height = ImGui::GetFrameHeight(), icon = ImGui::GetFontSize()*1.45f;
-    ImDrawList *draw = ImGui::GetWindowDrawList();
-    overlay_image(draw, BackIcon, p.x, p.y+(height-icon)*.5f, icon, icon);
-    draw->AddText(ImVec2(p.x+icon+4.f,p.y+ImGui::GetStyle().FramePadding.y), ImGui::GetColorU32(ImGuiCol_Text), label);
-    ImGui::Dummy(ImVec2(icon+4.f+ImGui::CalcTextSize(label).x,height));
+static float overlay_back_prompt_width(const char *label, bool gamepad) {
+    const float icon = gamepad ? ImGui::GetFontSize() * 1.45f : overlay_key_width("Esc");
+    return icon + 4.f + ImGui::CalcTextSize(label).x;
+}
+
+static void overlay_back_prompt(const char *label, bool gamepad) {
+    const float height = ImGui::GetFrameHeight();
+    if (gamepad) {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float icon = ImGui::GetFontSize() * 1.45f;
+        overlay_image(ImGui::GetWindowDrawList(), BackIcon, p.x, p.y+(height-icon)*.5f, icon, icon);
+        ImGui::Dummy(ImVec2(icon, height));
+    } else {
+        overlay_key("Esc");
+    }
+    ImGui::SameLine(0.f, 4.f);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
 }
 
 static bool overlay_checkbox(const char *label, bool *value) {

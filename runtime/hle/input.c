@@ -28,6 +28,7 @@ static _Atomic uint64_t key_buttons, pad_buttons;
 static _Atomic int32_t key_lx, key_ly, key_rx, key_ry, pad_lx, pad_ly, pad_rx, pad_ry;
 static uint8_t keys_down[SDL_SCANCODE_COUNT];
 static SDL_Gamepad *pad;
+static _Atomic SDL_JoystickID menu_back_held_device;
 static _Atomic int64_t sampling;
 
 // Host keys / buttons held by a test script (LARECOMP_HOST_INPUT, input_frame): they go through the bindings
@@ -137,21 +138,54 @@ static void recompute_keyboard(void) {
 static _Atomic int32_t mouse_dx, mouse_dy;  // (accumulated, 1/16 px)
 static SDL_Window *mouse_win;
 static bool mouse_looking;
+static _Atomic bool using_gamepad;
+
+bool input_using_gamepad(void) {
+    return atomic_load_explicit(&using_gamepad, memory_order_relaxed);
+}
+
+// The event was consumed by the menu, but SDL still reports the physical button held.
+void input_consume_menu_back(uint32_t device) {
+    if (!pad || SDL_GetGamepadID(pad) != device) return;
+    atomic_store(&menu_back_held_device, device);
+    uint64_t mapped = 0;
+    for (int i = 0; i < BIND_PAD_COUNT; ++i)
+        if (g_bind_pad[i] == SDL_GAMEPAD_BUTTON_EAST) mapped |= 1ull << i;
+    atomic_fetch_and(&pad_buttons, ~mapped);
+}
+
 void input_cursor_event(const SDL_Event *e) {
+    const SDL_JoystickID held = atomic_load(&menu_back_held_device);
+    if (held && ((e->type == SDL_EVENT_GAMEPAD_BUTTON_UP &&
+                  e->gbutton.which == held && e->gbutton.button == SDL_GAMEPAD_BUTTON_EAST) ||
+                 (e->type == SDL_EVENT_GAMEPAD_REMOVED && e->gdevice.which == held)))
+        atomic_store(&menu_back_held_device, 0);
+
     switch (e->type) {
     case SDL_EVENT_MOUSE_MOTION:
-        if (e->motion.xrel || e->motion.yrel) cursor_set_hidden(mouse_looking);
+        if (!e->motion.xrel && !e->motion.yrel) return;
         break;
-    case SDL_EVENT_MOUSE_BUTTON_DOWN: cursor_set_hidden(mouse_looking); break;
     case SDL_EVENT_MOUSE_WHEEL:
-        if (e->wheel.y) cursor_set_hidden(mouse_looking);
+        if (!e->wheel.x && !e->wheel.y) return;
         break;
-    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: cursor_set_hidden(true); break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_KEY_DOWN:
+        break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-        if (abs(e->gaxis.value) > 8000) cursor_set_hidden(true);
-        break;
-    case SDL_EVENT_WINDOW_FOCUS_LOST: cursor_set_hidden(false); break;
+        if (abs(e->gaxis.value) <= 8000) return;
+        // Fall through: a deliberate stick movement also switches to gamepad.
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        atomic_store_explicit(&using_gamepad, true, memory_order_relaxed);
+        cursor_set_hidden(true);
+        return;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        cursor_set_hidden(false);
+        return;
+    default:
+        return;
     }
+    atomic_store_explicit(&using_gamepad, false, memory_order_relaxed);
+    cursor_set_hidden(mouse_looking);
 }
 static void mouse_look_set(bool on) {
     if (on == mouse_looking) return;
@@ -255,8 +289,10 @@ static void stick_deadzone(int32_t *x, int32_t *y);  // (below)
 static void recompute_pad(void) {
     uint32_t host = test_pad;
     if (pad && !host_test) {
+        const bool block_back = atomic_load(&menu_back_held_device) == SDL_GetGamepadID(pad);
         for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++)
-            if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)i)) host |= 1u << i;
+            if ((!block_back || i != SDL_GAMEPAD_BUTTON_EAST) &&
+                SDL_GetGamepadButton(pad, (SDL_GamepadButton)i)) host |= 1u << i;
         if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16000) host |= 1u << PADB_LTRIGGER;
         if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000) host |= 1u << PADB_RTRIGGER;
     }
@@ -286,20 +322,10 @@ static void recompute_pad(void) {
         } else lt_down_at = 0;
         lt_was = lt;
     }
-    {   // [XCDE] GitHub #22: Start + Select held = the F1 quick menu (the launcher's options over the running game).
-        // Both are hidden from the game while they are held together: its own Plus menu doesn't open behind it.
-        static bool menu_combo_was;
-        bool st = host >> SDL_GAMEPAD_BUTTON_START & 1, sel = host >> SDL_GAMEPAD_BUTTON_BACK & 1;
-        if (g_settings.menu_pad_combo && st && sel) {
-            host &= ~((1u << SDL_GAMEPAD_BUTTON_START) | (1u << SDL_GAMEPAD_BUTTON_BACK));
-            if (!menu_combo_was && !host_test) {
-                extern void menu_open_request(void);  // runtime/ui/menu.h (headless: the stub's no-op)
-                menu_open_request();
-                LOG("[input] Start + Select: quick menu\n");
-            }
-        }
-        menu_combo_was = g_settings.menu_pad_combo && st && sel;
-    }
+    // Keep the game’s Plus menu closed while the overlay shortcut is held.
+    const uint32_t options_chord = (1u << SDL_GAMEPAD_BUTTON_START) | (1u << SDL_GAMEPAD_BUTTON_BACK);
+    if (g_settings.menu_pad_combo && (host & options_chord) == options_chord)
+        host &= ~options_chord;
     uint64_t b = 0;
     for (int i = 0; i < BIND_PAD_COUNT; i++)
         if (g_bind_pad[i] >= 0 && g_bind_pad[i] < PADB_HOST_COUNT && (host >> g_bind_pad[i] & 1)) b |= 1ull << i;

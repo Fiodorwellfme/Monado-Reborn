@@ -130,6 +130,8 @@ draws are in [overlay_skin.h](../../runtime/ui/overlay_skin.h).
 | Horizontal scrollbar and sub-window edge | Slider track and fill, and footer divider | `common_scrollbar_hr_base.wilay`, `common_scrollbar_hr_body.wilay`, and `common_window_sub_under.wilay` |
 | Standard font atlas | English and Spanish UI labels | `menu/font/standard.wifnt` and the corresponding exported DDS |
 
+The 24×40 neutral and focused button end caps use a one-GOB mip-zero block height for their ten BC7 block rows. The RomFS overlay path in `runtime/services/kbicons.c` uses that height before decoding the slices.
+
 The host overlay backdrop is a present-shader blur of the final game scene.
 Options uses the blurred scene behind its frameless fullscreen layout. HUD Scaling draws a sharp
 preview inside a separate viewport and leaves the blurred scene behind the
@@ -154,3 +156,5 @@ Checked toggle backplates reuse the controller icon silhouette with the
 selected Options tab’s green. The host title text uses the captured vanilla
 coverage equations, atlas, colors and vertical alignment. See `title_layers`
 in [pack_overlay_skin.py](../../tools/extract/pack_overlay_skin.py).
+
+The host overlay slider knob uses texture 4 of `common_window_menu.wilay` (see `overlay_romfs.h`). The 24×24 source alpha reaches all four sides. `overlay_skin.h` adds a transparent two-texel atlas gutter and expands the quad around the original footprint.

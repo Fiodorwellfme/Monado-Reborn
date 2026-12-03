@@ -1,20 +1,31 @@
-// [XCDE] Cheats controls (ported from Monado II, MIT; LINUX-120/129), identical in the launcher's Cheats tab and the F1
-// menu. live: the game is running (F1), so changes apply at once and Apply remembers them for the next launch;
-// otherwise (launcher) they just get saved to xcde.ini for the next start. Returns true when a value changed; the F1
-// caller publishes the settings to the guest hooks (xcde_cheats_publish) so they apply at once.
+// [XCDE] Shared launcher and F1 Cheats controls (ported from Monado II, MIT; LINUX-120/129).
 #pragma once
 #include "imgui.h"
 #include <algorithm>
 #include "../settings.h"
 #include "../cheats_options.h"
 
-static inline bool monado_cheat_controls(Settings *s, bool english, bool live) {
+static inline bool monado_cheat_exploration(Settings *s, bool english) {
     bool changed = false;
-    if (live) ImGui::TextWrapped("%s", english
-        ? "Changes apply during play. Apply remembers them for the next launch."
-        : "Los cambios se aplican durante la partida. Aplicar los recuerda al reiniciar.");
-    ImGui::TextWrapped("%s", english ? "Enemy health: 0.1x to 20x. Other multipliers: 0x to 20x. Steps: 0.01x (1%); 1x is unchanged."
-        : "Vida enemiga: de 0.1x a 20x. Otros: de 0x a 20x. Pasos: 0.01x (1%); 1x no cambia la cantidad.");
+    changed |= ImGui::Checkbox(english ? "No fall damage" : "Sin daño por caídas", &s->cheat_no_fall_damage);
+    changed |= ImGui::Checkbox(english ? "High jump (x8)" : "Salto alto (x8)", &s->cheat_high_jump);  // [XCDE] T276
+    ImGui::SetItemTooltip("%s", english
+        ? "Multiplies jump height by 8 through the game's own jump calculation (the community jump code).\nThe jump impulse, collisions and landing are still the game's."
+        : "Multiplica por 8 la altura del salto usando el propio cálculo del juego (el código comunitario).\nEl impulso, las colisiones y el aterrizaje siguen siendo del juego.");
+    changed |= ImGui::Checkbox(english ? "Camera follows jumps" : "La cámara sigue los saltos", &s->camera_follow_jump);  // [XCDE] T276
+    ImGui::SetItemTooltip("%s", english
+        ? "Raises the field camera with the controlled character's jumps, so a high jump stays in view.\nThe camera controls, collisions and cutscenes are unchanged."
+        : "Sube la cámara del campo con los saltos del personaje controlado para que el salto alto siga a la vista.\nLos controles, las colisiones y las cinemáticas de la cámara no cambian.");
+    return changed;
+}
+
+using CheatSlider = bool (*)(const char *, int *, int, int, const char *, ImGuiSliderFlags);
+
+static inline bool monado_cheat_controls(Settings *s, bool english, CheatSlider slider = nullptr) {
+    bool changed = false;
+    if (!slider)
+        ImGui::TextWrapped("%s", english ? "Enemy health: 0.1x to 20x. Other multipliers: 0x to 20x. Steps: 0.01x (1%); 1x is unchanged."
+            : "Vida enemiga: de 0.1x a 20x. Otros: de 0x a 20x. Pasos: 0.01x (1%); 1x no cambia la cantidad.");
     bool *enabled[] = {&s->cheat_damage_dealt, &s->cheat_damage_received, &s->cheat_exp,
                        &s->cheat_ap, &s->cheat_sp, &s->cheat_gold, &s->cheat_enemy_health};
     int *percent[] = {&s->cheat_damage_dealt_percent, &s->cheat_damage_received_percent, &s->cheat_exp_percent,
@@ -37,22 +48,18 @@ static inline bool monado_cheat_controls(Settings *s, bool english, bool live) {
         float amount_width = ImGui::CalcTextSize("20.00x").x;
         ImGui::SetNextItemWidth(std::max(40.f, std::min(360.f, ImGui::GetContentRegionAvail().x - amount_width -
                                                                    ImGui::GetStyle().ItemInnerSpacing.x)));
-        changed |= ImGui::SliderInt("##multiplier", percent[i], xcde_cheats_minimum_percent(i), 2000, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+        const int minimum = xcde_cheats_minimum_percent(i);
+        const auto draw_slider = slider ? slider : ImGui::SliderInt;
+        changed |= draw_slider("##multiplier", percent[i], minimum, 2000, "%d%%", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SetItemTooltip("%s", english ? "Ctrl-click to type a percentage. Ctrl+arrow adjusts 1%."
             : "Ctrl+clic para escribir un porcentaje. Ctrl+flecha ajusta 1%.");
         ImGui::SameLine(); ImGui::Text("%.2fx", *percent[i] / 100.0);
         ImGui::EndDisabled(); ImGui::PopID();
     }
-    ImGui::SeparatorText(english ? "Exploration" : "Exploración");
-    changed |= ImGui::Checkbox(english ? "No fall damage" : "Sin daño por caídas", &s->cheat_no_fall_damage);
-    changed |= ImGui::Checkbox(english ? "High jump (x8)" : "Salto alto (x8)", &s->cheat_high_jump);  // [XCDE] T276
-    ImGui::SetItemTooltip("%s", english
-        ? "Multiplies jump height by 8 through the game's own jump calculation (the community jump code).\nThe jump impulse, collisions and landing are still the game's."
-        : "Multiplica por 8 la altura del salto usando el propio cálculo del juego (el código comunitario).\nEl impulso, las colisiones y el aterrizaje siguen siendo del juego.");
-    changed |= ImGui::Checkbox(english ? "Camera follows jumps" : "La cámara sigue los saltos", &s->camera_follow_jump);  // [XCDE] T276
-    ImGui::SetItemTooltip("%s", english
-        ? "Raises the field camera with the controlled character's jumps, so a high jump stays in view.\nThe camera controls, collisions and cutscenes are unchanged."
-        : "Sube la cámara del campo con los saltos del personaje controlado para que el salto alto siga a la vista.\nLos controles, las colisiones y las cinemáticas de la cámara no cambian.");
+    if (!slider) {
+        ImGui::SeparatorText(english ? "Exploration" : "Exploración");
+        changed |= monado_cheat_exploration(s, english);
+    }
     ImGui::TextWrapped("%s", english ? "EXP, AP, SP and gold already earned remain in your save after disabling cheats."
         : "La EXP, AP, SP y el dinero ganados permanecen en la partida al desactivar los trucos.");
     return changed;

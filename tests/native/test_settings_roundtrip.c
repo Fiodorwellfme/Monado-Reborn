@@ -171,6 +171,8 @@ int main(int argc, char **argv) {
     g_settings.menu_pad_combo = false;
     g_settings.hotkey_party = XCDE_KEY_F3;
     g_settings.hotkey_screenshot = XCDE_KEY_PRINTSCREEN;
+    assert(g_settings.hotkey_hud_config == XCDE_KEY_F3);
+    g_settings.hotkey_hud_config = XCDE_KEY_F8;
     g_settings.hotkey_hud = XCDE_KEY_NONE;
     settings_save();
     g_settings.fullscreen_mode = FULLSCREEN_BORDERLESS;
@@ -182,6 +184,7 @@ int main(int argc, char **argv) {
     g_settings.menu_pad_combo = true;
     g_settings.hotkey_party = XCDE_KEY_F2;
     g_settings.hotkey_screenshot = XCDE_KEY_F12;
+    g_settings.hotkey_hud_config = XCDE_KEY_F3;
     g_settings.hotkey_hud = XCDE_KEY_F4;
     settings_load();
     assert(g_settings.fullscreen_mode == FULLSCREEN_EXCLUSIVE && g_settings.display_index == 2);
@@ -189,6 +192,7 @@ int main(int argc, char **argv) {
     assert(g_settings.mute_unfocused && g_settings.bg_fps == 15);
     assert(g_settings.hotkey_menu == XCDE_KEY_INSERT && !g_settings.menu_pad_combo);
     assert(g_settings.hotkey_party == XCDE_KEY_F3 && g_settings.hotkey_screenshot == XCDE_KEY_PRINTSCREEN);
+    assert(g_settings.hotkey_hud_config == XCDE_KEY_F8);
     assert(g_settings.hotkey_hud == XCDE_KEY_NONE);
     {
         FILE *mf = fopen(argv[1], "a"); assert(mf);

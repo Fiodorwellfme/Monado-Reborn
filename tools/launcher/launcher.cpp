@@ -316,6 +316,7 @@ struct Cfg {
     bool menu_pad_combo = true;
     int hotkey_party = XCDE_KEY_F2;
     int hotkey_screenshot = XCDE_KEY_F12;
+    int hotkey_hud_config = XCDE_KEY_F3;
     int hotkey_hud = XCDE_KEY_F4;
     int ui_lang = 1;            // the launcher's own language: 0 Spanish, 1 English (xcde.ini launcher_lang)
     bool skip_launcher = false; // [XCDE] Skip launcher on next launch when game code is ready (xcde.ini skip_launcher)
@@ -884,6 +885,7 @@ static void load() {
         else if (!strcmp(k, "menu_pad_combo")) g.menu_pad_combo = atoi(v) != 0;
         else if (!strcmp(k, "hotkey_party")) g.hotkey_party = xcde_hotkey_parse(v, XCDE_KEY_F2, true);
         else if (!strcmp(k, "hotkey_screenshot")) g.hotkey_screenshot = xcde_hotkey_parse(v, XCDE_KEY_F12, true);
+        else if (!strcmp(k, "hotkey_hud_config")) g.hotkey_hud_config = xcde_hotkey_parse(v, XCDE_KEY_F3, true);
         else if (!strcmp(k, "hotkey_hud")) g.hotkey_hud = xcde_hotkey_parse(v, XCDE_KEY_F4, true);
         else if (!strcmp(k, "movie_audio")) g.movie_audio = atoi(v) != 0;
         else if (!strcmp(k, "language") && (i = find(k_lang_ini, 10, v)) >= 0) g.lang = i;
@@ -977,10 +979,11 @@ static bool save() {
     fprintf(f, "camera_follow_jump = %d\n", g.cheats.camera_follow_jump);  // [XCDE] T276: camera follows jumps
     fprintf(f, "volume = %d\naudio_channels = %s\naudio_device = %s\nmute_unfocused = %d\nbg_fps = %d\nmovie_audio = %d\nlanguage = %s\n",
             g.volume, audio_out_ini[audio_out_valid(g.audio_channels)], g.audio_device, g.mute_unfocused, g.bg_fps, g.movie_audio, k_lang_ini[g.lang]);
-    fprintf(f, "hotkey_menu = %s\nmenu_pad_combo = %d\nhotkey_party = %s\nhotkey_screenshot = %s\nhotkey_hud = %s\n",
+    fprintf(f, "hotkey_menu = %s\nmenu_pad_combo = %d\nhotkey_party = %s\nhotkey_screenshot = %s\nhotkey_hud_config = %s\nhotkey_hud = %s\n",
             xcde_hotkey_ini(g.hotkey_menu, XCDE_KEY_F1), g.menu_pad_combo,
             xcde_hotkey_ini(g.hotkey_party, XCDE_KEY_F2),
             xcde_hotkey_ini(g.hotkey_screenshot, XCDE_KEY_F12),
+            xcde_hotkey_ini(g.hotkey_hud_config, XCDE_KEY_F3),
             xcde_hotkey_ini(g.hotkey_hud, XCDE_KEY_F4));
     if (g.fps > 0) fprintf(f, "fps = %d\n", xcde_fps_clamp(g.fps)); else fprintf(f, "fps = unlimited\n");
     fprintf(f, "fps_limiter = %s\n", xcde_fps_limiter_ini[xcde_fps_limiter_valid(g.fps_limiter)]);
@@ -2760,6 +2763,7 @@ static void tab_controls() {
         hk_combo(en ? "Party switch key" : "Tecla cambio de personaje", &g.hotkey_party, XCDE_KEY_F2, true, en);
         ImGui::SameLine();
         hk_combo(en ? "Screenshot key" : "Tecla captura de pantalla", &g.hotkey_screenshot, XCDE_KEY_F12, true, en);
+        hk_combo(en ? "HUD Scaling menu key" : "Tecla del menú de escala del HUD", &g.hotkey_hud_config, XCDE_KEY_F3, true, en);
         hk_combo(en ? "Toggle field HUD key" : "Tecla ocultar/mostrar HUD", &g.hotkey_hud, XCDE_KEY_F4, true, en);
     }
     ImGui::TextDisabled("%s", T("Artes 1-8 y talento: en combate seleccionan el arte de ese hueco de la paleta y lo usan."));
@@ -2822,7 +2826,7 @@ static void tab_cheats() {
                             "También se puede cambiar dentro del juego, en el menú, pestaña Trucos."));
     // [XCDE] Monado II cheats, with the F1 menu's own controls (runtime/ui/cheats_controls.h): Combat, Rewards and
     // Exploration. live = false: the game is not running, so they apply at the next launch.
-    monado_cheat_controls(&g.cheats, g.ui_lang != 0, false);
+    monado_cheat_controls(&g.cheats, g.ui_lang != 0);
     ImGui::TextWrapped("%s", g.ui_lang ? "You can also change them in the F1 menu during play, where they apply at once."
                                        : "También puedes cambiarlos en el menú F1 durante la partida, donde se aplican al momento.");
 }

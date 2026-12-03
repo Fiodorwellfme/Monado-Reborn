@@ -81,6 +81,7 @@ extern "C" bool menu_hud_debug_begin(void) {
 
 extern "C" bool menu_hud_debug_active(void) {
     if (!hud_debug_enabled || !open_ || !hud_preview_open) {
+        if (hud_debug_started) hud_preview_open = false;
         hud_debug_started = false;
         hud_debug_enabled = false;
         return false;
@@ -211,9 +212,16 @@ static void hud_preview_load_preset(const HudPreset &preset) {
     if (hud_debug_started) hud_debug_refresh = true;
 }
 
-static void hud_preview_preset_picker(bool en, float width) {
+static void hud_preview_preset_picker(bool en, float width, bool focus) {
     ImGui::SetNextItemWidth(width);
-    if (overlay_begin_combo("##hud_presets", en ? "Load preset" : "Cargar preajuste")) {
+    const bool opened = overlay_begin_combo("##hud_presets", en ? "Load preset" : "Cargar preajuste");
+    if (focus && !opened) {
+        ImGuiWindow *controls = ImGui::GetCurrentWindow();
+        ImGui::FocusWindow(controls);
+        ImGui::SetFocusID(ImGui::GetItemID(), controls);
+        ImGui::SetNavCursorVisibleAfterMove();
+    }
+    if (opened) {
         if (ImGui::Selectable(en ? "Default" : "Predeterminado"))
             hud_preview_set_scale(HUD_SCALE_DISABLED_MASK, true);
         for (unsigned i = 0; i < hud_preset_count; ++i) {
@@ -229,15 +237,16 @@ static void hud_preview_preset_picker(bool en, float width) {
     }
 }
 
-static void hud_preview_save_preset(bool en) {
+static ImGuiLastItemData hud_preview_save_preset(bool en) {
     if (overlay_button(en ? "Save preset" : "Guardar preajuste")) {
         hud_preset_name[0] = 0;
         hud_preset_save_failed = false;
         ImGui::OpenPopup("##save_hud_preset");
     }
+    const ImGuiLastItemData save_item = GImGui->LastItemData;
     if (!ImGui::BeginPopupModal("##save_hud_preset", nullptr, ImGuiWindowFlags_AlwaysAutoResize |
                               ImGuiWindowFlags_NoTitleBar))
-        return;
+        return save_item;
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
     ImGui::InputText(en ? "Preset name" : "Nombre del preajuste", hud_preset_name, sizeof hud_preset_name);
     HudPreset preset = {{0}, hud_preview_disabled};
@@ -271,6 +280,7 @@ static void hud_preview_save_preset(bool en) {
     if (hud_preset_save_failed)
         ImGui::TextUnformatted(en ? "Could not save preset." : "No se pudo guardar el preajuste.");
     ImGui::EndPopup();
+    return save_item;
 }
 
 static void hud_preview_render() {
@@ -311,6 +321,17 @@ static void hud_preview_render() {
         }
         ImGui::AlignTextToFramePadding();
         ImGui::TextWrapped("%s", instructions);
+        ImGuiContext &nav = *GImGui;
+        ImGuiWindow *preview = ImGui::GetCurrentWindow();
+        const bool gamepad_move = nav.NavMoveSubmitted && nav.NavInputSource == ImGuiInputSource_Gamepad;
+        const char *cancel = en ? "Cancel" : "Cancelar";
+        const char *apply = en ? "Apply" : "Aplicar";
+        const bool from_footer = gamepad_move && nav.NavWindow == preview && nav.NavMoveDir == ImGuiDir_Up &&
+                                 (nav.NavId == ImGui::GetID("##hud_scale") ||
+                                  nav.NavId == ImGui::GetID(cancel) || nav.NavId == ImGui::GetID(apply));
+        if (from_footer) ImGui::NavMoveRequestCancel();
+        ImGuiLastItemData header_action{};
+        bool focus_preset = false;
         if (hud_debug_started) {
             if (!stacked_debug)
                 ImGui::SameLine(vp->Size.x - style.WindowPadding.x - inset - controls_width);
@@ -325,6 +346,9 @@ static void hud_preview_render() {
             }
             ImGui::SameLine();
             if (overlay_button(save)) hud_debug_capture = true;
+            header_action = nav.LastItemData;
+            focus_preset = gamepad_move && ImGui::IsItemFocused() && nav.NavMoveDir == ImGuiDir_Down;
+            if (focus_preset) ImGui::NavMoveRequestCancel();
         }
         if (skinned) ImGui::Unindent(style.FramePadding.x * 2);
         const float top = ImMax(ImGui::GetCursorScreenPos().y, header.y + header_height);
@@ -334,8 +358,12 @@ static void hud_preview_render() {
             ImMax(1.f, ImMin(row * 9 + 2 * style.WindowPadding.y, vp->Pos.y + vp->Size.y - footer - row - panel.y)));
         if (skinned)
             overlay_panel(ImGui::GetWindowDrawList(), panel, panel_size);
+        const ImVec4 widget_cursor = ImGui::GetStyleColorVec4(ImGuiCol_NavCursor);
+        if (skinned) ImGui::PushStyleColor(ImGuiCol_NavCursor, 0u);
+        if (focus_preset) ImGui::SetNextWindowScroll(ImVec2(0, 0));
         ImGui::BeginChild("hud_controls", panel_size, ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground);
-        hud_preview_preset_picker(en, ImGui::GetContentRegionAvail().x);
+        if (skinned) ImGui::PushStyleColor(ImGuiCol_NavCursor, widget_cursor);
+        hud_preview_preset_picker(en, ImGui::GetContentRegionAvail().x, focus_preset);
         if (hud_selected) {
             const char *selection = nullptr;
             for (unsigned i = 0; i < HUD_SCALE_GROUP_COUNT; ++i) {
@@ -368,23 +396,40 @@ static void hud_preview_render() {
             hud_preview_set_scale(HUD_SCALE_DISABLED_MASK, false);
         ImGui::SetItemTooltip("%s", en ? "Double-click for native scaling in every HUD group."
                                        : "Haz doble clic para usar la escala nativa en todos los grupos.");
-        hud_preview_save_preset(en);
+        ImGuiLastItemData last_control = hud_preview_save_preset(en);
         const int original_scale = ui_scale_percent(g_settings.ui_scale);
         const uint32_t original_overrides = g_settings.hud_scale_disabled;
-        ImGui::BeginDisabled(hud_preview_scale == original_scale && hud_preview_disabled == original_overrides);
+        const bool can_revert = hud_preview_scale != original_scale || hud_preview_disabled != original_overrides;
+        ImGui::BeginDisabled(!can_revert);
         if (overlay_button(en ? "Revert" : "Revertir")) {
             hud_preview_scale = original_scale;
             hud_preview_disabled = original_overrides;
             if (hud_debug_started) hud_debug_refresh = true;
         }
+        if (can_revert) last_control = nav.LastItemData;
         ImGui::EndDisabled();
 
         ImGuiWindow *controls = ImGui::GetCurrentWindow();
+        const bool at_boundary = gamepad_move && nav.NavMoveSubmitted && nav.NavWindow == controls &&
+                                 nav.NavMoveResultLocal.ID == 0 && nav.NavMoveResultOther.ID == 0;
+        const bool to_slider = at_boundary && nav.NavMoveDir == ImGuiDir_Down;
+        const bool to_header = at_boundary && header_action.ID && nav.NavMoveDir == ImGuiDir_Up;
+        if (to_slider || to_header) ImGui::NavMoveRequestCancel();
+        if (from_footer) {
+            ImGui::FocusWindow(controls);
+            ImGui::SetNavID(last_control.ID, ImGuiNavLayer_Main, controls->NavRootFocusScopeId,
+                            ImGui::WindowRectAbsToRel(controls, last_control.NavRect));
+            ImGui::SetNavCursorVisibleAfterMove();
+            ImGui::ScrollToRect(controls, last_control.NavRect);
+        }
+        if (skinned) ImGui::PopStyleColor();
         ImGui::EndChild();
-        if (skinned && GImGui->NavCursorVisible && GImGui->NavId == controls->ChildId) {
-            ImGui::GetWindowDrawList()->AddRect(ImVec2(panel.x+6,panel.y+6),
-                ImVec2(panel.x+panel_size.x-6,panel.y+panel_size.y-6),
-                ImGui::GetColorU32(ImGuiCol_NavCursor), 6.f, 0, 2.f);
+        if (skinned) ImGui::PopStyleColor();
+        if (to_header) {
+            ImGui::FocusWindow(preview);
+            ImGui::SetNavID(header_action.ID, ImGuiNavLayer_Main, preview->NavRootFocusScopeId,
+                            ImGui::WindowRectAbsToRel(preview, header_action.NavRect));
+            ImGui::SetNavCursorVisibleAfterMove();
         }
 
         const float bottom = vp->Pos.y + vp->Size.y - footer;
@@ -405,18 +450,22 @@ static void hud_preview_render() {
         ImGui::TextUnformatted(scale_label);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(ImMin(290.f, ImGui::GetContentRegionAvail().x * .5f));
-        if (overlay_slider("##hud_scale", &hud_preview_scale, float(UI_SCALE_MIN), 100.f, "%.0f%%", ImGuiSliderFlags_NoRoundToFormat, true)
+        if (overlay_slider("##hud_scale", &hud_preview_scale, float(UI_SCALE_MIN), 100.f, "%.0f%%", ImGuiSliderFlags_NoRoundToFormat)
             && hud_debug_started)
             hud_debug_refresh = true;
-        const char *cancel = en ? "Cancel" : "Cancelar";
-        const char *apply = en ? "Apply" : "Aplicar";
+        if (to_slider) {
+            ImGui::FocusWindow(preview);
+            ImGui::SetFocusID(ImGui::GetItemID(), preview);
+            ImGui::SetNavCursorVisibleAfterMove();
+        }
         const float actions = ImGui::CalcTextSize(cancel).x + ImGui::CalcTextSize(apply).x +
             style.FramePadding.x * 6 + style.ItemSpacing.x + style.WindowPadding.x;
         if (skinned) {
             const char *back = en ? "Back" : "Atrás";
-            const float width = ImGui::GetFontSize()*1.45f + 4.f + ImGui::CalcTextSize(back).x;
+            const bool gamepad = input_using_gamepad();
+            const float width = overlay_back_prompt_width(back, gamepad);
             ImGui::SameLine(vp->Size.x - actions - width - 24.f);
-            overlay_back_prompt(back);
+            overlay_back_prompt(back, gamepad);
         }
         ImGui::SameLine(vp->Size.x - actions);
         if (overlay_button(cancel)) hud_preview_open = false;

@@ -118,12 +118,43 @@ static bool is_input(Uint32 t) {
 }
 
 extern "C" bool menu_handle_event(const SDL_Event *e) {
-    const bool debug_key = e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F2;
-    const bool debug_pad = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
-                           e->gbutton.button == SDL_GAMEPAD_BUTTON_BACK;
+    const int mk = g_settings.hotkey_menu > 0 ? g_settings.hotkey_menu : XCDE_KEY_F1;
+    const int hud_key = g_settings.hotkey_hud_config;
+    const bool debug_key = e->type == SDL_EVENT_KEY_DOWN && hud_key != XCDE_KEY_NONE &&
+                           hud_key != mk && int(e->key.scancode) == hud_key;
+    static SDL_JoystickID shortcut_device;
+    static unsigned held;
+    constexpr unsigned hud_chord = 3u;
+    constexpr unsigned options_chord = 12u;
+    bool debug_pad = false;
+    bool options_pad = false;
+    if (e->type == SDL_EVENT_WINDOW_FOCUS_LOST ||
+        (e->type == SDL_EVENT_GAMEPAD_REMOVED && e->gdevice.which == shortcut_device)) {
+        held = 0;
+    }
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+        unsigned bit = 0;
+        switch (e->gbutton.button) {
+        case SDL_GAMEPAD_BUTTON_LEFT_STICK: bit = 1u; break;
+        case SDL_GAMEPAD_BUTTON_RIGHT_STICK: bit = 2u; break;
+        case SDL_GAMEPAD_BUTTON_START: bit = 4u; break;
+        case SDL_GAMEPAD_BUTTON_BACK: bit = 8u; break;
+        }
+        if (bit && (!held || e->gbutton.which == shortcut_device)) {
+            const unsigned previous = held;
+            shortcut_device = e->gbutton.which;
+            if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) held |= bit;
+            else held &= ~bit;
+            debug_pad = (previous & hud_chord) != hud_chord && (held & hud_chord) == hud_chord;
+            options_pad = g_settings.menu_pad_combo && (previous & options_chord) != options_chord &&
+                          (held & options_chord) == options_chord;
+        }
+    }
     if (debug_key || debug_pad) {
         if (debug_pad || !e->key.repeat) {
-            if (hud_debug_enabled.exchange(!hud_debug_enabled.load())) open_ = false;
+            const bool was_debug = hud_debug_enabled.load();
+            if (was_debug) open_ = false;
+            hud_debug_enabled.store(!was_debug);
             hud_debug_space_since = 0;
             hud_debug_step = false;
             input_reset();
@@ -140,14 +171,21 @@ extern "C" bool menu_handle_event(const SDL_Event *e) {
         }
         return true;
     }
-    int mk = g_settings.hotkey_menu > 0 ? g_settings.hotkey_menu : XCDE_KEY_F1;
-    if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat &&
-        ((int)e->key.scancode == mk || (open_ && e->key.scancode == SDL_SCANCODE_ESCAPE))) {
-        open_ = !open_ && (int)e->key.scancode == mk;
-        input_reset();  // (keys held when the menu opened / closed are released for the game)
+    const bool key_pressed = e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat;
+    if (options_pad || (key_pressed && (int)e->key.scancode == mk)) {
+        const bool switching_from_hud = hud_debug_enabled.exchange(false);
+        open_ = switching_from_hud || !open_;
+        input_reset();
+        return true;
+    }
+    if (open_ && key_pressed && e->key.scancode == SDL_SCANCODE_ESCAPE) {
+        open_ = false;
+        input_reset();
         return true;
     }
     if (!open_ || !is_input(e->type)) return false;
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e->gbutton.button == SDL_GAMEPAD_BUTTON_EAST)
+        input_consume_menu_back(e->gbutton.which);
     std::lock_guard<std::mutex> g(q_lock);
     if (q_n < 256) {
         QueuedEvent &dst = q[q_n++];
@@ -230,11 +268,6 @@ extern "C" void menu_apply_window_requests(void *sdl_window) {
 
 extern "C" void menu_test_open(void) { open_ = true; }
 
-extern "C" void menu_open_request(void) {  // [XCDE] GitHub #22: Start + Select on the controller
-    if (!open_) open_ = true;
-    input_reset();  // (keys / buttons held when the menu opened are released for the game)
-}
-
 static ImGuiKey key_of(SDL_Scancode s) {
     switch (s) {
     case SDL_SCANCODE_TAB: return ImGuiKey_Tab;
@@ -276,6 +309,19 @@ static ImGuiKey pad_key(Uint8 b) {
 
 // Events queued by the main thread -> ImGui IO (render thread). Mouse positions: window points -> pixels.
 static bool overlay_back_requested;
+static bool focus_tabs_requested;
+static ImGuiWindow *options_body_window;
+static ImGuiID compact_selector_id;
+static constexpr ImGuiKey menu_directions[] = {
+    ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight,
+    ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadDpadDown,
+};
+static bool dpad_down[IM_ARRAYSIZE(menu_directions)];
+static bool left_stick_down[IM_ARRAYSIZE(menu_directions)];
+
+static void update_menu_direction(ImGuiIO &io, int direction) {
+    io.AddKeyEvent(menu_directions[direction], dpad_down[direction] || left_stick_down[direction]);
+}
 
 static void overlay_controller_back() {
     ImGuiContext &g = *GImGui;
@@ -285,7 +331,12 @@ static void overlay_controller_back() {
         return;
     }
     ImGuiWindow *child = g.NavWindow ? g.NavWindow->RootWindowForNav : nullptr;
-    if (child && child->ParentWindow && (child->Flags & ImGuiWindowFlags_ChildWindow)) {
+    if (overlay_font && options_body_window && child == options_body_window &&
+        (!compact_selector_id || g.NavId != compact_selector_id)) {
+        focus_tabs_requested = true;
+        return;
+    }
+    if (hud_preview_open && child && child->ParentWindow && (child->Flags & ImGuiWindowFlags_ChildWindow)) {
         ImGuiWindow *parent = child->ParentWindow;
         ImGui::FocusWindow(parent);
         ImGui::SetNavID(child->ChildId, ImGuiNavLayer_Main, 0,
@@ -347,12 +398,43 @@ static void feed(ImGuiIO &io, float w, float h) {
             break;
         }
         case SDL_EVENT_TEXT_INPUT: if (ev[i].text[0]) io.AddInputCharactersUTF8(ev[i].text); break;
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+            if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
+                const int first = e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX ? 0 : 2;
+                // Release closer to center than we engage, to avoid direction chatter.
+                for (int i = 0; i < 2; ++i) {
+                    const int dir = first + i;
+                    const int axis = i == 0 ? -int(e.gaxis.value) : int(e.gaxis.value);
+                    left_stick_down[dir] = axis >= (left_stick_down[dir] ? 9000 : 12000);
+                    update_menu_direction(io, dir);
+                }
+                break;
+            }
+            if (e.gaxis.axis != SDL_GAMEPAD_AXIS_RIGHTY) break;
+            constexpr float deadzone = 8000.f;
+            const float value = e.gaxis.value;
+            const auto update = [&](ImGuiKey key, float axis) {
+                const float strength = ImSaturate((axis - deadzone) / (32767.f - deadzone));
+                io.AddKeyAnalogEvent(key, strength > 0.f, strength);
+            };
+            update(ImGuiKey_GamepadRStickUp, -value);
+            update(ImGuiKey_GamepadRStickDown, value);
+            break;
+        }
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: {
             ImGuiKey k = pad_key(e.gbutton.button);
             if (e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) {
                 if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) overlay_back_requested = true;
             } else if (k != ImGuiKey_None) {
-                io.AddKeyEvent(k, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+                const bool down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+                const auto *dir = std::find(std::begin(menu_directions), std::end(menu_directions), k);
+                if (dir == std::end(menu_directions)) {
+                    io.AddKeyEvent(k, down);
+                } else {
+                    const int index = int(dir - std::begin(menu_directions));
+                    dpad_down[index] = down;
+                    update_menu_direction(io, index);
+                }
             }
             break;
         }
@@ -470,6 +552,29 @@ static void hotkey_combo(const char *label, int *scancode, int fallback, bool al
     }
 }
 
+static void performance_overlay_controls(Settings *settings, bool en) {
+    const char *modes_en[] = {"Off", "Simple", "Detailed"}, *modes_es[] = {"Desactivado", "Simple", "Detallado"};
+    int mode = !settings->fps_overlay ? 0 : settings->fps_overlay_style == FPS_OVERLAY_SIMPLE ? 1 : 2;
+    if (overlay_choices(en ? "Performance overlay" : "Superposición de rendimiento", &mode,
+                     en ? modes_en : modes_es, 3)) {
+        settings->fps_overlay = mode != 0;
+        if (mode) settings->fps_overlay_style = mode == 1 ? FPS_OVERLAY_SIMPLE : FPS_OVERLAY_DETAILED;
+    }
+    ImGui::SetItemTooltip("%s", en
+        ? "Simple: FPS and frame time. Detailed: frame-time graph, 1% / 0.1% lows, GPU time and waits, GPU / CPU load, memory and render resolution."
+        : "Simple: FPS y tiempo por frame. Detallado: gráfica de tiempos, mínimos 1% / 0.1%, tiempo y esperas de GPU, carga de GPU / CPU, memoria y resolución.");
+    if (mode) {  // [XCDE] GitHub #147: size and corner, live
+        int sc = perf_overlay_scale_percent(settings->fps_overlay_scale);
+        if (overlay_slider(en ? "Overlay size" : "Tamaño de la superposición", &sc, PERF_OVERLAY_SCALE_MIN, PERF_OVERLAY_SCALE_MAX, "%d%%", 0))
+            settings->fps_overlay_scale = perf_overlay_scale_percent(sc);
+        const char *pos_en[] = {"Top left", "Top right", "Bottom left", "Bottom right"};
+        const char *pos_es[] = {"Arriba a la izquierda", "Arriba a la derecha", "Abajo a la izquierda", "Abajo a la derecha"};
+        int pos = perf_overlay_pos_valid(settings->fps_overlay_pos);
+        if (overlay_choices(en ? "Overlay position" : "Posición de la superposición", &pos, en ? pos_en : pos_es, PERF_POS_COUNT))
+            settings->fps_overlay_pos = pos;
+    }
+}
+
 static void ui(void) {
     static bool saved_note, dirty;
     Settings opening=g_settings, quality_before=g_settings;
@@ -483,6 +588,9 @@ static void ui(void) {
     monado_combo_skin = skinned ? overlay_choices : nullptr;
     static int section;
     bool focus_section = false;
+    bool reset_section_scroll = false;
+    bool focus_footer = false;
+    compact_selector_id = 0;
     const char *sections[] = {T("Gráficos"), T("Audio"), "HUD", T("Controles"), T("Trucos"),
                               g_settings.ui_lang ? "Advanced" : "Avanzado"};
     const ImGuiWindowFlags fixed = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove |
@@ -492,6 +600,15 @@ static void ui(void) {
     if (skinned) ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
     ImGui::Begin(window, nullptr, fixed | (skinned ? ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground : 0));
     if (skinned) ImGui::PopStyleVar();
+    const bool focus_tabs = focus_tabs_requested || (skinned && ImGui::IsWindowAppearing());
+    focus_tabs_requested = false;
+    if (focus_tabs) ImGui::NavMoveRequestCancel();
+    const char *save_settings = g_settings.ui_lang ? "Save settings" : "Guardar ajustes";
+    const char *exit = g_settings.ui_lang ? "Exit the game" : "Salir del juego";
+    ImGuiContext &nav = *GImGui;
+    const bool footer_focused = nav.NavWindow == ImGui::GetCurrentWindow() &&
+        (nav.NavId == ImGui::GetID(save_settings) || nav.NavId == ImGui::GetID(exit)) &&
+        nav.NavCursorVisible && nav.NavInputSource == ImGuiInputSource_Gamepad;
     const float footer_height = skinned ? 88.f : ImGui::GetFrameHeightWithSpacing() * 2;
     const float footer_gap = ImGui::GetStyle().ItemSpacing.y;
     const float body_reserve = footer_height + footer_gap;
@@ -504,20 +621,47 @@ static void ui(void) {
             ImGui::SetCursorScreenPos(ImVec2(ImGui::GetWindowPos().x, start.y));
             const ImVec2 size(avail.x * .32f + start.x - ImGui::GetCursorScreenPos().x,
                               ImMax(1.f, avail.y - body_reserve));
+            ImGui::PushStyleColor(ImGuiCol_NavCursor, 0u);
             ImGui::BeginChild("sections", size, ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+            ImGuiWindow *tabs = ImGui::GetCurrentWindow();
+            constexpr int last_tab = IM_ARRAYSIZE(sections) - 1;
+            const bool gamepad_move = nav.NavMoveSubmitted &&
+                                      nav.NavInputSource == ImGuiInputSource_Gamepad;
+            focus_footer = gamepad_move && nav.NavWindow == tabs &&
+                           nav.NavId == ImGui::GetID(sections[last_tab]) &&
+                           nav.NavMoveDir == ImGuiDir_Down;
+            const bool from_footer = gamepad_move && footer_focused && nav.NavMoveDir == ImGuiDir_Up;
+            if (focus_footer || from_footer) ImGui::NavMoveRequestCancel();
+            const int tab_to_focus = from_footer ? last_tab : focus_tabs ? section : -1;
             for (int i = 0; i < IM_ARRAYSIZE(sections); ++i) {
-                const bool selected = i == section;
+                const bool navigating_tabs = nav.NavWindow == tabs && nav.NavCursorVisible && nav.NavId != 0;
+                const bool selected = tab_to_focus >= 0 ? i == tab_to_focus :
+                    !focus_footer && !footer_focused &&
+                    (navigating_tabs ? nav.NavId == ImGui::GetID(sections[i]) : i == section);
                 const float width = ImGui::GetContentRegionAvail().x;
                 const OverlaySprite &sprite = overlay_art[MenuIdle];
                 const ImVec2 bar(width, width * sprite.height / sprite.width);
                 if (overlay_button(sections[i], bar, selected ? OverlayButton::SelectedMenu : OverlayButton::Menu)) {
+                    reset_section_scroll = true;
                     focus_section = GImGui->ActiveId == ImGui::GetItemID() &&
                                     (GImGui->ActiveIdSource == ImGuiInputSource_Keyboard ||
                                      GImGui->ActiveIdSource == ImGuiInputSource_Gamepad);
                     section = i;
                 }
+                if (gamepad_move && nav.NavWindow == tabs && nav.NavId == ImGui::GetItemID() &&
+                    nav.NavMoveDir == ImGuiDir_Right) {
+                    ImGui::NavMoveRequestCancel();
+                    section = i;
+                    focus_section = true;
+                }
+                if (i == tab_to_focus) {
+                    ImGui::FocusWindow(tabs);
+                    ImGui::SetFocusID(ImGui::GetItemID(), tabs);
+                    ImGui::SetNavCursorVisibleAfterMove();
+                }
             }
             ImGui::EndChild();
+            ImGui::PopStyleColor();
             ImGui::SameLine();
         }
         const ImVec2 body(ImGui::GetContentRegionAvail().x,
@@ -526,38 +670,59 @@ static void ui(void) {
         const ImVec2 panel = ImGui::GetCursorScreenPos();
         overlay_panel(ImGui::GetWindowDrawList(), panel, body);
         ImGui::SetCursorScreenPos(ImVec2(panel.x+inset,panel.y+inset));
-        if (focus_section) ImGui::SetNextWindowScroll(ImVec2(0,0));
+        reset_section_scroll |= focus_section || ImGui::IsWindowAppearing();
+        if (reset_section_scroll) ImGui::SetNextWindowScroll(ImVec2(0,0));
         ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 8.f);
+        const ImVec4 widget_cursor = ImGui::GetStyleColorVec4(ImGuiCol_NavCursor);
+        ImGui::PushStyleColor(ImGuiCol_NavCursor, 0u);
         ImGui::BeginChild("options_body", ImVec2(body.x-inset*2,body.y-inset*2),
                           ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground);
         ImGui::PopStyleVar();
-        if (!sidebar && overlay_begin_combo("##sections", sections[section])) {
-            for (int i = 0; i < IM_ARRAYSIZE(sections); ++i)
-                if (ImGui::Selectable(sections[i], section == i)) section = i;
-            ImGui::EndCombo();
+        ImGui::PushStyleColor(ImGuiCol_NavCursor, widget_cursor);
+        if (!sidebar) {
+            compact_selector_id = ImGui::GetID("##sections");
+            const bool dropdown = overlay_begin_combo("##sections", sections[section]);
+            if (focus_tabs && !dropdown) {
+                ImGuiWindow *body_window = ImGui::GetCurrentWindow();
+                ImGui::FocusWindow(body_window);
+                ImGui::SetFocusID(compact_selector_id, body_window);
+                ImGui::SetNavCursorVisibleAfterMove();
+            }
+            if (dropdown) {
+                bool picked_section = false;
+                for (int i = 0; i < IM_ARRAYSIZE(sections); ++i) {
+                    if (ImGui::Selectable(sections[i], section == i)) {
+                        section = i;
+                        picked_section = true;
+                    }
+                }
+                ImGui::EndCombo();
+                if (picked_section) ImGui::SetScrollY(0.f);
+            }
         }
     } else {
         ImGui::BeginChild("options_body", ImVec2(0, -footer_height), ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_AlwaysVerticalScrollbar);
     }
+    options_body_window = ImGui::GetCurrentWindow();
     if (focus_section) {
         ImGui::FocusWindow(ImGui::GetCurrentWindow());
         ImGui::NavInitWindow(ImGui::GetCurrentWindow(), true);
         ImGui::SetNavCursorVisibleAfterMove();
     }
     const auto show_section = [&](int i) {
-        return skinned ? i == section : ImGui::BeginTabItem(sections[i]);
+        if (skinned) return i == section;
+        if (!ImGui::BeginTabItem(sections[i])) return false;
+        static int unskinned_section = -1;
+        if (unskinned_section != i) ImGui::SetScrollY(0.f);
+        unskinned_section = i;
+        return true;
     };
     ImGui::PushStyleColor(ImGuiCol_Separator, IM_COL32(59, 98, 111, 255));
     if (skinned || ImGui::BeginTabBar("tabs")) {
         if (show_section(0)) {
             const bool en = g_settings.ui_lang != 0;
-            if (skinned) {
-                ImGui::TextUnformatted(T("Pantalla"));
-                overlay_divider();
-            } else {
-                ImGui::SeparatorText(T("Pantalla"));
-            }
+            ImGui::SeparatorText(T("Pantalla"));
             if (overlay_checkbox(T("Pantalla completa"), &g_settings.fullscreen)) want_window = true;
             {
                 const char *fs_modes[] = {en ? "Borderless (desktop)" : "Sin bordes (escritorio)",
@@ -624,7 +789,7 @@ static void ui(void) {
                                      g_settings.ui_lang ? "Original 16:9" : "16:9 original"};
             overlay_choices(g_settings.ui_lang ? "Aspect ratio" : "Relación de aspecto", &g_settings.aspect, aspects, 2);
             if (overlay_checkbox(T("V-Sync (con 30 / 60 FPS)"), &g_settings.vsync)) vk_request_swapchain_recreate();
-            if (monado_quality_controls(&g_settings,en)) {
+            if (monado_quality_controls(&g_settings, en, performance_overlay_controls)) {
                 if (g_settings.upscaler_auto) g_settings.upscaler = g_upscaler_auto_choice;
                 xcde_graphics_publish(&g_settings.graphics);
                 xcde_foliage_set_preset(g_settings.grass_lod);
@@ -640,32 +805,32 @@ static void ui(void) {
                              &g_settings.hdr_tonemapper, tone_mappers, IM_ARRAYSIZE(tone_mappers));
                 float gamma = g_settings.hdr_gamma_percent / 100.0f;
                 if (overlay_slider(en ? "HDR gamma" : "Gamma HDR", &gamma, 0.50f, 2.00f,
-                                       "%.2f", ImGuiSliderFlags_AlwaysClamp, true))
+                                       "%.2f", ImGuiSliderFlags_AlwaysClamp))
                     g_settings.hdr_gamma_percent = (int)lroundf(gamma * 100.0f);
                 ImGui::SetItemTooltip("%s", en
                     ? "Above 1.00 darkens HDR scene and UI midtones. Black and reference whites are preserved."
                     : "Por encima de 1,00 oscurece los tonos medios de la escena y la interfaz en HDR. Conserva el negro y los blancos de referencia.");
                 overlay_slider(en ? "HDR saturation" : "Saturación HDR",
-                                 &g_settings.hdr_saturation_percent, 0, 200, "%d%%", ImGuiSliderFlags_AlwaysClamp, true);
+                                 &g_settings.hdr_saturation_percent, 0, 200, "%d%%", ImGuiSliderFlags_AlwaysClamp);
                 if (overlay_slider(g_settings.ui_lang ? "Maximum brightness" : "Brillo máximo",
-                                     &g_settings.hdr_peak_nits, 400, 4000, "%d nits", 0, true)) {
+                                     &g_settings.hdr_peak_nits, 400, 4000, "%d nits", 0)) {
                     if (g_settings.hdr_peak_nits < g_settings.hdr_paper_white_nits)
                         g_settings.hdr_peak_nits = g_settings.hdr_paper_white_nits;
                 }
                 ImGui::SetItemTooltip("%s", g_settings.ui_lang
-                    ? "HDR display peak used by the experimental scene tone map. Takes effect live; click Apply to save it."
-                    : "Pico HDR usado por el mapeo experimental de escena. Se aplica al instante; pulsa Aplicar para guardarlo.");
+                    ? "HDR display peak used by the experimental scene tone map. Takes effect live; click Save settings to keep it."
+                    : "Pico HDR usado por el mapeo experimental de escena. Se aplica al instante; pulsa Guardar ajustes para conservarlo.");
                 overlay_slider(g_settings.ui_lang ? "Paper white brightness" : "Brillo de blanco papel",
-                                 &g_settings.hdr_paper_white_nits, 80, 500, "%d nits", 0, true);
+                                 &g_settings.hdr_paper_white_nits, 80, 500, "%d nits", 0);
                 if (g_settings.hdr_paper_white_nits > g_settings.hdr_peak_nits)
                     g_settings.hdr_paper_white_nits = g_settings.hdr_peak_nits;
                 ImGui::SetItemTooltip("%s", g_settings.ui_lang
-                    ? "Diffuse white level for the experimental scene tone map. Takes effect live; click Apply to save it."
-                    : "Nivel de blanco difuso para el mapeo experimental de escena. Se aplica al instante; pulsa Aplicar para guardarlo.");
+                    ? "Diffuse white level for the experimental scene tone map. Takes effect live; click Save settings to keep it."
+                    : "Nivel de blanco difuso para el mapeo experimental de escena. Se aplica al instante; pulsa Guardar ajustes para conservarlo.");
                 overlay_checkbox(en ? "Visions use Paper White brightness" : "Las visiones usan el brillo de blanco papel",
                                 &g_settings.hdr_visions_paper_white);
                 overlay_slider(en ? "UI brightness" : "Brillo de la interfaz",
-                                 &g_settings.hdr_ui_nits, 80, 500, "%d nits", ImGuiSliderFlags_AlwaysClamp, true);
+                                 &g_settings.hdr_ui_nits, 80, 500, "%d nits", ImGuiSliderFlags_AlwaysClamp);
             }
             ImGui::SeparatorText(T("Resolución y escalado"));
             int ri = 0;
@@ -704,7 +869,7 @@ static void ui(void) {
             }
             if (g_settings.upscaler == UPSCALE_FSR1 || g_settings.upscaler == UPSCALE_FSR3 || g_settings.upscaler == UPSCALE_FSR4_LITE) {  // [XCDE] RCAS strength, live
                 float sharp = xcde_sharpness(&g_settings);
-                if (overlay_slider(g_settings.ui_lang ? "Sharpening (RCAS)" : "Nitidez (RCAS)", &sharp, 0.0f, 1.0f, "%.2f", 0, true))
+                if (overlay_slider(g_settings.ui_lang ? "Sharpening (RCAS)" : "Nitidez (RCAS)", &sharp, 0.0f, 1.0f, "%.2f", 0))
                     g_settings.upscale_sharpness = sharp;
                 ImGui::SetItemTooltip("%s", g_settings.ui_lang ? "0 = off, 1 = maximum. Applies at once." : "0 = desactivada, 1 = máxima. Se aplica al instante.");
                 if (g_settings.upscale_sharpness >= 0.0f) {
@@ -775,19 +940,6 @@ static void ui(void) {
             if (monado_gfx_group(&g_settings.graphics, gfx_ui_effects, en)) xcde_graphics_publish(&g_settings.graphics);
             ImGui::TextDisabled("%s", en ? "Original keeps the game's (and mods') own values."
                                          : "Original conserva los valores del juego (y de los mods).");
-            ImGui::SeparatorText(T("Velocidad"));
-            {   // [XCDE] Cutscenes FPS mode (parity with launcher)
-                const char *cut_en[] = {"Same as game", "Steady 30 FPS (like Switch)", "30 FPS + Frame Gen (restart)"};
-                const char *cut_es[] = {"Como el resto del juego", "30 estables (como en Switch)", "30 FPS + Frame Gen (al reiniciar)"};
-                int cm = g_settings.cutscene_mode < 0 || g_settings.cutscene_mode > 2 ? 0 : g_settings.cutscene_mode;
-#ifdef __linux__  // [XCDE] no frame generation on Linux: 30fg runs as plain 30, so list (and show) it as that
-                const int ncut = 2;
-                if (cm == 2) cm = 1;
-#else
-                const int ncut = 3;
-#endif
-                if (overlay_choices(en ? "Cutscenes" : "Cinemáticas", &cm, en ? cut_en : cut_es, ncut)) g_settings.cutscene_mode = cm;
-            }
             if (overlay_button(g_settings.ui_lang ? "Restore graphics" : "Restaurar gráficos")) {
                 xcde_quality_apply(&g_settings,QUALITY_BALANCED);
                 if (g_settings.upscaler_auto) g_settings.upscaler = g_upscaler_auto_choice;
@@ -801,7 +953,7 @@ static void ui(void) {
         if (show_section(1)) {
             const bool en = g_settings.ui_lang != 0;
             int vol = (int)lroundf(g_settings.volume * 100);
-            if (overlay_slider(T("Volumen"), &vol, 0, 200, "%d %%")) g_settings.volume = vol / 100.0f;
+            if (overlay_slider(T("Volumen"), &vol, 0, 200, "%d %%", 0)) g_settings.volume = vol / 100.0f;
             {   // [XCDE] Audio output device picker (live hot-swap)
                 int ndev = 0;
                 SDL_AudioDeviceID *devs = SDL_GetAudioPlaybackDevices(&ndev);
@@ -839,9 +991,10 @@ static void ui(void) {
         }
         if (show_section(2)) {
             const bool en = g_settings.ui_lang != 0;
+            ImGui::SeparatorText(en ? "HUD scaling" : "Escala del HUD");
             {   // [XCDE] GitHub #121: HUD size, live (runtime/ui_scale.h)
                 int hs = ui_scale_percent(g_settings.ui_scale);
-                if (overlay_slider(g_settings.ui_lang ? "HUD size" : "Tamaño del HUD", &hs, UI_SCALE_MIN, 100, "%d%%", 0, true))
+                if (overlay_slider(g_settings.ui_lang ? "HUD size" : "Tamaño del HUD", &hs, UI_SCALE_MIN, 100, "%d%%", 0))
                     g_settings.ui_scale = ui_scale_percent(hs);
                 ImGui::SetItemTooltip("%s", g_settings.ui_lang
                     ? "Shrinks the field and battle HUD towards its corners (minimap, party, arts palette, hints).\nMenus keep the game's own size. Applies at once."
@@ -850,31 +1003,6 @@ static void ui(void) {
                     hud_preview_begin();
                 overlay_checkbox(en ? "Hide HUD" : "Ocultar HUD", &g_settings.hide_hud);
             }
-            ImGui::SeparatorText(en ? "Indicators" : "Indicadores");
-            {   // [XCDE] GitHub #39: off / simple / detailed (perf_overlay.h), live
-                const char *modes_en[] = {"Off", "Simple", "Detailed"}, *modes_es[] = {"Desactivado", "Simple", "Detallado"};
-                int mode = !g_settings.fps_overlay ? 0 : g_settings.fps_overlay_style == FPS_OVERLAY_SIMPLE ? 1 : 2;
-                if (overlay_choices(g_settings.ui_lang ? "Performance overlay" : "Superposición de rendimiento", &mode,
-                                 g_settings.ui_lang ? modes_en : modes_es, 3)) {
-                    g_settings.fps_overlay = mode != 0;
-                    if (mode) g_settings.fps_overlay_style = mode == 1 ? FPS_OVERLAY_SIMPLE : FPS_OVERLAY_DETAILED;
-                }
-                ImGui::SetItemTooltip("%s", g_settings.ui_lang
-                    ? "Simple: FPS and frame time. Detailed: frame-time graph, 1% / 0.1% lows, GPU time and waits, GPU / CPU load, memory and render resolution."
-                    : "Simple: FPS y tiempo por frame. Detallado: gráfica de tiempos, mínimos 1% / 0.1%, tiempo y esperas de GPU, carga de GPU / CPU, memoria y resolución.");
-                if (mode) {  // [XCDE] GitHub #147: size and corner, live
-                    bool en = g_settings.ui_lang != 0;
-                    int sc = perf_overlay_scale_percent(g_settings.fps_overlay_scale);
-                    if (overlay_slider(en ? "Overlay size" : "Tamaño de la superposición", &sc, PERF_OVERLAY_SCALE_MIN, PERF_OVERLAY_SCALE_MAX, "%d%%", 0, true))
-                        g_settings.fps_overlay_scale = perf_overlay_scale_percent(sc);
-                    const char *pos_en[] = {"Top left", "Top right", "Bottom left", "Bottom right"};
-                    const char *pos_es[] = {"Arriba a la izquierda", "Arriba a la derecha", "Abajo a la izquierda", "Abajo a la derecha"};
-                    int pos = perf_overlay_pos_valid(g_settings.fps_overlay_pos);
-                    if (overlay_choices(en ? "Overlay position" : "Posición de la superposición", &pos, en ? pos_en : pos_es, PERF_POS_COUNT))
-                        g_settings.fps_overlay_pos = pos;
-                }
-            }
-            overlay_checkbox(T("Mostrar FPS en la barra de título"), &g_settings.show_fps);
             if (!skinned) ImGui::EndTabItem();
         }
         if (show_section(3)) {
@@ -885,14 +1013,14 @@ static void ui(void) {
             ImGui::SeparatorText(en ? "Gamepad & Camera" : "Mando y cámara");
             overlay_checkbox(en ? "Gamepad vibration" : "Vibración del mando", &g_settings.input_rumble);
             overlay_checkbox(en ? "XC3-style party switch (L2 + L1/R1 or hotkey)" : "Cambio de personaje estilo XC3 (L2 + L1/R1 o atajo)", &g_party_switch);
-            overlay_slider(en ? "Stick deadzone (%)" : "Zona muerta de sticks (%)", &g_settings.stick_deadzone, 0, 30);
+            overlay_slider(en ? "Stick deadzone (%)" : "Zona muerta de sticks (%)", &g_settings.stick_deadzone, 0, 30, "%d", 0);
             {
                 const char *ml_en[] = {"Off", "Hold right mouse button", "Always"};
                 const char *ml_es[] = {"No", "Manteniendo el botón derecho", "Siempre"};
                 overlay_choices(en ? "Mouse camera" : "Cámara con el ratón", &g_mouse_look, en ? ml_en : ml_es, 3);
             }
             ImGui::BeginDisabled(!g_mouse_look);
-            overlay_slider(en ? "Mouse sensitivity" : "Sensibilidad del ratón", &g_mouse_sens, 1, 100);
+            overlay_slider(en ? "Mouse sensitivity" : "Sensibilidad del ratón", &g_mouse_sens, 1, 100, "%d", 0);
             overlay_checkbox(en ? "Invert mouse Y-axis" : "Invertir eje Y del ratón", &g_mouse_invert);
             ImGui::EndDisabled();
             ImGui::SeparatorText(en ? "Hotkeys" : "Atajos de teclado");
@@ -900,10 +1028,13 @@ static void ui(void) {
             overlay_checkbox(en ? "Open overlay with Start + Select" : "Abrir menú con Start + Select", &g_settings.menu_pad_combo);
             hotkey_combo(en ? "Party switch key" : "Tecla de cambio de personaje", &g_settings.hotkey_party, XCDE_KEY_F2, true, en);
             hotkey_combo(en ? "Screenshot key" : "Tecla de captura de pantalla", &g_settings.hotkey_screenshot, XCDE_KEY_F12, true, en);
+            hotkey_combo(en ? "HUD Scaling menu key" : "Tecla del menú de escala del HUD", &g_settings.hotkey_hud_config, XCDE_KEY_F3, true, en);
             hotkey_combo(en ? "Hide HUD" : "Ocultar HUD", &g_settings.hotkey_hud, XCDE_KEY_F4, true, en);
             if (!skinned) ImGui::EndTabItem();
         }
         if (show_section(4)) {
+            const bool en = g_settings.ui_lang != 0;
+            ImGui::SeparatorText(en ? "Exploration" : "Exploración");
             static const char *rs_ui[] = {"Normal (x1)", "Rápida (x1.5)", "Muy rápida (x2)"};
             static const float rs_val[] = {1.0f, 1.5f, 2.0f};
             int rsi = g_settings.run_speed >= 1.75f ? 2 : g_settings.run_speed >= 1.25f ? 1 : 0;
@@ -911,15 +1042,17 @@ static void ui(void) {
             ImGui::SetItemTooltip("%s", g_settings.ui_lang
                 ? "Multiplies the controlled character's movement speed (in battle too). The game still resolves the ground and collisions."
                 : "Multiplica la velocidad del personaje controlado (también en combate). El juego sigue resolviendo el suelo y las colisiones.");
-            if (monado_cheat_controls(&g_settings, g_settings.ui_lang == 1, true)) xcde_cheats_publish(&g_settings);
+            bool cheats_changed = monado_cheat_exploration(&g_settings, en);
+            cheats_changed |= monado_cheat_controls(&g_settings, en, overlay_slider<int>);
+            if (cheats_changed) xcde_cheats_publish(&g_settings);
             if (!skinned) ImGui::EndTabItem();
         }
         if (show_section(5)) {
             const bool en = g_settings.ui_lang != 0;
             overlay_checkbox(en ? "Skip launcher on startup" : "Omitir launcher al iniciar", &g_settings.skip_launcher);
             ImGui::SetItemTooltip("%s", en
-                ? "Starts the game directly on launch instead of opening the launcher.\nUntick and click Apply to show the launcher again on the next launch."
-                : "Inicia el juego directamente al abrir en lugar de mostrar el launcher.\nDesmárcalo y pulsa Aplicar para volver a mostrar el launcher en el próximo inicio.");
+                ? "Starts the game directly on launch instead of opening the launcher.\nUntick and click Save settings to show the launcher again on the next launch."
+                : "Inicia el juego directamente al abrir en lugar de mostrar el launcher.\nDesmárcalo y pulsa Guardar ajustes para volver a mostrar el launcher en el próximo inicio.");
             {   // [XCDE] Background FPS cap when unfocused
                 const char *bg_en[] = {"Off (uncapped)", "15 FPS", "30 FPS"};
                 const char *bg_es[] = {"Desactivado", "15 FPS", "30 FPS"};
@@ -929,6 +1062,19 @@ static void ui(void) {
                 ImGui::SetItemTooltip("%s", en ? "Caps frame rate while the window is unfocused to reduce GPU/CPU load."
                                                : "Limita los FPS cuando la ventana está en segundo plano para reducir la carga.");
             }
+            {   // [XCDE] Cutscenes FPS mode (parity with launcher)
+                const char *cut_en[] = {"Same as game", "Steady 30 FPS (like Switch)", "30 FPS + Frame Gen (restart)"};
+                const char *cut_es[] = {"Como el resto del juego", "30 estables (como en Switch)", "30 FPS + Frame Gen (al reiniciar)"};
+                int cm = g_settings.cutscene_mode < 0 || g_settings.cutscene_mode > 2 ? 0 : g_settings.cutscene_mode;
+#ifdef __linux__  // [XCDE] no frame generation on Linux: 30fg runs as plain 30, so list (and show) it as that
+                const int ncut = 2;
+                if (cm == 2) cm = 1;
+#else
+                const int ncut = 3;
+#endif
+                if (overlay_choices(en ? "Cutscene speed" : "Velocidad de las cinemáticas", &cm, en ? cut_en : cut_es, ncut)) g_settings.cutscene_mode = cm;
+            }
+            overlay_checkbox(T("Mostrar FPS en la barra de título"), &g_settings.show_fps);
             ImGui::SeparatorText(T("Adaptador Vulkan activo"));
             ImGui::TextWrapped("%s", g_vk.props.deviceName);
             const char *vendor = g_vk.props.vendorID == 0x1002 ? "AMD" : g_vk.props.vendorID == 0x10de ? "NVIDIA" :
@@ -1001,6 +1147,20 @@ static void ui(void) {
         if (!skinned) ImGui::EndTabBar();
     }
     ImGui::PopStyleColor();
+    static float scroll_remainder = 0.f;
+    const float stick = ImGui::GetKeyData(ImGuiKey_GamepadRStickDown)->AnalogValue -
+                        ImGui::GetKeyData(ImGuiKey_GamepadRStickUp)->AnalogValue;
+    if (stick == 0.f || focus_section || GImGui->OpenPopupStack.Size > 0) {
+        scroll_remainder = 0.f;
+    } else if (options_body_window->ScrollTarget.y == FLT_MAX) {
+        // ImGui rounds the scroll position each frame. Retain the lost fraction at low speeds.
+        const float current = ImGui::GetScrollY();
+        const float delta = stick * ImGui::GetFontSize() * 26.f * ImMin(ImGui::GetIO().DeltaTime, .05f);
+        const float target = ImClamp(current + delta + scroll_remainder, 0.f, ImGui::GetScrollMaxY());
+        const float rounded = IM_ROUND(target);
+        scroll_remainder = target - rounded;
+        if (rounded != current) ImGui::SetScrollY(rounded);
+    }
     if (skinned) {
         ImGuiWindow *child = ImGui::GetCurrentWindow();
         const auto &rgb = overlay_art[FrameCenter].rgba;
@@ -1015,7 +1175,9 @@ static void ui(void) {
         if (child->Scroll.y > 1.f) fade(child->InnerClipRect.Min.y, true);
         if (child->Scroll.y + 1.f < child->ScrollMax.y) fade(child->InnerClipRect.Max.y-27, false);
     }
+    if (skinned) ImGui::PopStyleColor();
     ImGui::EndChild();
+    if (skinned) ImGui::PopStyleColor();
     if (g_settings.quality_preset==quality_before.quality_preset && !xcde_quality_equal(xcde_quality_current(&quality_before),xcde_quality_current(&g_settings))) { g_settings.quality_preset=QUALITY_CUSTOM; saved_note=false; dirty=true; }
     if (memcmp(&opening,&g_settings,sizeof g_settings)!=0 || open_party!=g_party_switch || open_w!=g_window_w ||
         open_h!=g_window_h || open_ml!=g_mouse_look || open_ms!=g_mouse_sens || open_mi!=g_mouse_invert) {
@@ -1030,14 +1192,23 @@ static void ui(void) {
     } else {
         ImGui::Separator();
     }
-    if (overlay_button(g_settings.ui_lang ? "Apply" : "Aplicar")) { settings_save(); saved_note = true; dirty = false; }
-    ImGui::SameLine();
-    if (overlay_button(T("Volver al juego"))) { open_ = false; input_reset(); }
+    if (skinned && footer_focused && nav.NavMoveSubmitted) {
+        const bool at_left = nav.NavId == ImGui::GetID(save_settings) && nav.NavMoveDir == ImGuiDir_Left;
+        const bool at_right = nav.NavId == ImGui::GetID(exit) && nav.NavMoveDir == ImGuiDir_Right;
+        if (at_left || at_right) ImGui::NavMoveRequestCancel();
+    }
+    if (overlay_button(save_settings)) { settings_save(); saved_note = true; dirty = false; }
+    if (focus_footer) {
+        ImGuiWindow *footer = ImGui::GetCurrentWindow();
+        ImGui::FocusWindow(footer);
+        ImGui::SetFocusID(ImGui::GetItemID(), footer);
+        ImGui::SetNavCursorVisibleAfterMove();
+    }
     ImGui::SameLine();
     {   // [XCDE] GitHub #22: a close-the-game option where the settings are (a confirm: press again within 2 s).
         static Uint32 asked_at;
         static bool sure;
-        if (overlay_button(g_settings.ui_lang ? "Exit the game" : "Salir del juego")) {
+        if (overlay_button(exit)) {
             if (sure) { settings_save(); plat_terminate(); }
             else { asked_at = SDL_GetTicks(); sure = true; }
         }
@@ -1045,14 +1216,15 @@ static void ui(void) {
         if (sure) { ImGui::SameLine(); ImGui::TextDisabled(g_settings.ui_lang ? "Sure? press again." : "\xC2\xBFSeguro? pulsa otra vez."); }
     }
     if (saved_note) { ImGui::SameLine(); ImGui::TextDisabled(T("Guardado en xcde.ini")); }
-    else if (dirty) { ImGui::SameLine(); ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.28f, 1.0f), "%s", g_settings.ui_lang ? "Unsaved changes (click Apply)" : "Cambios sin guardar (pulsa Aplicar)"); }
+    else if (dirty) { ImGui::SameLine(); ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.28f, 1.0f), "%s", g_settings.ui_lang ? "Unsaved changes (click Save settings)" : "Cambios sin guardar (pulsa Guardar ajustes)"); }
     if (skinned) {
         const char *back = g_settings.ui_lang ? "Back" : "Atrás";
-        const float width = ImGui::GetFontSize()*1.45f + 4.f + ImGui::CalcTextSize(back).x;
+        const bool gamepad = input_using_gamepad();
+        const float width = overlay_back_prompt_width(back, gamepad);
         const float x = ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - width - 18.f;
         if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x < ImGui::GetWindowPos().x + x) {
             ImGui::SameLine(x);
-            overlay_back_prompt(back);
+            overlay_back_prompt(back, gamepad);
         }
     }
     monado_combo_skin = nullptr;
@@ -1185,6 +1357,8 @@ static bool overlay_update_art_color(ImFontAtlas &atlas, bool hdr) {
     return true;
 }
 
+extern "C" void menu_preload_skin(void) { overlay_preload_romfs(); }
+
 extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
     static ImGuiContext *ctx;
     static float font_h;
@@ -1201,7 +1375,19 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
         if (!hint_t0) hint_t0 = now;
         if (open_ || diag_deterministic() || now - hint_t0 >= HINT_NS) hint_done = true;
     }
-    if (!open_) hud_preview_open = false;
+    if (!open_) {
+        hud_preview_open = false;
+        options_body_window = nullptr;
+        focus_tabs_requested = false;
+        if (ctx) {
+            for (int i = 0; i < IM_ARRAYSIZE(menu_directions); ++i) {
+                dpad_down[i] = left_stick_down[i] = false;
+                update_menu_direction(ctx->IO, i);
+            }
+            ctx->IO.AddKeyAnalogEvent(ImGuiKey_GamepadRStickUp, false, 0.f);
+            ctx->IO.AddKeyAnalogEvent(ImGuiKey_GamepadRStickDown, false, 0.f);
+        }
+    }
     if (!open_ && !show_counter && hint_done && !show_toast) { perf_overlay_draw(false, 1, w, h); return; }  // (stops its GPU timing / sampling)
     if (!ctx) {
         ctx = ImGui::CreateContext();
@@ -1293,6 +1479,8 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
         if (open_) overlay_controller_back();
     }
     if (open_) {
+        const bool show_focus_outline = input_using_gamepad();
+        if (!show_focus_outline) ImGui::PushStyleColor(ImGuiCol_NavCursor, 0u);
         if (overlay_font) {
             ImGui::PushFont(overlay_font);
             ImGui::PushStyleColor(ImGuiCol_FrameBg, monado_rgb(0x51483E));
@@ -1313,6 +1501,7 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
             ImGui::PopStyleColor(11);
             ImGui::PopFont();
         }
+        if (!show_focus_outline) ImGui::PopStyleColor();
     }
     want_text_input = open_ && io.WantTextInput;
     perf_overlay_draw(show_counter && !hud_preview_open, font_h / 16.0f, logical.x, logical.y);  // [XCDE] GitHub #39: simple / detailed (perf_overlay.h)

@@ -270,25 +270,37 @@ static int block_height(int hb) {
     while (bh > 1 && hb <= (bh / 2) * 8) bh /= 2;
     return bh;
 }
+// MIBL textures infer mip-zero GOB height from the nearest supported tile size.
+static int mibl_block_height(int rows) {
+    const int rounded = rows + rows / 2;
+    int bh = 16;
+    while (bh > 1 && rounded < bh * 8) bh /= 2;
+    return bh;
+}
 // byte offset of the 16-byte unit at (xb bytes, y rows) in a block-linear surface `row` bytes wide
 static size_t bl_off(int xb, int y, int row, int bh) {
     int gx = (row + 63) / 64;
     size_t gob = (size_t)(y / (8 * bh)) * gx * bh + (size_t)(xb / 64) * bh + (y % (8 * bh)) / 8;
     return gob * 512 + ((xb % 64) / 32) * 256 + ((y % 8) / 2) * 64 + ((xb % 32) / 16) * 32 + (y % 2) * 16;
 }
-static size_t bl_size(int row, int rows) {
-    int bh = block_height(rows);
+static size_t bl_size_for_height(int row, int rows, int bh) {
     int gx = (row + 63) / 64, gy = (rows + 8 * bh - 1) / (8 * bh) * bh;
     return (size_t)gx * gy * 512;
 }
 
-static uint8_t *decode(const uint8_t *src, size_t len, int w, int h, int fmt) {
+static size_t bl_size(int row, int rows) {
+    return bl_size_for_height(row, rows, block_height(rows));
+}
+
+static uint8_t *decode(const uint8_t *src, size_t len, int w, int h, int fmt, bool mibl) {
     bool bc = fmt != 37;
     int bs = bc ? 4 : 1, bpe = fmt == 37 ? 4 : 16;
-    int wb = (w + bs - 1) / bs, hb = (h + bs - 1) / bs, row = wb * bpe, bh = block_height(hb);
+    int wb = (w + bs - 1) / bs, hb = (h + bs - 1) / bs, row = wb * bpe;
+    const int bh = mibl ? mibl_block_height(hb) : block_height(hb);
     if (fmt != 37 && fmt != 68 && fmt != 77) return NULL;
-    if (bl_size(row, hb) > len) return NULL;
+    if (bl_size_for_height(row, hb, bh) > len) return NULL;
     uint8_t *px = calloc(1, (size_t)w * h * 4);
+    if (!px) return NULL;
     for (int y = 0; y < hb; y++)
         for (int xb = 0; xb < row; xb += 16) {
             const uint8_t *u = src + bl_off(xb, y, row, bh);
@@ -299,6 +311,24 @@ static uint8_t *decode(const uint8_t *src, size_t len, int w, int h, int fmt) {
             for (int r = 0; r < 4; r++) memcpy(px + ((size_t)(by + r) * w + bx) * 4, blk + r * 16, 16);
         }
     return px;
+}
+
+// Host overlays use the same block-linear resources as the keyboard icon patcher.
+uint8_t *xcde_decode_ui_rgba(const uint8_t *src, size_t len, int w, int h, int format) {
+    if (w <= 0 || h <= 0 || w > 1024 || h > 1024 || (w % 4) || (h % 4)) return NULL;
+    return decode(src, len, w, h, format, true);
+}
+
+bool xcde_decode_ui_r8(const uint8_t *src, size_t len, int w, int h, uint8_t *out) {
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return false;
+    const int bh = mibl_block_height(h);
+    if (bl_size_for_height(w, h, bh) > len) return false;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; x += 16) {
+            const int count = w - x < 16 ? w - x : 16;
+            memcpy(out + (size_t)y * w + x, src + bl_off(x, y, w, bh), count);
+        }
+    return true;
 }
 
 static uint16_t to565(const float c[3]) {
@@ -574,7 +604,7 @@ static uint8_t *kbicons_draw(const char *path, uint64_t *len) {
             memcpy(ft, blk + size - 0x28, 36);
             int w = (int)ft[2], h = (int)ft[3], fmt = (int)ft[6];
             if (w > 128 || h > 128) continue;
-            uint8_t *px = decode(blk, size - 0x28, w, h, fmt);
+            uint8_t *px = decode(blk, size - 0x28, w, h, fmt, false);
             if (!px) { LOGK("%s #%d: %dx%d format %d not decoded\n", path, k_single[i].tex, w, h, fmt); continue; }
             Img im = {px, w, h};
             static Key k;
@@ -603,7 +633,7 @@ static uint8_t *kbicons_draw(const char *path, uint64_t *len) {
         int w = (int)ft[2], h = (int)ft[3], fmt = (int)ft[6];
         int cell = w / 8;
         if (w > 1024 || h > 1024 || cell * 8 != w || cell * 4 != h || cell > 64) goto done;
-        uint8_t *px = decode(d + t + off, size - 0x28, w, h, fmt);
+        uint8_t *px = decode(d + t + off, size - 0x28, w, h, fmt, false);
         if (!px) { LOGK("%s: format %d not handled\n", path, fmt); goto done; }
         Img im = {px, w, h};
         const char *base = strrchr(path, '/');

@@ -13,6 +13,10 @@ extern "C" {
 
 typedef union SDL_Event SDL_Event;
 
+// Last deliberate input device for menu prompts and cursor switching.
+bool input_using_gamepad(void);
+void input_consume_menu_back(uint32_t device);
+
 // Switch inputs, in nn::hid button-bit order (runtime/hle/input.c BTN_*), then the keyboard's stick directions.
 enum {
     BIND_A, BIND_B, BIND_X, BIND_Y, BIND_LSTICK, BIND_RSTICK, BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_PLUS, BIND_MINUS,

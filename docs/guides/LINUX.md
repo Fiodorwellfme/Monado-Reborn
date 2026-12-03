@@ -89,8 +89,9 @@ Needs [appimagetool](https://github.com/AppImage/appimagetool).
 
 ### Local game-textured Options and HUD overlays
 
-With the named XCDE texture export and your extracted RomFS available, generate
-the local overlay skin with Python and Pillow:
+Monado loads the overlay artwork and font from the game dump’s RomFS at startup.
+If it cannot read those assets, it looks for a local skin pack. To generate one
+from a named XCDE texture export and an extracted RomFS, use Python and Pillow:
 
 ```sh
 python3 tools/extract/pack_overlay_skin.py /path/to/xcde-textures /path/to/romfs overlay-skin.bin
@@ -98,4 +99,4 @@ python3 tools/extract/pack_overlay_skin.py /path/to/xcde-textures /path/to/romfs
 
 Keep `overlay-skin.bin` in the Monado data directory or beside the executable.
 The pack contains extracted game assets and is excluded from version control.
-Monado uses its built-in theme if no valid pack is present.
+Monado uses its built-in theme if neither asset source is available.

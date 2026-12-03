@@ -5,7 +5,7 @@
 #include "../quality_policy.h"
 #include "../graphics_options.h"
 #include "../fps_limiter.h"
-static inline bool monado_quality_controls(Settings *s, bool en) {
+static inline bool monado_quality_controls(Settings *s, bool en, void (*after_limiter)(Settings *, bool) = nullptr) {
     XcdeQuality before=xcde_quality_current(s); int old_fps=s->fps, old_lim=s->fps_limiter, old_preset=s->quality_preset;
     static const int k_preset_order[] = {QUALITY_QUALITY, QUALITY_BALANCED, QUALITY_HANDHELD, QUALITY_PERFORMANCE, QUALITY_POTATO, QUALITY_CUSTOM};
     int ui_p = 1; // Balanced
@@ -69,6 +69,7 @@ static inline bool monado_quality_controls(Settings *s, bool en) {
           "Early: RTSS / MangoHud style host limiter before each frame (fixed-cadence sleep + spin) for flatter frame times and lower latency. Applies live."
         : "Predeterminado: usa el limitador del juego.\n"
           "Temprano: limitador del host estilo RTSS / MangoHud antes de cada frame (espera fija + spin) para tiempos más estables y menor latencia. Se aplica al instante.");
+    if (after_limiter) after_limiter(s, en);
     ImGui::TextWrapped("%s",en ? "Targets depend on hardware. Frame rate changes apply live (F1); some preset options (blur, shadow maps/mask, prop LOD) apply on restart." :
                        "El objetivo depende del equipo. Los FPS se aplican en vivo (F1); algunos ajustes de perfil (desenfoque, mapas/máscara de sombras, LOD) se aplican al reiniciar.");
     if (s->res_mode==RES_DYNAMIC && s->dynamic_max_height)
