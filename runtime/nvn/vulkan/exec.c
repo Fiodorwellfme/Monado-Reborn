@@ -35,6 +35,7 @@
 #include "draw_material.h"
 #include "shader_analysis.h"
 #include "bloom_prefilter.h"  // [XCDE] T-BLOOM-PREFILTER
+#include "char_light.h"       // [XCDE] GitHub #58 / #268: deferred character local-light scaling
 #include "cpu_writers.h"  // [XCDE] T-CPU-WRITERS
 #include "bloom.h"  // [XCDE] T-WATER-BLOOM
 #include "gtao.h"  // [XCDE] GitHub #178 / #125: native per-frame physical-resolution GTAO
@@ -3401,39 +3402,35 @@ static const char *gtao_src(uint64_t code) {
 // frame; face 157,121,99 vs 154,116,95). The factor went 0.35 -> 0.27 because the sun is no longer dimmed.
 // XCDE_CHAR_LIGHT=<factor> sets the factor, XCDE_CHAR_LIGHT=1 keeps the game's values.
 //
-// GitHub #58 / #268: anchor on the emitted epilogue instruction rather than a `case 5400u:` label — the CFG structurizer
-// (try_emit_structured) eliminates `switch (pc)` labels, while the emitted epilogue instruction is identical in structured
-// CFG, switch CFG (XCDE_STRUCTURED_CFG=0), and annotated dumps (LARECOMP_SAVE_MSL=1). The patched source has its own
-// SPIR-V cache identity; nothing else is touched.
+// GitHub #58 / #268: match the deferred character lighting epilogue structurally via char_light.h so every
+// permutation (with fog for regular night/field scenes, and without fog for the epilogue space scene) is scaled
+// consistently under structured CFG, switch CFG (XCDE_STRUCTURED_CFG=0), and annotated dumps (LARECOMP_SAVE_MSL=1).
+// The patched source has its own SPIR-V cache identity; nothing else is touched.
 static const char *char_light_src(uint64_t code, const char *src, char **out_patch) {
     static _Thread_local int init;
     static _Thread_local float scale = 0.27f;
     *out_patch = NULL;
     if (!init) { init = 1; const char *e = getenv("XCDE_CHAR_LIGHT"); if (e) scale = (float)atof(e); }
-    if (!code || !(scale > 0.0f) || scale == 1.0f) return src;
-    if (hmix(1469598103934665603ull, (const void *)(uintptr_t)(code + 0x30), 0x200) != 0xe4e7bf3a80de7cf3ull) return src;
-    static const char anchor[] = "    r2 = as_u((as_f(r40) * as_f(cb3[13][0])));\n";
-    const char *at = strstr(src, anchor);
-    if (!at) {
-        static int dumped;
-        if (!__atomic_exchange_n(&dumped, 1, __ATOMIC_RELAXED)) {
-            FILE *df = fopen("build/char_live_fs.glsl", "wb");
-            if (df) { fputs(src, df); fclose(df); }
-            LOG("[char] local-light anchor not found: source dumped to build/char_live_fs.glsl\n");
+    if (!code || !src || !(scale > 0.0f) || scale == 1.0f) return src;
+    int regs[3] = {-1, -1, -1};
+    char *buf = xcde_char_light_patch(src, scale, regs);
+    if (!buf) {
+        if (hmix(1469598103934665603ull, (const void *)(uintptr_t)(code + 0x30), 0x200) == 0xe4e7bf3a80de7cf3ull) {
+            static int dumped;
+            if (!__atomic_exchange_n(&dumped, 1, __ATOMIC_RELAXED)) {
+                FILE *df = fopen("build/char_live_fs.glsl", "wb");
+                if (df) { fputs(src, df); fclose(df); }
+                LOG("[char] local-light anchor not found: source dumped to build/char_live_fs.glsl\n");
+            }
         }
         return src;
     }
-    char f[32], ins[160];
-    snprintf(f, sizeof f, "%.6g", (double)scale);
-    snprintf(ins, sizeof ins, "    r41 = as_u(as_f(r41) * %sf);\n    r42 = as_u(as_f(r42) * %sf);\n    r43 = as_u(as_f(r43) * %sf);\n", f, f, f);
-    size_t head = (size_t)(at - src), n = strlen(src), k = strlen(ins);
-    char *buf = malloc(n + k + 1);
-    if (!buf) return src;
-    memcpy(buf, src, head);
-    memcpy(buf + head, ins, k);
-    memcpy(buf + head + k, at, n - head + 1);
     static int reported;
-    if (!__atomic_exchange_n(&reported, 1, __ATOMIC_RELAXED)) LOG("[char] character local light scaled by %s\n", f);
+    if (__atomic_fetch_add(&reported, 1, __ATOMIC_RELAXED) < 8) {
+        uint64_t h = hmix(1469598103934665603ull, (const void *)(uintptr_t)(code + 0x30), 0x200);
+        LOG("[char] character local light scaled by %.6g (r%d/r%d/r%d, hash %016llx)\n",
+            (double)scale, regs[0], regs[1], regs[2], (unsigned long long)h);
+    }
     *out_patch = buf;
     return buf;
 }

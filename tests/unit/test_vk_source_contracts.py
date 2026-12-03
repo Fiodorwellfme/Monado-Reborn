@@ -225,20 +225,21 @@ class VulkanSourceContracts(unittest.TestCase):
         self.assertIn("FFX_API_DISPATCH_DESC_TYPE_FGSWAPCHAIN_WAIT_FOR_PRESENTS_VK", temporal)
 
     def test_char_light_patch_survives_structured_cfg(self):
-        """GitHub #58 / #268: try_emit_structured() removes `switch (pc)` / `case 5400u:` labels.
-
-        char_light_src() must anchor on the emitted epilogue instruction (inserting before it) so the
-        local-light scaling applies in structured CFG, switch CFG, and annotated dumps alike.
+        """GitHub #58 / #268: char_light_src() matches the deferred character lighting epilogue
+        structurally via char_light.h so fogged and no-fog (space scene) variants are both scaled
+        in structured CFG, switch CFG, and annotated dumps alike.
         """
         exec_c = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        char_h = (ROOT / "runtime/nvn/vulkan/char_light.h").read_text(encoding="utf-8")
         start = exec_c.index("static const char *char_light_src(")
         end = exec_c.index("static const char *tmaa_texel_src(", start)
         fn = exec_c[start:end]
         code = "\n".join(line.split("//")[0] for line in fn.splitlines())
         self.assertNotIn("case 5400u:", code)
-        self.assertIn('static const char anchor[] = "    r2 = as_u((as_f(r40) * as_f(cb3[13][0])));\\n";', code)
-        self.assertNotIn("at += sizeof anchor - 1;", code)
-        self.assertIn("r41 = as_u(as_f(r41) * %sf);", code)
+        self.assertIn("xcde_char_light_patch(src, scale, regs)", code)
+        self.assertIn("cb3[13][0]", char_h)
+        self.assertIn("cb3[9][2]", char_h)
+        self.assertIn("0x3ea2f983u", char_h)
 
     def test_character_skinning_and_mirror_coherency_invariants(self):
         """Character vertex coherency across skinning hoist, snapshots, compute, copies, and mirrors."""
