@@ -78,10 +78,20 @@ int main(int argc, char **argv) {
     return 0;
 }
 '''
-SDL_FLAGS = []
-if shutil.which('pkg-config'):
-    _sdl = subprocess.run(['pkg-config', '--cflags', '--libs', 'sdl3'], capture_output=True, text=True)
-    SDL_FLAGS = _sdl.stdout.split() if _sdl.returncode == 0 else []
+def sdl_flags():
+    """SDL3's compiler flags from pkg-config, or [] (Linux only: the Windows runner's pkg-config is a shim
+    CreateProcess can't start, and none of this runs there)."""
+    pkg = shutil.which('pkg-config') if sys.platform.startswith('linux') else None
+    if not pkg:
+        return []
+    try:
+        out = subprocess.run([pkg, '--cflags', '--libs', 'sdl3'], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return out.stdout.split() if out.returncode == 0 else []
+
+
+SDL_FLAGS = sdl_flags()
 
 
 SDK_INCLUDES = ('third_party/rl_achievements/sdk/include', 'third_party/rl_achievements/sdk/third_party/rcheevos/include',
@@ -275,6 +285,15 @@ class ManifestSettings(unittest.TestCase):
                 self.assertLessEqual(moved, set(values), choice['label'])
 
 
+    def test_monados_launcher_reads_and_writes_it_the_same_way(self):
+        launcher = text('tools/launcher/launcher.cpp')
+        self.assertIn('if (keys_from_ini(v, &k1, &k2)) g.key[i] = k1, g.key2[i] = k2, joined[i] = true;', launcher)
+        self.assertIn('if (!joined[i]) g.key[i] = key_from_ini(v);', launcher)
+        self.assertIn('if (!joined[i]) g.key2[i] = key_from_ini(v);', launcher)
+        self.assertIn('fprintf(f, "bind_keys_%s = %s%s%s\\n", k_ini[i], a, *a && *b ? "|" : "", b);', launcher)
+        self.assertIn('xcde_key_ini_safe(key_ini_name(g.key[i]))', launcher)
+        self.assertIn('const char *alias = sc ? nullptr : xcde_key_alias(v);', launcher)
+
     def test_hdr_and_button_prompt_settings(self):
         ids = [s['id'] for s in self.manifest['settings']]
         self.assertIn('hdr', ids)
@@ -362,15 +381,6 @@ class BindingsOnOneLine(unittest.TestCase):
             self.assertEqual(rl_value.match(f'bind_keys_y = {written}')[2], written, name)  # (the launcher reads it back)
             self.assertNotRegex(written, r'["\']', name)  # (the launcher unquotes a quoted value)
             self.assertEqual(self.load(f'bind_keys_y = {written}')['bind_keys_y'], written, name)
-
-    def test_monados_launcher_reads_and_writes_it_the_same_way(self):
-        launcher = text('tools/launcher/launcher.cpp')
-        self.assertIn('if (keys_from_ini(v, &k1, &k2)) g.key[i] = k1, g.key2[i] = k2, joined[i] = true;', launcher)
-        self.assertIn('if (!joined[i]) g.key[i] = key_from_ini(v);', launcher)
-        self.assertIn('if (!joined[i]) g.key2[i] = key_from_ini(v);', launcher)
-        self.assertIn('fprintf(f, "bind_keys_%s = %s%s%s\\n", k_ini[i], a, *a && *b ? "|" : "", b);', launcher)
-        self.assertIn('xcde_key_ini_safe(key_ini_name(g.key[i]))', launcher)
-        self.assertIn('const char *alias = sc ? nullptr : xcde_key_alias(v);', launcher)
 
 
 class SetupStepWrongInput(unittest.TestCase):
