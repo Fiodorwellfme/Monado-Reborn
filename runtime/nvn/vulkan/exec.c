@@ -51,7 +51,12 @@ static void fb_stats_flush(void);  // (T161, below)
 static void xsh_flush_dirty(VkCommandBuffer cb);  // [XCDE] Phase 2B: deferred store-mirror copies (below)
 static const void *cw_program(uint64_t fingerprint, uint64_t code);  // [XCDE] T-CPU-WRITERS (below)
 static int cw_novr;
-static uint64_t cw_remap_storage(uint64_t addr);
+static uint64_t cw_remap_storage(uint64_t addr, uint64_t *size);
+static void cw_on_gmem_grow(void);
+static void cw_reset(void);
+static void gw_note_gpu_store_range(uint64_t lo, uint64_t hi);
+static void gw_note_gpu_store_stage(int stage);
+static void gw_reset(void);
 static bool xsh_dirty_any;                          // (a mirror has a deferred range: vk_end_pass must copy it)
 static bool stg_trace_on(void);    // [XCDE] Phase 0 diagnostics (below)
 static bool stg_trace_room(void);
@@ -7518,17 +7523,19 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 uint32_t *u = &drv[(0x210 + 16 * i) / 4];
                 u[0] = (uint32_t)st.ubuf[5][i].addr; u[1] = (uint32_t)(st.ubuf[5][i].addr >> 32); u[2] = (uint32_t)st.ubuf[5][i].size;
                 uint32_t *e = &drv[(0x310 + 16 * i) / 4];
-                e[0] = (uint32_t)st.sbuf[5][i].addr; e[1] = (uint32_t)(st.sbuf[5][i].addr >> 32); e[2] = (uint32_t)st.sbuf[5][i].size;
+                uint64_t a = st.sbuf[5][i].addr, sz = st.sbuf[5][i].size;
+                if (__builtin_expect(cw_novr != 0, 0) && a) a = cw_remap_storage(a, &sz);
+                e[0] = (uint32_t)a; e[1] = (uint32_t)(a >> 32); e[2] = (uint32_t)sz;
             }
         } else {
             uint32_t base = 0x110 + 0x100 * (stage == 1 ? 4 : 0);
             for (int i = 0; i < 16; i++) {
                 uint32_t *e = &drv[(base + 16 * i) / 4];
-                uint64_t a = st.sbuf[stage][i].addr;
-                if (__builtin_expect(cw_novr != 0, 0) && a) a = cw_remap_storage(a);  // (T-CPU-WRITERS)
+                uint64_t a = st.sbuf[stage][i].addr, sz = st.sbuf[stage][i].size;
+                if (__builtin_expect(cw_novr != 0, 0) && a) a = cw_remap_storage(a, &sz);  // (T-CPU-WRITERS)
                 e[0] = (uint32_t)a;
                 e[1] = (uint32_t)(a >> 32);
-                e[2] = (uint32_t)st.sbuf[stage][i].size;
+                e[2] = (uint32_t)sz;
             }
         }
         if (g_debug_frame && stage <= 1 && getenv("XCDE_TRACE_CB") && getenv("XCDE_TRACE_CB")[0] == '2') {  // [XCDE] bound storage buffers
@@ -7758,6 +7765,9 @@ static bool gmem_import(uint64_t size) {
     gmem_buf = buf;
     gmem_mem = mem;
     gmem_size = size;
+    ss.vb_known = 0;
+    ss.known &= ~SS_IB;
+    cw_on_gmem_grow();
     VkMemoryPropertyFlags flags = memory.memoryTypes[ai.memoryTypeIndex].propertyFlags;
     LOG("[vk] guest heap imported for shader global memory: %llu MB (maxStorageBufferRange %u MB), memory type %u (%s)\n",
         (unsigned long long)(size >> 20), g_vk.props.limits.maxStorageBufferRange >> 20, ai.memoryTypeIndex,
@@ -8327,6 +8337,7 @@ static uint64_t audit_fs(void);
 // reach the limit. (An ageing / eviction pass was tried and churned buffers: stutters on the tester's RTX 4060.)
 typedef struct {
     uint64_t base, size; VkBuffer buf; VmaAllocation mem; bool sb;
+    uint32_t gen;  // [XCDE] vc_gen when last refreshed from GPU (used to retire CPU-overwritten mirrors)
     // [XCDE] Phase 2B (XCDE_XSH_LAZY=1): the writer pass left [dirty_lo, dirty_hi) unrefreshed; vk_end_pass copies it.
     bool dirty; uint64_t dirty_lo, dirty_hi;
 } XfbShadow;
@@ -8356,6 +8367,8 @@ static void xsh_drop(int k) {  // (its buffer freed or recycled once the submiss
         if (vc_ndead < VC_DEAD) { vc_dead[vc_ndead].b = o->buf; vc_dead[vc_ndead].m = o->mem; vc_dead[vc_ndead++].seq = seq; }
     }
     xsh[k] = xsh[--nxsh];
+    ss.vb_known = 0;
+    ss.known &= ~SS_IB;
 }
 static bool xsh_on(void) {
     static int on = -1;
@@ -8365,8 +8378,65 @@ static bool xsh_on(void) {
     }
     return on;
 }
+static uint64_t xsh_cpu_check_frame = ~0ull;
+static void xsh_sync_cpu_gen(XfbShadow *s) {
+    if (pt_state != 1 || !s || !s->size || s->base < HEAP_BASE || s->base - HEAP_BASE + s->size > HEAP_MAX) {
+        if (s) s->gen = vc_gen;
+        return;
+    }
+    uint64_t lo = (s->base - HEAP_BASE) & ~(VC_PAGE - 1);
+    uint64_t hi = (s->base - HEAP_BASE + s->size + VC_PAGE - 1) & ~(VC_PAGE - 1);
+    if (hi > HEAP_MAX) hi = HEAP_MAX;
+    static uint64_t pages[4096];
+    uint64_t pg = VC_PAGE;
+    int n = plat_written_pages(HEAP_BASE + lo, hi - lo, pages, 4096, &pg);
+    uint32_t g = ++vc_gen;
+    if (n < 0 || n >= 4096) {
+        for (uint64_t p = lo / VC_PAGE; p < hi / VC_PAGE; p++) vc_page_gen[p] = g;
+    } else {
+        for (int i = 0; i < n; i++) vc_page_gen[(pages[i] - HEAP_BASE) / VC_PAGE] = g;
+    }
+    s->gen = g;
+}
+static void xsh_retire_cpu_written(void) {
+    if (pt_state != 1 || !nxsh) return;
+    uint64_t f = renderer_present_count();
+    if (f == xsh_cpu_check_frame) return;
+    xsh_cpu_check_frame = f;
+    static uint64_t pages[4096];
+    for (int k = 0; k < nxsh;) {
+        XfbShadow *s = &xsh[k];
+        if (!s->size || s->base < HEAP_BASE || s->base - HEAP_BASE + s->size > HEAP_MAX) { k++; continue; }
+        uint64_t lo = (s->base - HEAP_BASE) & ~(VC_PAGE - 1);
+        uint64_t hi = (s->base - HEAP_BASE + s->size + VC_PAGE - 1) & ~(VC_PAGE - 1);
+        if (hi > HEAP_MAX) hi = HEAP_MAX;
+        uint64_t pg = VC_PAGE;
+        int n = plat_written_pages(HEAP_BASE + lo, hi - lo, pages, 4096, &pg);
+        uint32_t g = ++vc_gen;
+        if (n < 0 || n >= 4096) {
+            for (uint64_t p = lo / VC_PAGE; p < hi / VC_PAGE; p++) vc_page_gen[p] = g;
+        } else {
+            for (int i = 0; i < n; i++) vc_page_gen[(pages[i] - HEAP_BASE) / VC_PAGE] = g;
+        }
+        bool cpu_dirty = false;
+        for (uint64_t p = lo / VC_PAGE; p < hi / VC_PAGE; p++) {
+            if (vc_page_gen[p] > s->gen) { cpu_dirty = true; break; }
+        }
+        if (cpu_dirty) {
+            static int nlog;
+            if (nlog++ < 20) LOG("[vk] mirror %llx +%llu retired (CPU overwrote pages)\n",
+                                 (unsigned long long)s->base, (unsigned long long)s->size);
+            xsh_drop(k);
+            xsh_count(&xsh_n_retired, "retired (CPU write)");
+            continue;
+        }
+        k++;
+    }
+}
 static XfbShadow *xsh_find(uint64_t a, uint64_t n) {
     (void)n;  // (streams are bound with the buffer's whole size from an offset: past its end - the binding is clamped)
+    if (__builtin_expect(pt_state == 1 && nxsh != 0 && xsh_cpu_check_frame != renderer_present_count(), 0))
+        xsh_retire_cpu_written();
     for (int i = 0; i < nxsh; i++) if (a >= xsh[i].base && a < xsh[i].base + xsh[i].size) return &xsh[i];
     return NULL;
 }
@@ -8467,6 +8537,7 @@ static XfbShadow *xsh_written(uint64_t base, uint64_t size, uint64_t at, uint64_
             if (vmaCreateBuffer(g_vk.vma, &bi, &ai, &s->buf, &s->mem, NULL) != VK_SUCCESS) return NULL;
         }
         s->base = base; s->size = size;
+        xsh_sync_cpu_gen(s);
         nxsh++;
         xsh_copy(s, cb, base, size);  // (whole: already includes [at, at + n) written to gmem_buf)
         if (!reused) {
@@ -8477,12 +8548,13 @@ static XfbShadow *xsh_written(uint64_t base, uint64_t size, uint64_t at, uint64_
         return s;
     }
     if (at + n > base + size) n = base + size - at;
+    s->gen = vc_gen;
     xsh_copy(s, cb, at, n);
     return NULL;
 }
 
-static uint64_t xsh_want[32];  // (T197) addresses of in-place vertex reads of GPU-written pages
-static int nwant;
+static uint64_t xsh_want[32];  // (T197) ring of addresses of in-place vertex reads of GPU-written pages
+static int nwant, xsh_want_next;
 static bool xsh_store_on(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("XCDE_STORE_SHADOW"); on = !(e && *e == '0') && xsh_on(); }
@@ -8754,6 +8826,7 @@ static int cw_novr;
 static struct { uint64_t lo, hi; } cw_pend[CW_NPEND];
 static int cw_npend;
 static uint64_t cw_frame = ~0ull, cw_next, cw_end;
+static uint64_t cw_third_seq[3];  // [XCDE] last submission seq that wrote each CW_SLACK third (prevents 3-frame wrap overwrite)
 static bool cw_slack_ok;
 static uint64_t cw_stat_draws, cw_stat_points, cw_stat_published, cw_stat_bytes, cw_stat_fallback, cw_ns_run, cw_ns_pub, cw_ns_total;
 // XCDE_CPU_WRITERS=2 (diagnostics): the CPU result goes to a side copy, the GPU still runs the draw, and the draw is
@@ -8772,6 +8845,7 @@ typedef struct {
     uint64_t s0, s0n;            // output binding (storage slot 0)
     uint64_t ub[15][2];          // the vertex stage's uniform bindings
     const uint8_t *src[2];
+    uint64_t src_sz[2];          // byte size of each bound input stream (for input-overlap invalidation)
     uint32_t stride[2], fmt[2];
 } CwKey;
 typedef struct { CwKey k; uint64_t lo, hi; const uint8_t *snap; bool dead; } CwDone;
@@ -8791,10 +8865,25 @@ static void cw_done_published(uint64_t lo, uint64_t hi, uint64_t slot) {  // (a 
         if (!d->dead && !d->snap && lo <= d->lo && d->hi <= hi) d->snap = (const uint8_t *)(uintptr_t)(slot + (d->lo - lo));
     }
 }
-static void cw_done_overwritten(uint64_t lo, uint64_t hi) {  // (heap bytes [lo, hi) rewritten: unpublished results lost)
+static void cw_done_overwritten(uint64_t lo, uint64_t hi) {  // (heap bytes [lo, hi) rewritten: unpublished results & cached inputs invalidated)
     for (int i = 0; i < cw_ndone; i++) {
         CwDone *d = &cw_done[i];
-        if (!d->snap && d->lo < hi && lo < d->hi) d->dead = true;
+        if (d->dead) continue;
+        if (!d->snap && d->lo < hi && lo < d->hi) { d->dead = true; continue; }
+        bool hit = false;
+        for (int q = 0; q < 15 && !hit; q++) {
+            uint64_t ua = d->k.ub[q][0];
+            if (!ua) continue;
+            uint64_t un = d->k.ub[q][1] ? d->k.ub[q][1] : 256;
+            if (ua < hi && lo < ua + un) hit = true;
+        }
+        for (int s = 0; s < 2 && !hit; s++) {
+            uint64_t sa = (uint64_t)(uintptr_t)d->k.src[s];
+            if (!sa) continue;
+            uint64_t sn = d->k.src_sz[s] ? d->k.src_sz[s] : 1;
+            if (sa < hi && lo < sa + sn) hit = true;
+        }
+        if (hit) d->dead = true;
     }
 }
 
@@ -8816,25 +8905,51 @@ static const void *cw_program(uint64_t fingerprint, uint64_t code) {
 // the snapshot area: the top CW_SLACK bytes of the imported heap, beyond the heap the game set (SetHeapSize) - mapped,
 // GPU-visible through the same buffer as the heap, and never touched by the game. Frame f writes third f % 3 (the
 // game waits for each frame's GPU work before the next, so a third is free again two frames later).
+static void cw_bindings_changed(void);
 static void cw_new_frame(void) {
     uint64_t f = renderer_present_count();
     if (f == cw_frame) return;
+    bool had = cw_novr != 0 || cw_npend != 0;
     cw_frame = f;
     cw_novr = 0;
     cw_npend = 0;
     cw_ndone = 0;
+    if (had) cw_bindings_changed();
+    xsh_retire_cpu_written();
     uint64_t top = gmem_size < HEAP_MAX ? gmem_size : HEAP_MAX;
+    if (g_vk.props.limits.maxStorageBufferRange && top > g_vk.props.limits.maxStorageBufferRange)
+        top = g_vk.props.limits.maxStorageBufferRange;
+    top &= ~0xFFFFull;
     cw_slack_ok = gmem_buf && top >= CW_SLACK && kernel_heap_size() <= top - CW_SLACK;
     uint64_t third = CW_SLACK / 3 & ~0xFFFFull;
-    cw_next = HEAP_BASE + top - CW_SLACK + third * (f % 3);
+    uint64_t slot_idx = f % 3;
+    if (cw_slack_ok && cw_third_seq[slot_idx] > vk_completed_seq())
+        vk_wait_seq(cw_third_seq[slot_idx]);
+    cw_next = HEAP_BASE + top - CW_SLACK + third * slot_idx;
     cw_end = cw_next + third;
+}
+
+static void cw_on_gmem_grow(void) {
+    if (cw_slack_ok && cw_next < HEAP_BASE + kernel_heap_size()) cw_slack_ok = false;
+}
+
+static void cw_reset(void) {
+    cw_frame = ~0ull;
+    cw_next = cw_end = 0;
+    cw_novr = cw_npend = cw_ndone = 0;
+    cw_slack_ok = false;
+    cw_since_barrier = false;
+    memset(cw_third_seq, 0, sizeof cw_third_seq);
 }
 
 static void cw_bindings_changed(void) {  // (fetches and storage tables resolved before now may name another snapshot)
     ss.vb_known = 0;
+    ss.known &= ~SS_IB;
     g_fast_gen++;
     g_stage_desc_gen[0]++;
     g_stage_desc_gen[1]++;
+    g_stage_sbuf_gen[0]++;
+    g_stage_sbuf_gen[1]++;
 }
 
 static void cw_publish(uint64_t lo, uint64_t hi) {
@@ -8863,6 +8978,7 @@ static void cw_publish(uint64_t lo, uint64_t hi) {
     memcpy((void *)(uintptr_t)at, (const void *)(uintptr_t)lo, n);
     cw_ns_pub += plat_now_ns() - t0;
     cw_next = at + n;
+    cw_third_seq[cw_frame % 3] = vk_pending_seq();
     cw_ovr[cw_novr++] = (CwOverride){lo, n, at};
     cw_done_published(lo, lo + n, at);
     cw_stat_published++;
@@ -8900,10 +9016,16 @@ static bool cw_lookup(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize 
 }
 
 // cbuf_info: a storage buffer binding whose start lies in a snapshot reads the snapshot (the character's vertex shaders
-// load their skinning matrices with LDG through storage slot 0)
-static uint64_t cw_remap_storage(uint64_t addr) {
-    for (int i = 0; i < cw_novr; i++)
-        if (addr >= cw_ovr[i].base && addr < cw_ovr[i].base + cw_ovr[i].size) return cw_ovr[i].slot + (addr - cw_ovr[i].base);
+// load their skinning matrices with LDG through storage slot 0); clamp the bound size so reads never spill into the next slot.
+static uint64_t cw_remap_storage(uint64_t addr, uint64_t *size) {
+    for (int i = 0; i < cw_novr; i++) {
+        const CwOverride *o = &cw_ovr[i];
+        if (addr >= o->base && addr < o->base + o->size) {
+            uint64_t avail = o->base + o->size - addr;
+            if (size && (*size == 0 || *size > avail)) *size = avail;
+            return o->slot + (addr - o->base);
+        }
+    }
     return addr;
 }
 
@@ -9075,7 +9197,12 @@ static bool cw_draw(const Prog *pr, const CmdRec *r, bool indexed, uint32_t mode
         key.s0n = s0v.size;
         for (int k = 0; k < 15; k++)  // (only the buffers the program reads: the others differ between the G-buffer and shadow views)
             if (pr->vi->cbuf_mask & (1u << (k + 3))) { key.ub[k][0] = st.ubuf[0][k].addr; key.ub[k][1] = st.ubuf[0][k].size; }
-        for (int i = 0; i < 2; i++) { key.src[i] = src[i]; key.stride[i] = stride[i]; key.fmt[i] = (uint32_t)fmt[i]; }
+        for (int i = 0; i < 2; i++) {
+            key.src[i] = src[i];
+            key.src_sz[i] = src[i] ? (uint64_t)(first + count) * stride[i] + cw_format_bytes(fmt[i]) : 0;
+            key.stride[i] = stride[i];
+            key.fmt[i] = (uint32_t)fmt[i];
+        }
         for (int i = 0; i < cw_ndone && !hit; i++)
             if (cw_done[i].snap && !cw_done[i].dead && !memcmp(&cw_done[i].k, &key, sizeof key)) hit = &cw_done[i];
     }
@@ -9241,11 +9368,13 @@ static inline bool guest_direct_with_cache(uint64_t addr, uint64_t size, VkBuffe
         if (s) { *buf = s->buf; *off = addr - s->base; g_direct_limit = s->base + s->size - addr; return true; }
     }
     if (use_cache && __builtin_expect(vc_on != 0, 0) && vcache_lookup(addr, size, buf, off)) return true;
-    if (__builtin_expect(pt_state == 1 && nwant < 32, 0) && vc_page_gpu[(addr - HEAP_BASE) / VC_PAGE] && xsh_store_on()) {  // (T197)
+    if (__builtin_expect(pt_state == 1, 0) && vc_page_gpu[(addr - HEAP_BASE) / VC_PAGE] && xsh_store_on()) {  // (T197)
         bool k = false;
         for (int i = 0; i < nwant; i++) k |= xsh_want[i] == addr;
-        if (!k) xsh_want[nwant++] = addr;
-        if (nwant == 32) LOG("[vk] mirrors: in-place read list full (32): later GPU-written ranges get no store mirror\n");  // (issue #25)
+        if (!k) {
+            if (nwant < 32) xsh_want[nwant++] = addr;
+            else { xsh_want[xsh_want_next] = addr; xsh_want_next = (xsh_want_next + 1) & 31; }
+        }
     }
     *buf = gmem_buf;
     *off = addr - HEAP_BASE;
@@ -9298,6 +9427,10 @@ void vk_exec_reset(void) {
     g_cs_n = 0;
     gcopy_gen++;
     nwant = 0;
+    xsh_want_next = 0;
+    xsh_cpu_check_frame = ~0ull;
+    cw_reset();
+    gw_reset();
     pthread_mutex_lock(&pw_lock); memset(pw_seen, 0, sizeof pw_seen); pthread_mutex_unlock(&pw_lock);  // [XCDE] issue #25: a new boot prewarms again
     for (int i = 0; i < nxsh; i++) vmaDestroyBuffer(g_vk.vma, xsh[i].buf, xsh[i].mem);  // (GPU idle; refilled on their next write)
     nxsh = 0;
@@ -9962,6 +10095,15 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
         }
         LOG("\n");
     }
+    if (cp->si->uses_gmem && __builtin_expect(cw_novr != 0 || cw_npend != 0, 0)) {
+        cw_new_frame();
+        for (int k = 0; k < 16; k++) {
+            uint64_t a = st.sbuf[5][k].addr, n = st.sbuf[5][k].size;
+            if (!a || !n) continue;
+            if (cp->si->uses_gmem_store) cw_invalidate_gpu_write(a, a + n, st.program->stages[5].code_addr);
+            else cw_publish_overlapping(a, a + n);
+        }
+    }
     if (cp->si->uses_gmem_map) gfast_prepare(cb);
     g_draw_wide_remap = 0;  // [XCDE] frost fix: compute dispatches have no wide-box verdict (and don't read the box rows)
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->pipe);
@@ -9974,7 +10116,12 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     vkCmdDispatch(cb, gx, gy, gz);
     if (gpu_draw_cull && cp->si->uses_gmem_store) cull_note_write(sub(), (Range){0});
     if (cp->si->uses_gmem_map && cp->si->uses_gmem_store) gfast_finish(cb);
-    if (cp->si->uses_gmem_store) { vc_mark_sbufs(5); if (nwant || nxsh) xsh_stored(5, (Range){0}, false, false); atomic_store(&host_read_pending, true); }
+    if (cp->si->uses_gmem_store) {
+        gw_note_gpu_store_stage(5);
+        vc_mark_sbufs(5);
+        if (nwant || nxsh) xsh_stored(5, (Range){0}, false, false);
+        atomic_store(&host_read_pending, true);
+    }
     gmem_stage_finish(cp->si->uses_gmem_store);
     stat_dispatches++;
 }
@@ -10309,23 +10456,33 @@ static int gw_on(void) {
 static struct { uint64_t lo, hi; } gw_gpu_wr[GW_NWR];
 static int gw_ngpu_wr = -1;
 static uint64_t gw_gpu_wr_frame = ~0ull;
-static void gw_note_gpu_store(void) {
+static void gw_note_gpu_store_range(uint64_t lo, uint64_t hi) {
+    if (!lo || hi <= lo) return;
     uint64_t f = renderer_present_count();
     if (f != gw_gpu_wr_frame) { gw_gpu_wr_frame = f; gw_ngpu_wr = 0; }
-    for (int i = 0; i < 16 && gw_ngpu_wr <= GW_NWR; i++) {
-        Range s = st.sbuf[0][i];
-        if (!s.addr || !s.size) continue;
-        bool known = false;  // (the same buffers come back draw after draw: grow an entry instead of adding one)
-        for (int q = gw_ngpu_wr - 1; q >= 0 && !known; q--)
-            if (gw_gpu_wr[q].lo <= s.addr + s.size && s.addr <= gw_gpu_wr[q].hi) {
-                if (s.addr < gw_gpu_wr[q].lo) gw_gpu_wr[q].lo = s.addr;
-                if (s.addr + s.size > gw_gpu_wr[q].hi) gw_gpu_wr[q].hi = s.addr + s.size;
-                known = true;
-            }
-        if (known) continue;
-        if (gw_ngpu_wr < GW_NWR) { gw_gpu_wr[gw_ngpu_wr].lo = s.addr; gw_gpu_wr[gw_ngpu_wr].hi = s.addr + s.size; gw_ngpu_wr++; }
-        else gw_ngpu_wr = GW_NWR + 1;  // (overflow: everything counts as written)
+    if (gw_ngpu_wr > GW_NWR) return;
+    for (int q = gw_ngpu_wr - 1; q >= 0; q--) {
+        if (gw_gpu_wr[q].lo <= hi && lo <= gw_gpu_wr[q].hi) {
+            if (lo < gw_gpu_wr[q].lo) gw_gpu_wr[q].lo = lo;
+            if (hi > gw_gpu_wr[q].hi) gw_gpu_wr[q].hi = hi;
+            return;
+        }
     }
+    if (gw_ngpu_wr < GW_NWR) { gw_gpu_wr[gw_ngpu_wr].lo = lo; gw_gpu_wr[gw_ngpu_wr].hi = hi; gw_ngpu_wr++; }
+    else gw_ngpu_wr = GW_NWR + 1;  // (overflow: everything counts as written)
+}
+static void gw_note_gpu_store_stage(int stage) {
+    for (int i = 0; i < 16; i++) {
+        Range s = st.sbuf[stage][i];
+        if (s.addr && s.size) gw_note_gpu_store_range(s.addr, s.addr + s.size);
+    }
+}
+static bool gw_range_cw_overridden(uint64_t a, uint64_t n) {
+    for (int i = 0; i < cw_novr; i++)
+        if (cw_ovr[i].base < a + n && a < cw_ovr[i].base + cw_ovr[i].size) return true;
+    for (int i = 0; i < cw_npend; i++)
+        if (cw_pend[i].lo < a + n && a < cw_pend[i].hi) return true;
+    return false;
 }
 static bool gw_range_gpu_written(uint64_t a, uint64_t n) {
     for (int k = 0; k < nxsh; k++) if (xsh[k].base < a + n && a < xsh[k].base + xsh[k].size) return true;
@@ -10414,6 +10571,15 @@ static void gw_hw_add(uint64_t a, uint64_t n) {
     else gw_nhw = 65;
 }
 static uint64_t gw_fb[10];
+static void gw_reset(void) {
+    gw_ngpu_wr = 0;
+    gw_gpu_wr_frame = ~0ull;
+    gw_ntgt = 0;
+    gw_tgt_lo = ~0ull;
+    gw_tgt_hi = 0;
+    gw_nhw = 0;
+    gw_hw_seq = ~0ull;
+}
 static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
     bool sparse = pr->point_writer == WRITER_SPARSE;
     if (sparse ? !gw_morph_on() : pr->point_writer != WRITER_LINEAR) return false;
@@ -10421,6 +10587,9 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
     if (pr->fi->uses_gmem_store || pr->gi || pr->has_images) return false;
     uint32_t first = (uint32_t)r->x[1], count = (uint32_t)r->x[2], inst = r->x[4] ? (uint32_t)r->x[4] : 1;
     if (inst != 1 || !count) return false;
+    // [XCDE] A linear writer with first > 0 only populates [first*48, (first+count)*48); hoisting it into a fresh
+    // private slot would leave [0, first*48) uninitialized and drop any earlier override covering that prefix.
+    if (!sparse && first != 0) { gw_fb[9]++; gw_stat_fallback++; return false; }
     Range s0 = st.sbuf[0][0];
     uint64_t need = sparse ? s0.size : (uint64_t)(first + count) * 48;
     if (!s0.addr || s0.addr < HEAP_BASE || !s0.size || need > s0.size || s0.addr + s0.size > HEAP_BASE + gmem_size) return false;
@@ -10446,16 +10615,17 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
     for (int k = 0; k < 15; k++) {
         if (!(pr->vi->cbuf_mask & (1u << (k + 3)))) continue;
         Range u = st.ubuf[0][k];
-        if (u.addr && gw_range_gpu_written(u.addr, u.size ? u.size : 256)) {
+        uint64_t usz = u.size ? u.size : 256;
+        if (u.addr && (gw_range_gpu_written(u.addr, usz) || gw_range_cw_overridden(u.addr, usz))) {
             static int nlog;
             if (nlog++ < 6) {
                 bool in_xsh = false;
-                for (int q = 0; q < nxsh; q++) if (xsh[q].base < u.addr + (u.size ? u.size : 256) && u.addr < xsh[q].base + xsh[q].size) in_xsh = true;
+                for (int q = 0; q < nxsh; q++) if (xsh[q].base < u.addr + usz && u.addr < xsh[q].base + xsh[q].size) in_xsh = true;
                 LOG("[skin] fallback: vs %llx cb%d %llx +%llu written by %s (gpu stores this frame %d)\n", (unsigned long long)pr->code[0], k + 3,
-                    (unsigned long long)u.addr, (unsigned long long)u.size, in_xsh ? "xfb shadow" : "a GPU store draw", gw_ngpu_wr);
+                    (unsigned long long)u.addr, (unsigned long long)u.size, in_xsh ? "xfb shadow" : "a GPU store/snapshot", gw_ngpu_wr);
             }
             gw_fb[1]++; gw_stat_fallback++; return false; }
-        if (u.addr && gw_hw_hit(u.addr, u.size ? u.size : 256)) ubar = true;
+        if (u.addr && gw_hw_hit(u.addr, usz)) ubar = true;
     }
     VkPrimitiveTopology topo;
     uint8_t cls;
@@ -10492,7 +10662,7 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
         k.divisor[s] = s < st.nstream && k.stride[s] ? st.stream[s][1] : 0;
         if (k.divisor[s] > 1 && !g_vk.divisor) k.divisor[s] = 1;
         Range v = st.vbuf[s];
-        if (!v.addr || !v.size || k.divisor[s] || gw_range_gpu_written(v.addr, v.size)) { gw_fb[2]++; gw_stat_fallback++; return false; }
+        if (!v.addr || !v.size || k.divisor[s] || gw_range_gpu_written(v.addr, v.size) || gw_range_cw_overridden(v.addr, v.size)) { gw_fb[2]++; gw_stat_fallback++; return false; }
         if (v.addr < HEAP_BASE || v.addr + v.size > HEAP_BASE + gmem_size) { gw_fb[3]++; gw_stat_fallback++; return false; }
         if (s0.addr < v.addr + v.size && v.addr < s0.addr + s0.size) { gw_fb[4]++; gw_stat_fallback++; return false; }  // (reads the arena)
         if (gw_hw_hit(v.addr, v.size)) ubar = true;
@@ -10515,6 +10685,7 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
     for (int i = 0, n = 0; i < 17 && n < 2; i++) {
         if (!(k.used_streams & (1u << i)) || i == ZERO_BINDING) continue;
         key.src[n] = (const uint8_t *)(uintptr_t)st.vbuf[i].addr;
+        key.src_sz[n] = st.vbuf[i].size;
         key.stride[n] = k.stride[i];
         key.fmt[n] = (uint32_t)i;
         n++;
@@ -10624,6 +10795,7 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
     gw_recording = false;
     cw_since_barrier = true;
     if (sparse) {
+        vc_mark_gpu(s0.addr - HEAP_BASE, s0.addr - HEAP_BASE + s0.size);
         gw_hw_add(s0.addr, s0.size);
         cw_done_overwritten(s0.addr, s0.addr + s0.size);
         gw_stat_morph++;
@@ -10631,6 +10803,7 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
     }
     gw_hw_add(slot, need);
     cw_next = slot + need;
+    cw_third_seq[cw_frame % 3] = vk_pending_seq();
     gw_install(s0.addr, need, slot);
     if (cw_dedupe_on()) {
         if (cw_ndone == CW_NDONE) cw_ndone = 0;
@@ -12879,7 +13052,11 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
         cw_ns_total += plat_now_ns() - t0;
         if (done) { stat_draws++; return; }
     }
-    if (pr->vi->uses_gmem_store && !st.xfb_on) gw_note_gpu_store();  // (T-SKIN-HOIST: what hoisted writers must not read)
+    if (pr->vi->uses_gmem_store && !st.xfb_on) gw_note_gpu_store_stage(0);  // (T-SKIN-HOIST: what hoisted writers must not read)
+    if (pr->fi->uses_gmem_store) gw_note_gpu_store_stage(1);
+    if (pr->gi && pr->gi->uses_gmem_store) gw_note_gpu_store_stage(2);
+    if (st.xfb_on && st.xfb_buf[0].addr && st.xfb_buf[0].size)
+        gw_note_gpu_store_range(st.xfb_buf[0].addr, st.xfb_buf[0].addr + st.xfb_buf[0].size);
     gw_note_main_reads(pr);  // (T-MORPH-HOIST)
     // [XCDE] T186: the Link's Awakening recomp's per-draw hooks (mirror mode, pot / bottle / heart tints, the pets
     // item cursor, widescreen backdrop detection) ran here on every draw; XCDE has none of them. The fragment
@@ -16407,6 +16584,7 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_UPDATE_UNIFORM_BUFFER:
             watch_mem_note("inline uniform update", r->x[0] + r->x[2], r->x[3]);
             cw_ndone = 0;  // (T-SKIN-ONCE: a writer's inputs may have changed in place)
+            if (r->x[3]) cw_invalidate_gpu_write(r->x[0] + r->x[2], r->x[0] + r->x[2] + r->x[3], 0);
             xsh_retire_overlaps(r->x[0] + r->x[2], r->x[3]);
             memcpy((void *)(uintptr_t)(r->x[0] + r->x[2]), x, r->x[3]);
             guest_copy_flush();  // (cbuf copies shared within the submission are stale now)
@@ -16501,6 +16679,8 @@ static void exec_list(uint64_t handle, int depth) {
             wait_why = "buffer -> buffer copy";
             renderer_flush();
             watch_mem_note("buffer copy", r->x[1], r->x[2]);
+            cw_ndone = 0;
+            if (r->x[2]) cw_invalidate_gpu_write(r->x[1], r->x[1] + r->x[2], 0);
             xsh_retire_overlaps(r->x[1], r->x[2]);
             plat_will_write(r->x[1], r->x[2]);
             memmove((void *)(uintptr_t)r->x[1], (void *)(uintptr_t)r->x[0], r->x[2]);
@@ -16514,6 +16694,8 @@ static void exec_list(uint64_t handle, int depth) {
             uint32_t val = (uint32_t)r->x[2];
             if (dst && sz) {
                 watch_mem_note("buffer clear", dst, sz);
+                cw_ndone = 0;
+                cw_invalidate_gpu_write(dst, dst + sz, 0);
                 xsh_retire_overlaps(dst, sz);
                 plat_will_write(dst, sz);
                 uint32_t *p32 = (uint32_t *)(uintptr_t)dst;

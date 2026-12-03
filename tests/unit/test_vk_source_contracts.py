@@ -240,6 +240,45 @@ class VulkanSourceContracts(unittest.TestCase):
         self.assertNotIn("at += sizeof anchor - 1;", code)
         self.assertIn("r41 = as_u(as_f(r41) * %sf);", code)
 
+    def test_character_skinning_and_mirror_coherency_invariants(self):
+        """Character vertex coherency across skinning hoist, snapshots, compute, copies, and mirrors."""
+        exec_c = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+
+        # 1. Storage remapping clamps size to the snapshot's available bytes (prevents spilling into next slot).
+        remap = exec_c.split("static uint64_t cw_remap_storage(uint64_t addr, uint64_t *size) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("uint64_t avail = o->base + o->size - addr;", remap)
+        self.assertIn("if (size && (*size == 0 || *size > avail)) *size = avail;", remap)
+
+        # 2. CW_SLACK respects maxStorageBufferRange and waits on in-flight 3-frame ring slot reuse.
+        new_frame = exec_c.split("static void cw_new_frame(void) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("g_vk.props.limits.maxStorageBufferRange", new_frame)
+        self.assertIn("cw_third_seq[slot_idx] > vk_completed_seq()", new_frame)
+        self.assertIn("xsh_retire_cpu_written();", new_frame)
+
+        # 3. Linear hoisting rejects partial writes (first != 0) and checks cw overrides on inputs.
+        gw = exec_c.split("static bool gw_draw(", 1)[1].split("static void draw(", 1)[0]
+        self.assertIn("if (!sparse && first != 0)", gw)
+        self.assertIn("gw_range_cw_overridden(u.addr, usz)", gw)
+        self.assertIn("gw_range_cw_overridden(v.addr, v.size)", gw)
+        self.assertIn("vc_mark_gpu(s0.addr - HEAP_BASE, s0.addr - HEAP_BASE + s0.size);", gw)
+
+        # 4. Compute dispatches and buffer commands invalidate snapshots and track GPU stores.
+        dispatch = exec_c.split("static void dispatch_compute(", 1)[1].split("stat_dispatches++;", 1)[0]
+        self.assertIn("cw_invalidate_gpu_write(", dispatch)
+        self.assertIn("gw_note_gpu_store_stage(5);", dispatch)
+        cmd_exec = exec_c.split("case CMD_BARRIER:", 1)[1]
+        for cmd in ("case CMD_UPDATE_UNIFORM_BUFFER:", "case CMD_COPY_BUFFER_TO_BUFFER:", "case CMD_CLEAR_BUFFER:"):
+            body = cmd_exec.split(cmd, 1)[1].split("break;", 1)[0]
+            self.assertIn("cw_invalidate_gpu_write(", body, f"missing snapshot invalidation in {cmd}")
+
+        # 5. Store/XFB mirrors retire when CPU overwrites their guest pages and invalidate cached bindings on drop.
+        drop = exec_c.split("static void xsh_drop(int k)", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("ss.vb_known = 0;", drop)
+        self.assertIn("ss.known &= ~SS_IB;", drop)
+        reset = exec_c.split("void vk_exec_reset(void) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("cw_reset();", reset)
+        self.assertIn("gw_reset();", reset)
+
 
 if __name__ == "__main__":
     unittest.main()
