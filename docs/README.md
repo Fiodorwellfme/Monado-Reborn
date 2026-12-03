@@ -10,6 +10,7 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md) for the documentation-language rule.
 |---|---|
 | A player / first run | [`../README.md`](../README.md), [`user/es/README.md`](user/es/README.md) (Spanish), [`PERFORMANCE_UI.md`](PERFORMANCE_UI.md), [`VULKAN_DLSS_FPS.md`](VULKAN_DLSS_FPS.md) |
 | Building from source | [`guides/BUILD-CMAKE.md`](guides/BUILD-CMAKE.md) (Windows/Linux CMake), [`guides/LINUX.md`](guides/LINUX.md), [`guides/PGO.md`](guides/PGO.md) |
+| RecompLauncher (manifest, setup step, achievements) | [`guides/RECOMPLAUNCHER.md`](guides/RECOMPLAUNCHER.md) |
 | Changing low-level code | [`guides/LIFTER_LOCALS.md`](guides/LIFTER_LOCALS.md), [`contracts/`](contracts/), [`UPSTREAM.md`](UPSTREAM.md) |
 | Contributing | [`../CONTRIBUTING.md`](../CONTRIBUTING.md), [`dev/tasks.md`](dev/tasks.md), [`adr/README.md`](adr/README.md) |
 | Understanding a decision | [`adr/`](adr/) and its [index](adr/README.md), [`dev/spec.md`](dev/spec.md) (requirements), [`dev/plan.md`](dev/plan.md) (frozen phase-0 plan) |
