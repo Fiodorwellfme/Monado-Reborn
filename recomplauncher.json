@@ -15,12 +15,12 @@
     }
   ],
   "start": {
-    "program": ["build/xcde.exe", "Monado-x86_64.AppImage"],
+    "program": ["build/xcde.exe", "Monado-x86_64.AppImage", "AppRun"],
     "args": ["--game", "{input:game}"],
     "env": { "MONADO_DATA_ROOT": "{install}" }
   },
   "prepare": {
-    "program": ["build/gamebuild/monado-gamebuild.exe", "Monado-x86_64.AppImage"],
+    "program": ["build/gamebuild/monado-gamebuild.exe", "Monado-x86_64.AppImage", "AppRun"],
     "args": ["--prepare", "--root", "{input:game}", "--out", "{install}/gamebuild"],
     "env": { "MONADO_DATA_ROOT": "{install}" },
     "label": "Building the game code from your copy",
@@ -158,6 +158,15 @@
       "when": { "upscaler": "fsr3" }
     },
     {
+      "id": "hdr", "label": "HDR",
+      "help": "HDR output for an HDR screen. Turn HDR on in your system first; with HDR off there, the game stays in SDR.",
+      "choices": [
+        { "label": "Off", "set": { "hdr_enabled": "0" } },
+        { "label": "On", "set": { "hdr_enabled": "1" } }
+      ],
+      "defaults": { "hdr_enabled": "0" }
+    },
+    {
       "id": "antialias", "label": "Anti-aliasing",
       "help": "SMAA smooths jagged edges at a small cost.",
       "choices": [
@@ -202,6 +211,18 @@
         { "label": "Surround 5.1", "set": { "audio_channels": "5.1" } }
       ],
       "defaults": { "audio_channels": "auto" }
+    },
+    {
+      "id": "button_icons", "label": "Button prompts",
+      "help": "Auto matches your controller. Xbox and PlayStation prompts need their button packs in the mods folder; without them the game shows Switch buttons.",
+      "choices": [
+        { "label": "Auto", "set": { "button_icons": "auto" } },
+        { "label": "Switch", "set": { "button_icons": "switch", "mod_icons_xbox": "0", "mod_icons_playstation": "0", "mod_icons_keyboard": "0" } },
+        { "label": "Xbox", "set": { "button_icons": "xbox", "mod_icons_xbox": "1", "mod_icons_playstation": "0", "mod_icons_keyboard": "0" } },
+        { "label": "PlayStation", "set": { "button_icons": "playstation", "mod_icons_xbox": "0", "mod_icons_playstation": "1", "mod_icons_keyboard": "0" } },
+        { "label": "Keyboard", "set": { "button_icons": "keyboard", "mod_icons_xbox": "0", "mod_icons_playstation": "0", "mod_icons_keyboard": "1" } }
+      ],
+      "defaults": { "button_icons": "auto" }
     },
     {
       "id": "language", "label": "Game language",

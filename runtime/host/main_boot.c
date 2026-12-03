@@ -20,6 +20,7 @@
 #include "../rt.h"
 #include "../settings.h"
 #include "../services/game_files.h"  // [XCDE] T280
+#include "../hle/achievements.h"  // [XCDE] Recomp Achievements (RecompLauncher)
 #include "utf8_path.h"  // [XCDE] T278: UTF-8 paths through the wide APIs
 
 const char *g_romfs_dir;
@@ -282,6 +283,7 @@ int main(int argc, char **argv) {
     if (!gamelib_load(root, no_code, sizeof no_code)) FATAL("Cannot start the game: %s\n", no_code);
     kernel_init();
     dispatch_init();
+    xcde_achievements_init();  // [XCDE] Recomp Achievements: connects only when RecompLauncher started us (RL_SESSION)
 
     uint32_t stack_size = 0x100000;
     int prio = 44;

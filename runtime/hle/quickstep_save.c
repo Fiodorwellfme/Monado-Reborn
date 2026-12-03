@@ -3,6 +3,7 @@
 #include "../hle.h"
 #include "../settings.h"
 #include "quickstep_save.h"
+#include "achievements.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
@@ -660,6 +661,9 @@ void quickstep_save_loading(void) {
 }
 void quickstep_save_adopt(Cpu *c) {
     uint64_t raw=c->x[22];if(!range(raw,QUICKSTEP_SAVE_BYTES))return;
+    // [XCDE] Recomp Achievements: the native decode of a loaded save's playing data (Load and Continue only, never New
+    // Game); unlocks right after it are not Ranked.
+    xcde_achievements_save_loaded();
     char name[32]={0};uint32_t expected=0;bool selected;Observation found={0};uint8_t hash[32];
     pthread_mutex_lock(&lock);uint64_t epoch=lifecycle;selected=load_selected;strcpy(name,selected_name);expected=selected_story;
     for(unsigned i=0;i<OBSERVATIONS;++i)if(read_intents[i].age&&read_intents[i].name[0]&&read_intents[i].address==raw) {

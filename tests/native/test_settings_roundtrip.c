@@ -12,6 +12,16 @@
 void rt_logf(const char *fmt, ...) { (void)fmt; }
 bool bind_settings_load(const char *key, const char *value) { (void)key; (void)value; return false; }
 void bind_settings_save(FILE *f) { fputs("mouse_look = 1\n", f); }
+static int g_cheats_reported = -1;  // [XCDE] what runtime/hle/achievements.c would be told (Casual for cheats)
+void xcde_achievements_cheats(bool any_active) { g_cheats_reported = any_active; }
+bool settings_mod_enabled(const char *name);
+static void set_env(const char *name, const char *value) {
+#ifdef _WIN32
+    assert(!_putenv_s(name, value ? value : ""));
+#else
+    assert(value ? !setenv(name, value, 1) : !unsetenv(name));
+#endif
+}
 int main(int argc, char **argv) {
     assert(argc == 2);
 #ifdef _WIN32
@@ -32,6 +42,17 @@ int main(int argc, char **argv) {
           "audio_channels = 5.1\n"
           "future_plugin = preserve this\n", f); fclose(f);
     settings_load();
+    assert(g_cheats_reported == 1);  // [XCDE] damage dealt at 250 %: the achievements session goes Casual
+    // [XCDE] RecompLauncher: button_icons is auto (not in the file), so RECOMPLAUNCHER_PAD picks the prompt pack; other
+    // mods keep their default (on) and nothing is remembered once the variable is gone.
+    assert(!settings_mod_enabled("icons_xbox") && settings_mod_enabled("some_mod"));
+    set_env("RECOMPLAUNCHER_PAD", "xbox");
+    assert(settings_mod_enabled("icons_xbox") && !settings_mod_enabled("icons_playstation"));
+    assert(!settings_mod_enabled("icons_keyboard") && settings_mod_enabled("some_mod"));
+    set_env("RECOMPLAUNCHER_PAD", "playstation");
+    assert(!settings_mod_enabled("icons_xbox") && settings_mod_enabled("icons_playstation"));
+    set_env("RECOMPLAUNCHER_PAD", NULL);
+    assert(!settings_mod_enabled("icons_xbox") && !settings_mod_enabled("icons_playstation"));
     assert(g_settings.audio_channels == AUDIO_OUT_SURROUND_51);
     assert(g_settings.grass_lod == GRASS_ULTRA);
     // [XCDE] GitHub #171: the enlarged MPF block supports Ultra (3x), legacy

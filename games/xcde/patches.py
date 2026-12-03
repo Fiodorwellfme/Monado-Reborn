@@ -527,6 +527,33 @@ PATCHES[0x7000458fb8] = Patch(0x1e2e1000, _cheats_high_jump, 'T276',
                               'fmov s0, #1.0 - jump-height scale (optional x8); native impulse and landing kept')
 
 
+# Recomp Achievements (runtime/hle/achievements.c, docs/guides/RECOMPLAUNCHER.md): the game's own achievements
+# (MNU_playaward, rows 1..200) are completed in one native setter, f_70000b5c50(context, id, set, notify). It writes the
+# award's flag (0x325800c8 + id) and, when `set`, tail-calls the award's reward and notice (f_70000b5cc0). Its only
+# caller, the award checker f_700007af60, returns first when the award is already done (f_70000b5bc0), so the set path
+# runs once per award. The hook sits on that path, right after `tbz w21, #0`: x19 = the award id. The native code is
+# unchanged; the hook only sends the event when RecompLauncher started the game.
+AWARD_SET_CONTEXT = {
+    0x70000b5c60: 0x2a0203f5,  # mov w21, w2: the set flag
+    0x70000b5c6c: 0x2a0103f3,  # mov w19, w1: the award id
+    0x70000b5c84: 0x97ffe3a3,  # bl 0x70000aeb10: the native award flag write
+    0x70000b5c88: 0x360000f5,  # tbz w21, #0: only a set (completion) continues to the hook
+    0x70000b5ca0: 0x14000008,  # b 0x70000b5cc0: the native reward and notice
+    0x700007b188: 0x9400eab2,  # the award checker's call of this setter
+}
+
+
+def _award_unlocked(gen, addr):
+    for site, expected in AWARD_SET_CONTEXT.items():
+        if gen.word(site) != expected:
+            raise ValueError(f'{site:#x}: Recomp Achievements native award setter changed')
+    return _prefix('xcde_award_unlocked')(gen, addr)
+
+
+PATCHES[0x70000b5c8c] = Patch(0xaa1403e0, _award_unlocked, 'RL-ACH',
+                              'mov x0, x20 - award newly completed: report it to RecompLauncher, native path kept')
+
+
 # LINUX-033 (runtime/hle/title_exit.c): an "Exit to desktop" row in the title menu, in the title controller's spare
 # preallocated row, through the game's own confirmation dialog; rendering, navigation and cleanup stay native.
 def _title_rows(gen, addr):

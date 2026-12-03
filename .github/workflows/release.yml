@@ -7,7 +7,8 @@
 # both packages attached: review it on the Releases page and publish it yourself.
 # Manual run + a tag name in the "tag" box = a DRAFT release is created too.
 #
-# Package names carry the version being released: Monado-<version>-x86_64.AppImage and
+# Package names carry the version being released: Monado-<version>-x86_64.AppImage (and the same AppDir as
+# Monado-<version>-Linux-x86_64.tar.zst, RecompLauncher's fallback) and
 # Monado-Windows-x64-<version>.zip. The version comes from the v* tag (v1.2.3 -> 1.2.3) or from the manual "tag"
 # input; a manual run without a tag uses 0.0.0-dev.<run>-<sha> so test packages still have unique names.
 #
@@ -121,7 +122,7 @@ jobs:
             nasm libvulkan-dev libshaderc-dev libopus-dev zlib1g-dev \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
             libxfixes-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev \
-            libpulse-dev libasound2-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libusb-1.0-0-dev libfuse2t64 file
+            libpulse-dev libasound2-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libusb-1.0-0-dev libfuse2t64 file zstd
       - name: SDL3 (not packaged by Ubuntu 24.04; the same version as the Windows build)
         run: |
           git clone --depth 1 --branch "$SDL_TAG" https://github.com/libsdl-org/SDL.git /tmp/SDL
@@ -189,8 +190,11 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           img="Monado-${VERSION}-x86_64.AppImage"
-          python3 tools/package/make_appimage.py --release --appimagetool /tmp/appimagetool --output "dist/$img"
-          (cd dist && sha256sum "$img" > "$img.sha256")
+          # (RecompLauncher: the same AppDir as a tarball too, installed when an AppImage can't be unpacked)
+          tarball="Monado-${VERSION}-Linux-x86_64.tar.zst"
+          python3 tools/package/make_appimage.py --release --appimagetool /tmp/appimagetool --output "dist/$img" \
+            --tarball "dist/$tarball"
+          (cd dist && sha256sum "$img" > "$img.sha256" && sha256sum "$tarball" > "$tarball.sha256")
       - uses: actions/upload-artifact@v4
         with:
           name: monado-linux-${{ needs.version.outputs.version }}

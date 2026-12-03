@@ -55,6 +55,15 @@ static inline int xcde_cheats_effective_percent(const XcdeCheats *options, int k
     int percent = options->percent[kind];
     return percent >= xcde_cheats_minimum_percent(kind) && percent <= 2000 ? percent : 100;
 }
+// [XCDE] Any cheat that changes play (a multiplier off 1x, no fall damage, high jump): Recomp Achievements marks the
+// session's unlocks Casual (runtime/hle/achievements.c).
+static inline bool xcde_cheats_any_active(const XcdeCheats *options) {
+    if (!options) return false;
+    if (options->no_fall_damage || options->high_jump) return true;
+    for (int kind = 0; kind < XCDE_CHEAT_COUNT; kind++)
+        if (xcde_cheats_effective_percent(options, kind) != 100) return true;
+    return false;
+}
 #ifdef __cplusplus
 }
 #endif

@@ -234,6 +234,16 @@ def print_progress(value, text):
     print(f'progress {value:.4f} {text}', flush=True)
 
 
+def wrong_input(reason):
+    """RecompLauncher: `wrong-input <input id> <reason>` sends Easy Setup back to the player's copy (the input `game` in
+    recomplauncher.json) with the reason under it, instead of a failed setup. One line, printed after everything else;
+    the builder still exits with its own error code."""
+    if os.environ.get('RECOMPLAUNCHER') != '1':
+        return
+    text = ' '.join(str(reason).split()) or 'This is not a copy the game can be built from.'
+    print(f'wrong-input game {text}', flush=True)
+
+
 # With --precompile, the shader precompile follows the game code in one setup step: the bar's first part is the
 # build, the rest the shaders (a few minutes each on the reference PC). Without it, the build is the whole bar.
 PRECOMPILE_BUILD_SHARE = 0.7
@@ -512,7 +522,13 @@ def validate(dump, resources, strict=False):
     for warning in result.warnings:
         print(f'gamebuild: warning: {warning.strip()}', flush=True)
     if not result.ok:
-        raise SystemExit(f'gamebuild: {dump}: ' + '; '.join(result.messages))
+        message = f'gamebuild: {dump}: ' + '; '.join(result.messages)
+        if os.environ.get('RECOMPLAUNCHER') == '1':
+            # RecompLauncher's Easy Setup asks for the copy again, with the first (summary) message as the reason.
+            print(message, flush=True)
+            wrong_input(result.messages[0] if result.messages else '')
+            raise SystemExit(2)
+        raise SystemExit(message)
 
 
 def generate_modules(dump, resources, out, jobs, log):
@@ -789,6 +805,7 @@ def main(argv=None):
         nup_package(dump)  # (a .nup that can't be used stops here, with the reason: exit code 2, bad game files)
     except (nup.NupError, OSError) as error:
         print(f'gamebuild: {error}', flush=True)
+        wrong_input(error)
         return 2
     resources = resources_dir(args.resources)
     link = json.loads((resources / 'link.json').read_text(encoding='utf-8'))
@@ -803,6 +820,7 @@ def main(argv=None):
         current = fingerprint(dump, resources, link, compilation=compilation)
     except nup.NupError as error:
         print(f'gamebuild: {error}', flush=True)
+        wrong_input(error)
         return 2
     gamelib_id = (resources / 'gamelib-id.txt').read_text(encoding='utf-8').strip()
     sidecar = library.with_name(library.name + '.id')

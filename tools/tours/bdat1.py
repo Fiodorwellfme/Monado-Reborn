@@ -78,4 +78,5 @@ def main():
                 print(rid, row)
 
 
-main()
+if __name__ == '__main__':
+    main()

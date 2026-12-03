@@ -343,3 +343,16 @@ and `audren:u` always downmixed to a 2-channel SDL stream.
 
 - The Vulkan executor, image allocation, presentation, and temporal upscaling paths carry the HDR scene and composite the game HUD at a separate luminance. Frame interpolation remains SDR-only.
 - The settings loader, in-game graphics menu, and launcher expose and persist HDR settings.
+
+## RL-ACH — Recomp Achievements and RecompLauncher integration
+
+- `runtime/hle/achievements.c`/`.h` (new) and `runtime/host/rl_achievements_sdk.c` (new, the vendored
+  `third_party/rl_achievements` SDK as one unit): the game's own achievements reach RecompLauncher as `award_<id>`
+  events; `games/xcde/patches.py` `RL-ACH` hooks the native award setter `f_70000b5c50`.
+- `runtime/host/main_boot.c`: `xcde_achievements_init()` after `dispatch_init()`. `runtime/hle/framepace.c`:
+  `xcde_achievements_frame()` at the limiter's exit. `runtime/hle/quickstep_save.c` (Monado II):
+  `xcde_achievements_save_loaded()` in `quickstep_save_adopt`. `runtime/hle/cheats_options.c` (Monado II) and
+  `runtime/cheats_options.h`: `xcde_cheats_any_active()` marks the session Casual.
+- `runtime/host/settings_ini.c`: `RECOMPLAUNCHER_PAD` picks the prompt pack while `button_icons = auto` (not saved).
+- Build lists: `CMakeLists.txt`, `scripts/build_linux.sh`, `build_rt_gfx.sh`, `link_gfx.sh`, `build_boot.sh`,
+  `link_boot.sh`. Docs: `docs/guides/RECOMPLAUNCHER.md`.

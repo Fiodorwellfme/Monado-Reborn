@@ -66,11 +66,28 @@ static void mod_set(const char *name, bool on) {
     snprintf(g_mods[g_nmods].name, sizeof g_mods[g_nmods].name, "%s", name);
     g_mods[g_nmods++].on = on;
 }
+static char g_button_icons[16] = "auto";  // [XCDE] the launcher's choice (button_icons), kept when the game saves
+// [XCDE] RecompLauncher: with button_icons = auto, Monado's launcher (which resolves auto to the connected controller's
+// prompt pack) never ran; RecompLauncher names that controller in RECOMPLAUNCHER_PAD (xbox | playstation) instead.
+// Read at each query and never written back: the next start without RecompLauncher keeps the saved choice.
+static int recomplauncher_icon_pack(const char *name) {
+    if (strcmp(g_button_icons, "auto") != 0) return -1;
+    const char *pad = getenv("RECOMPLAUNCHER_PAD");
+    if (!pad || (strcmp(pad, "xbox") != 0 && strcmp(pad, "playstation") != 0)) return -1;
+    if (!strcmp(name, "icons_xbox")) return !strcmp(pad, "xbox");
+    if (!strcmp(name, "icons_playstation")) return !strcmp(pad, "playstation");
+    if (!strcmp(name, "icons_keyboard")) return 0;
+    return -1;
+}
 bool settings_mod_enabled(const char *name) {
+    if (!name) return false;
+    if (!strncmp(name, "icons_", 6)) {
+        int pack = recomplauncher_icon_pack(name);
+        if (pack >= 0) return pack != 0;
+    }
     for (int i = 0; i < g_nmods; i++) if (!strcmp(g_mods[i].name, name)) return g_mods[i].on;
     return strncmp(name, "icons_", 6) != 0;  // [XCDE] button prompt packs (mods/icons_xbox...): only the one the launcher turns on
 }
-static char g_button_icons[16] = "auto";  // [XCDE] the launcher's choice (button_icons), kept when the game saves
 static char g_game_dump[1024];            // [XCDE] GitHub #259: remembered dump folder/package (xcde.ini game_dump)
 static bool g_gamebuild_in_dump;          // [XCDE] GitHub #259: store generated gamebuild inside dump folder / next to package
 

@@ -100,6 +100,7 @@ endif()
 set(RT_UNITS loader dispatch kernel ipc fnprof log services/fs services/romfs_virtual services/game_files services/am services/acc services/time
     services/hid_set services/kbicons services/misc services/audio services/hwopus hle/heaps hle/pl hle/vi hle/nvn_boot
     hle/fibers hle/input hle/party hle/bindings hle/movie hle/framepace hle/foliage_distance hle/foliage_pool hle/graphics hle/cheats_options hle/cheats_combat hle/cheats_rewards hle/cheats_enemy_health hle/title_exit hle/system_exit hle/desktop_exit_caption hle/expanded_saves hle/expanded_save_scan hle/quickstep_native hle/quickstep_picker hle/quickstep_save hle/quickstep_slot hle/quickstep_stats hle/quickstep_stats_ui hle/quickstep_ui_memory hle/collision_bvh
+    hle/achievements host/rl_achievements_sdk
     host/stubs host/settings_ini host/main_boot diag/diag diag/sampler diag/watchdog
     diag/crashdump paths)
 set(NVN_UNITS astc cmdbuf formats maxwell/translate objects output_scale smaa_data tegra vulkan/device
@@ -142,6 +143,13 @@ endforeach()
 foreach(u IN LISTS NVN_UNITS)
   list(APPEND RT_SOURCES runtime/nvn/${u}.c)
 endforeach()
+# [XCDE] Recomp Achievements (RecompLauncher): the vendored SDK is one unit with its own include paths, hidden symbols
+# (a release Linux runtime exports its globals) and no warnings (upstream code); the bridge reports this version.
+set(RL_ACH_SDK "${ROOT}/third_party/rl_achievements/sdk")
+set_source_files_properties(runtime/host/rl_achievements_sdk.c PROPERTIES
+  INCLUDE_DIRECTORIES "${RL_ACH_SDK}/include;${RL_ACH_SDK}/third_party/rcheevos/include;${RL_ACH_SDK}/third_party/rcheevos/src;${RL_ACH_SDK}/third_party/cjson"
+  COMPILE_OPTIONS "-fvisibility=hidden;-w")
+set_source_files_properties(runtime/hle/achievements.c PROPERTIES COMPILE_DEFINITIONS "MONADO_VERSION=\"${MONADO_VERSION}\"")
 
 # ---- generated sources ----
 set(GEN_INC "${CMAKE_BINARY_DIR}/inc")

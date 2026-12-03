@@ -68,7 +68,12 @@ def main():
     ap.add_argument('--appimagetool', default='appimagetool')
     ap.add_argument('--release', action='store_true', help='runtime without game code + the first-start builder')
     ap.add_argument('--gamebuild', type=Path, default=ROOT / 'build/gamebuild', help='staged builder (--release)')
+    ap.add_argument('--tarball', type=Path,
+                    help='also pack the same AppDir as this .tar.zst (RecompLauncher installs it when an AppImage '
+                         'cannot be unpacked; the game starts from its AppRun)')
     a = ap.parse_args()
+    if a.tarball and shutil.which('tar') is None:
+        ap.error('--tarball needs tar (with zstd)')
     build, output = a.build.resolve(), a.output.resolve()
     for name in ('monado', 'monado-launcher'):
         if not (build / name).is_file():
@@ -158,6 +163,14 @@ def main():
         with tempfile.TemporaryDirectory(prefix='monado-output-', dir=output.parent) as dest:
             staged = Path(dest) / output.name
             subprocess.run([a.appimagetool, str(appdir), str(staged)], env=dict(os.environ, ARCH='x86_64'), check=True)
+            if a.tarball:  # (the same folder both ways: docs/guides/RECOMPLAUNCHER.md, Releases)
+                tarball = a.tarball.resolve()
+                staged_tar = Path(dest) / tarball.name
+                subprocess.run(['tar', '--zstd', '--owner=0', '--group=0', '--numeric-owner', '-cf', str(staged_tar),
+                                '-C', str(appdir), '.'], check=True)
+                tarball.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(staged_tar), str(tarball))
+                print(f'Created {tarball}')
             os.replace(staged, output)
     print(f'Created {output} ' + ('(release: no game code; the launcher builds it from the player\'s dump)' if a.release
                                   else '(contains the game code recompiled from your dump: for your own use only)'))
