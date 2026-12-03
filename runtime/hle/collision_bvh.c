@@ -1395,6 +1395,10 @@ void xcde_anim_eval_vec3(Cpu *c) {
 
     uint64_t begin = *(const uint64_t *)(uintptr_t)track;
     uint32_t count = *(const uint32_t *)(uintptr_t)(track + 8u);
+    if (__builtin_expect(!begin || !count, 0)) {
+        out[0] = 0.0f; out[1] = 0.0f; out[2] = 0.0f;
+        return;
+    }
     uint32_t lo = 0, hi = count;
     while (lo < hi) {
         uint32_t mid = lo + ((hi - lo) >> 1);
@@ -1422,6 +1426,10 @@ void xcde_anim_eval_quat(Cpu *c) {
 
     uint64_t begin = *(const uint64_t *)(uintptr_t)track;
     uint32_t count = *(const uint32_t *)(uintptr_t)(track + 8u);
+    if (__builtin_expect(!begin || !count, 0)) {
+        out[0] = 0.0f; out[1] = 0.0f; out[2] = 0.0f; out[3] = 1.0f;
+        return;
+    }
     uint32_t lo = 0, hi = count;
     while (lo < hi) {
         uint32_t mid = lo + ((hi - lo) >> 1);
@@ -1441,7 +1449,7 @@ void xcde_anim_eval_quat(Cpu *c) {
     }
     float len_sq = (q[2] * q[2] + q[0] * q[0]) + (q[3] * q[3] + q[1] * q[1]);
     float eps = **(const float *const *)(uintptr_t)0x7000b80378ull;
-    if (eps > len_sq) {
+    if (!(len_sq >= eps)) {  // catches len_sq < eps and NaN
         out[0] = 0.0f; out[1] = 0.0f; out[2] = 0.0f; out[3] = 0.0f;
     } else {
         float inv_len = rsqrte_s(c, len_sq);
@@ -2262,7 +2270,7 @@ void xcde_skel_blend_norm(Cpu *c) {
     for (uint32_t i = 0; i < n_bones; i++) {
         float *o = out_trs + (size_t)i * 12u;
         float w = weights[i];
-        if (w == 0.0f) {
+        if (!(w != 0.0f)) {  // catches 0.0f and NaN
             memcpy(o, bind_trs + (size_t)i * 12u, 48u);
             continue;
         }
@@ -2271,7 +2279,7 @@ void xcde_skel_blend_norm(Cpu *c) {
         o[8] *= inv_w; o[9] *= inv_w; o[10] *= inv_w; o[11] *= inv_w;
         float q0 = o[4] * inv_w, q1 = o[5] * inv_w, q2 = o[6] * inv_w, q3 = o[7] * inv_w;
         float len2 = (q0 * q0 + q2 * q2) + (q1 * q1 + q3 * q3);
-        if (eps >= len2) {
+        if (!(len2 > eps)) {  // catches len2 <= eps and NaN
             o[4] = 0.0f; o[5] = 0.0f; o[6] = 0.0f; o[7] = 0.0f;
         } else {
             float inv_len = 1.0f / sqrtf(len2);

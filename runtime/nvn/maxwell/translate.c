@@ -1518,10 +1518,14 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         int rnd = (int)bits(w, 39, 2);
         bool sgn = bits(w, 12, 1), i16 = bits(w, 8, 2) == 1;
         static const char *const rf[] = {"rint", "floor", "ceil", "trunc"};
-        if (i16)
-            sprintf(t, sgn ? "uint(int(clamp(%s(%s), -32768.0f, 32767.0f)))" : "uint(clamp(%s(%s), 0.0f, 65535.0f))", rf[rnd], x);
-        else
-            sprintf(t, sgn ? "uint(int(clamp(%s(%s), -2147483648.0f, 2147483520.0f)))" : "uint(clamp(%s(%s), 0.0f, 4294967040.0f))", rf[rnd], x);
+        const char *cl = c->glsl ? "nclamp" : "clamp";  // [XCDE] IEEE-754 NClamp: NaN -> lower bound instead of SPIR-V UB
+        if (i16) {
+            if (sgn) sprintf(t, "(isnan(%s) ? 0u : uint(int(%s(%s(%s), -32768.0f, 32767.0f))))", x, cl, rf[rnd], x);
+            else sprintf(t, "uint(%s(%s(%s), 0.0f, 65535.0f))", cl, rf[rnd], x);
+        } else {
+            if (sgn) sprintf(t, "(isnan(%s) ? 0u : uint(int(%s(%s(%s), -2147483648.0f, 2147483520.0f))))", x, cl, rf[rnd], x);
+            else sprintf(t, "uint(%s(%s(%s), 0.0f, 4294967040.0f))", cl, rf[rnd], x);
+        }
         set_reg(c, d, t);
     } else if (OPM(0x5cb8000000000000ull, 0xfff8000000000000ull) || OPM(0x4cb8000000000000ull, 0xfff8000000000000ull) ||
                OPM(0x38b8000000000000ull, 0xfef8000000000000ull)) {  // I2F
@@ -1950,22 +1954,23 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         bool address32 = c->glsl && wide && a != RZ && maxwell_gmem_size <= UINT32_MAX &&
             ((narrow && c->stage == STAGE_FRAGMENT && !store) ||
              (vertex_address32 && c->stage == STAGE_VERTEX));
+        int nw = size == 5 ? 2 : size >= 6 ? 4 : 1;
+        uint64_t gmem_lim = maxwell_gmem_size > (uint64_t)(nw - 1) * 4ull ? maxwell_gmem_size - (uint64_t)(nw - 1) * 4ull : 0ull;
         if (address32) {
             uint64_t bias = (uint64_t)off - maxwell_gmem_base;
             sp(&c->body, "    { uint ga = %s + 0x%08xu; bool ok = ga < 0x%08xu && "
                "%s == 0x%08xu - uint(ga < %s);\n", R(a), (uint32_t)bias,
-               (uint32_t)maxwell_gmem_size, R(a + 1), 0u - (uint32_t)(bias >> 32), R(a));
+               (uint32_t)gmem_lim, R(a + 1), 0u - (uint32_t)(bias >> 32), R(a));
         } else {
             char addr[256];
             if (a == RZ) sprintf(addr, "ulong(%lld)", (long long)off);
             else if (wide) sprintf(addr, "((ulong(%s) << 32 | ulong(%s)) + ulong(%lld))", R(a + 1), R(a), (long long)off);
             else sprintf(addr, "(ulong(%s) + ulong(%lld))", R(a), (long long)off);
             sp(&c->body, "    { ulong ga = %s - 0x%llxul; bool ok = ga < 0x%llxul;\n", addr,
-               (unsigned long long)maxwell_gmem_base, (unsigned long long)maxwell_gmem_size);
+               (unsigned long long)maxwell_gmem_base, (unsigned long long)gmem_lim);
         }
         static const char *const ld_small[] = {"uint(gmem[ga])", "uint(int(char(gmem[ga])))",
                                                "uint(*(device ushort *)(gmem + ga))", "uint(int(*(device short *)(gmem + ga)))"};
-        int nw = size == 5 ? 2 : size >= 6 ? 4 : 1;
         if (c->glsl && c->stage == STAGE_COMPUTE) {
             // Compute (Vulkan): the guest heap is host memory across PCIe on a discrete GPU, and a shader storing to
             // it in a loop crawls (the little chain chomps in Madam MeowMeow's house: ~4 ms a dispatch, ~0.07 ms without
