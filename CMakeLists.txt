@@ -57,6 +57,7 @@ elseif(MONADO_PGO)
   # unprofiled / out-of-date: code the training never ran, or that changed since; it compiles without a profile
   # MONADO_PGO_ID: the profile's digest on the command line. zig's compiler cache keys on the arguments and the
   # included files, not on the profile's contents, and would hand back objects built with an older profile.
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MONADO_PGO_FILE}")
   file(SHA256 "${MONADO_PGO_FILE}" _pgo_sha)
   string(SUBSTRING "${_pgo_sha}" 0 16 _pgo_id)
   set(PGO_FLAGS "-fprofile-use=${MONADO_PGO_FILE}" -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date
@@ -119,6 +120,12 @@ if(MONADO_RELEASE)
   list(APPEND RT_UNITS gamelib)
   # GAMELIB_ID: the fingerprint of the generator, guest headers and guest flags (tools/build/game_id.py). The first-start
   # builder stamps the library with the same one; the runtime loads no other.
+  execute_process(COMMAND "${Python3_EXECUTABLE}" tools/build/game_id.py --sources WORKING_DIRECTORY "${ROOT}"
+                  OUTPUT_VARIABLE _gid_sources OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  string(REPLACE "\n" ";" _gid_sources "${_gid_sources}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_gid_sources})
+  # Also watch membership: a new lifter source or an optional profile changes the fingerprint inputs.
+  file(GLOB _gid_globs CONFIGURE_DEPENDS "${ROOT}/tools/lifter/*.py" "${ROOT}/data/pgo/monado.proftext.gz")
   execute_process(COMMAND "${Python3_EXECUTABLE}" tools/build/game_id.py WORKING_DIRECTORY "${ROOT}"
                   OUTPUT_VARIABLE GAMELIB_ID OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _gid)
   if(NOT _gid EQUAL 0 OR NOT GAMELIB_ID)

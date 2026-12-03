@@ -124,6 +124,21 @@ class NupPackage:
             node = hits[0]
         return node if node is not None and node >= self.ndirs else None
 
+    def iter_file(self, rel):
+        """Yield the file incrementally, without loading a whole module into RAM."""
+        node = self.find(rel)
+        if node is None:
+            raise NupError(f'{self.path}: no {rel} in its newest title')
+        remaining = self.sizes[node]
+        with open(self.path, 'rb') as f:
+            f.seek(self.offsets[node])
+            while remaining:
+                block = f.read(min(remaining, 1024 * 1024))
+                if not block:
+                    raise NupError(f'{self.path}: short read of {rel}')
+                remaining -= len(block)
+                yield block
+
     def read(self, rel, size=None):
         """A file's bytes (its first size bytes when given)."""
         node = self.find(rel)

@@ -6,6 +6,7 @@ library built by a different generator, header set or flag set, so this value is
 baked into the runtime at package time (-DGAMELIB_ID) and into the library at build
 time. Keep it in one place: the packagers and the builder both read it here.
 """
+import argparse
 import hashlib
 from pathlib import Path
 
@@ -20,6 +21,7 @@ SOURCES = (
     'games/xcde/patches.py',
     'games/xcde/hle_symbols.txt',
     'runtime/cpu.h',
+    'runtime/gamelib.h',
     'runtime/simd.h',
     'runtime/simd_fp.h',
     # the profile the player's build compiles with (docs/guides/PGO.md): a new one rebuilds the library
@@ -60,4 +62,7 @@ def fingerprint():
 
 
 if __name__ == '__main__':
-    print(fingerprint())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--sources', action='store_true', help='list the fingerprint inputs for CMake')
+    args = parser.parse_args()
+    print('\n'.join(sources()) if args.sources else fingerprint())
