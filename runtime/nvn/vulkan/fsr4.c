@@ -232,8 +232,8 @@ bool fsr4_record(const MonadoFsr4Frame *f) {
             .header = {.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION, .pNext = &be.header},
             .versionId = fsr4_ver_id,
         };
-        uint32_t cflags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION |
-                          FFX_UPSCALE_ENABLE_DEPTH_INFINITE;
+        uint32_t cflags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE |
+                          FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION | FFX_UPSCALE_ENABLE_DEPTH_INFINITE;
         if (fsr4_inv) cflags |= FFX_UPSCALE_ENABLE_DEPTH_INVERTED;
         if (fsr4_dbg) cflags |= FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION;
         struct ffxCreateContextDescUpscale cd = {
