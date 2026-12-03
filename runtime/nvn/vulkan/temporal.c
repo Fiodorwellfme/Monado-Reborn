@@ -500,7 +500,7 @@ static void prep(VkCommandBuffer cb, VkImageView color_view, VkImageView vel_vie
 // ---------------------------------------------------------------- FSR 3.1
 static ffxContext fsr_ctx;
 static uint32_t fsr_w, fsr_h;
-static bool fsr_lin;
+static bool fsr_lin, fsr_pq;
 static void fsr_message(uint32_t type, const wchar_t *msg) {
     char buf[512];
     size_t n = 0;
@@ -521,18 +521,22 @@ static PFN_vkVoidFunction VKAPI_PTR ffx_proc(VkDevice d, const char *name) {
     }
     return f;
 }
-static bool fsr_context(uint32_t ow, uint32_t oh, bool lin) {
-    if (fsr_ctx && fsr_w == ow && fsr_h == oh && fsr_lin == lin) return true;
+static bool fsr_context(uint32_t ow, uint32_t oh, bool lin, bool pq) {
+    if (fsr_ctx && fsr_w == ow && fsr_h == oh && fsr_lin == lin && fsr_pq == pq) return true;
     vkq_drain();
     if (fsr_ctx) { vkDeviceWaitIdle(g_vk.dev); ffx_destroy(&fsr_ctx, NULL); fsr_ctx = NULL; }
     struct ffxCreateBackendVKDesc be = {.header = {.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK},
                                         .vkDevice = g_vk.dev, .vkPhysicalDevice = g_vk.phys, .vkDeviceProcAddr = ffx_proc};
     uint32_t cflags = FFX_UPSCALE_ENABLE_DEPTH_INFINITE | FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION;
+    if (pq) {
+        cflags |= FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
+    } else {
 #ifdef __linux__
-    cflags |= FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
+        cflags |= FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
 #else
-    if (!lin) cflags |= FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
+        if (!lin) cflags |= FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
 #endif
+    }
     struct ffxCreateContextDescUpscale cd = {.header = {.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, .pNext = &be.header},
                                              .flags = cflags,
                                              .maxRenderSize = {ow, oh}, .maxUpscaleSize = {ow, oh}, .fpMessage = fsr_message};
@@ -540,7 +544,7 @@ static bool fsr_context(uint32_t ow, uint32_t oh, bool lin) {
     if (env_int("XCDE_TMP_DEBUG") || env_int("XCDE_TMP_CHECK")) cd.flags |= FFX_UPSCALE_ENABLE_DEBUG_CHECKING;
     ffxReturnCode_t r = ffx_create(&fsr_ctx, &cd.header, NULL);
     if (r != FFX_API_RETURN_OK) { LOG("[tmp] FSR 3 context failed: %u\n", r); fsr_ctx = NULL; ffx_state = -1; return false; }
-    fsr_w = ow; fsr_h = oh; fsr_lin = lin;
+    fsr_w = ow; fsr_h = oh; fsr_lin = lin; fsr_pq = pq;
     struct ffxQueryGetProviderVersion pv = {.header = {.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION}};
     ffx_query(&fsr_ctx, &pv.header);
     LOG("[tmp] FSR context %ux%u (%s)\n", ow, oh, pv.versionName ? pv.versionName : "?");
@@ -807,7 +811,7 @@ VkImageView tmp_upscale(VkCommandBuffer cb, TexBackend *color, VkImageView color
         vkq_drain();
         ok = dlss_evaluate(cb, &img[0].b, &img[1].b, &img[2].b, &img[3].b, env_int("XCDE_TMP_NO_REACTIVE") ? NULL : &img[5].b, jit_out, reset,
                            pq, cam, reproj);
-    } else if (ffx_load() && fsr_context(ow, oh, lin)) {
+    } else if (ffx_load() && fsr_context(ow, oh, lin, pq)) {
 #ifdef __linux__
         // [XCDE] T-LINUX-FSR3: the SDK rotates its transient descriptors / constant buffers through four frames
         static uint64_t ring[4];
@@ -846,11 +850,13 @@ VkImageView tmp_upscale(VkCommandBuffer cb, TexBackend *color, VkImageView color
         d.cameraFovAngleVertical = p11 != 0 ? 2.0f * atanf(1.0f / fabsf(p11)) : 0.785f;
         d.viewSpaceToMetersFactor = 1.0f;
         d.flags = (env_int("XCDE_TMP_DEBUG") ? FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW : 0);
+        if (!pq) {
 #ifdef __linux__
-        d.flags |= FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
+            d.flags |= FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
 #else
-        if (!lin) d.flags |= FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
+            if (!lin) d.flags |= FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
 #endif
+        }
         vkq_drain();
         ffxReturnCode_t r = ffx_dispatch(&fsr_ctx, &d.header);
         ok = r == FFX_API_RETURN_OK;
