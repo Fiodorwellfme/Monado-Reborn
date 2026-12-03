@@ -74,7 +74,7 @@ Monado-Reborn builds on the original Monado project with major graphics, perform
   lifter and the runtime this project derives from.
 - **Monado II** ([brendonbusker](https://github.com/brendonbusker/Monado-II), MIT) — cheats and menu / save mods.
 - **Development of this fork:** [Ivanprestef2](https://github.com/Ivanprestef2), [Marval53](https://github.com/Marval53),
-  [Cha1N1](https://github.com/Cha1N1), [9e9xh0](https://github.com/9e9xh0), with AI assistance where noted in the
+  [Cha1N1](https://github.com/Cha1N1), [9e9xh0](https://github.com/9e9xh0) [Fiodorwellfme](https://github.com/Fiodorwellfme) , with AI assistance where noted in the
   repository history.
 
 ## Español
