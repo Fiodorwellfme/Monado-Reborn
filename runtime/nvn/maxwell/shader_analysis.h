@@ -23,7 +23,7 @@ static inline const char *sa_skip_ws(const char *p) {
 }
 
 static inline const char *sa_stmt_end(const char *p) {
-    for (; *p && *p != '\n' && *p != ';'; p++) {}
+    for (; *p && *p != '\n' && *p != ';' && *p != '{' && *p != '}'; p++) {}
     return p;
 }
 
@@ -131,25 +131,75 @@ static inline bool sa_unwrap_call1(const char **ps, const char **pe, const char 
 static inline bool sa_has_unstructured_flow(const char *src) {
     const char *body = strstr(src, "void main()");
     if (!body) return true;
-    if (strstr(body, "switch (") || strstr(body, "for (") || strstr(body, "else")) return true;
+    if (strstr(body, "switch (") || strstr(body, "for (")) return true;
     for (const char *p = body; (p = strstr(p, "while (")); p++)
         if (strncmp(p, "while (false);", 14) != 0) return true;
-    // The walkers can invalidate a scalar register guarded by one statement,
-    // but cannot treat either path of a structured branch as unconditional.
-    for (const char *p = body; (p = strstr(p, "if (")); p++) {
-        const char *after = sa_skip_parens(p + 3);
-        if (!after) return true;
-        const char *stmt = sa_skip_ws(after), *q = stmt;
-        unsigned reg;
-        if (!sa_parse_reg(&q, &reg)) {
-            if (strncmp(stmt, "discard;", 8) == 0) continue;
-            if (*q != 'p' || q[1] < '0' || q[1] > '6') return true;
-            q += 2;
-        }
-        q = sa_skip_ws(q);
-        if (*q != '=' || q[1] == '=' || *sa_stmt_end(q + 1) != ';') return true;
-    }
     return false;
+}
+
+typedef struct {
+    int brace_depth;
+    int branch_depth;
+    uint64_t branch_mask;
+    bool pending_branch;
+    bool overflow;
+} SaFlow;
+
+// Advance structured control-flow state for token [p, le) ending at *le ('\n', ';', '{', '}', or '\0').
+// Returns true if [p, le) contains an executable statement (with *pp trimmed past any inline if/else prefix
+// and *in_branch indicating whether execution is conditional).
+static inline bool sa_flow_step(SaFlow *f, const char **pp, const char *le, bool *in_branch) {
+    const char *p = *pp;
+    if (p == le) {
+        if (*le == '{') {
+            if (f->brace_depth >= 63) { f->overflow = true; return false; }
+            if (f->pending_branch) {
+                f->branch_mask |= 1ull << f->brace_depth;
+                f->branch_depth++;
+                f->pending_branch = false;
+            } else {
+                f->branch_mask &= ~(1ull << f->brace_depth);
+            }
+            f->brace_depth++;
+        } else if (*le == '}') {
+            if (f->brace_depth > 0) {
+                f->brace_depth--;
+                if (f->branch_mask & (1ull << f->brace_depth)) {
+                    f->branch_mask &= ~(1ull << f->brace_depth);
+                    if (f->branch_depth > 0) f->branch_depth--;
+                }
+            }
+            f->pending_branch = false;
+        }
+        return false;
+    }
+    if (strncmp(p, "else", 4) == 0 && !sa_ident_char(p[4])) {
+        f->pending_branch = true;
+        p = sa_skip_ws(p + 4);
+        if (p >= le) return false;
+    }
+    if (strncmp(p, "if (", 4) == 0) {
+        const char *after = sa_skip_parens(p + 3);
+        if (!after || after > le) { f->overflow = true; return false; }
+        after = sa_skip_ws(after);
+        if (after >= le) {
+            f->pending_branch = true;
+            return false;
+        }
+        *pp = after;
+        *in_branch = true;
+        f->pending_branch = false;
+        return true;
+    }
+    *in_branch = f->branch_depth > 0 || f->pending_branch;
+    f->pending_branch = false;
+    *pp = p;
+    return true;
+}
+
+static inline const char *sa_advance(const char *p, const char *le) {
+    if (p < le && (*le == '{' || *le == '}')) return le;
+    return *le ? le + 1 : le;
 }
 
 // ================================================================== 1. VS clip varying analysis
@@ -232,39 +282,44 @@ static inline uint32_t shader_clip_varying_mask(const char *vs_src) {
     uint32_t pos_id[4] = {0};
     uint32_t v_id[32][4] = {{0}};
 
-    for (const char *line = main_p; *line; ) {
+    SaFlow flow1 = {0};
+    for (const char *line = main_p; *line && !flow1.overflow; ) {
         const char *le = sa_stmt_end(line);
         const char *p = sa_skip_ws(line);
-        if (strncmp(p, "break;", 6) == 0) break;
-        if (p < le && strncmp(p, "if (", 4) == 0) {
-            const char *after = sa_skip_parens(p + 3);
-            if (after && after < le) {
-                const char *q = sa_skip_ws(after);
-                unsigned rd = 0;
-                if (sa_parse_reg(&q, &rd)) reg_id[rd] = ++next_id;
-            }
-        } else if (p < le && strncmp(p, "gl_Position[", 12) == 0) {
+        const char *next = sa_advance(p, le);
+        bool in_branch = false;
+        if (!sa_flow_step(&flow1, &p, le, &in_branch)) { line = next; continue; }
+        if (!in_branch && strncmp(p, "break", 5) == 0 && !sa_ident_char(p[5])) break;
+        if (p < le && strncmp(p, "gl_Position[", 12) == 0) {
             const char *q = p + 12;
             unsigned c = 0;
             if (sa_parse_uint(&q, &c) && c < 4 && strncmp(q, "] =", 3) == 0) {
-                const char *rs = q + 3, *re = le;
-                sa_trim_span(&rs, &re);
-                sa_unwrap_call1(&rs, &re, "as_f");
-                unsigned r = 0;
-                const char *rp = rs;
-                pos_id[c] = (sa_parse_reg(&rp, &r) && rp == re) ? reg_id[r] : 0;
+                if (in_branch) {
+                    pos_id[c] = 0;
+                } else {
+                    const char *rs = q + 3, *re = le;
+                    sa_trim_span(&rs, &re);
+                    sa_unwrap_call1(&rs, &re, "as_f");
+                    unsigned r = 0;
+                    const char *rp = rs;
+                    pos_id[c] = (sa_parse_reg(&rp, &r) && rp == re) ? reg_id[r] : 0;
+                }
             }
         } else if (p < le && p[0] == 'v' && p[1] >= '0' && p[1] <= '9') {
             const char *q = p + 1;
             unsigned k = 0, c = 0;
             if (sa_parse_uint(&q, &k) && k < 32 && *q == '[' && (q++, sa_parse_uint(&q, &c)) && c < 4 &&
                 strncmp(q, "] =", 3) == 0) {
-                const char *rs = q + 3, *re = le;
-                sa_trim_span(&rs, &re);
-                sa_unwrap_call1(&rs, &re, "as_f");
-                unsigned r = 0;
-                const char *rp = rs;
-                v_id[k][c] = (sa_parse_reg(&rp, &r) && rp == re) ? reg_id[r] : 0;
+                if (in_branch) {
+                    v_id[k][c] = 0;
+                } else {
+                    const char *rs = q + 3, *re = le;
+                    sa_trim_span(&rs, &re);
+                    sa_unwrap_call1(&rs, &re, "as_f");
+                    unsigned r = 0;
+                    const char *rp = rs;
+                    v_id[k][c] = (sa_parse_reg(&rp, &r) && rp == re) ? reg_id[r] : 0;
+                }
             }
         } else if (p < le && p[0] == 'r') {
             const char *q = p;
@@ -272,17 +327,22 @@ static inline uint32_t shader_clip_varying_mask(const char *vs_src) {
             if (sa_parse_reg(&q, &rd)) {
                 q = sa_skip_ws(q);
                 if (*q == '=' && q[1] != '=') {
-                    const char *rs = q + 1, *re = le;
-                    sa_trim_span(&rs, &re);
-                    unsigned rsrc = 0;
-                    const char *rp = rs;
-                    if (sa_parse_reg(&rp, &rsrc) && rp == re) reg_id[rd] = reg_id[rsrc];
-                    else reg_id[rd] = ++next_id;
+                    if (in_branch) {
+                        reg_id[rd] = ++next_id;
+                    } else {
+                        const char *rs = q + 1, *re = le;
+                        sa_trim_span(&rs, &re);
+                        unsigned rsrc = 0;
+                        const char *rp = rs;
+                        if (sa_parse_reg(&rp, &rsrc) && rp == re) reg_id[rd] = reg_id[rsrc];
+                        else reg_id[rd] = ++next_id;
+                    }
                 }
             }
         }
-        line = *le ? le + 1 : le;
+        line = next;
     }
+    if (flow1.overflow) return 0;
 
     uint32_t mask = 0;
     if (!pos_id[0] || !pos_id[1] || !pos_id[3]) return 0;
@@ -295,23 +355,20 @@ static inline uint32_t shader_clip_varying_mask(const char *vs_src) {
     uint8_t reg_tag[256] = {0};
     uint8_t v_tag[32][4] = {{0}};
     uint32_t next_id2 = 1;
-    for (const char *line = main_p; *line; ) {
+    SaFlow flow2 = {0};
+    for (const char *line = main_p; *line && !flow2.overflow; ) {
         const char *le = sa_stmt_end(line);
         const char *p = sa_skip_ws(line);
-        if (strncmp(p, "break;", 6) == 0) break;
-        if (p < le && strncmp(p, "if (", 4) == 0) {
-            const char *after = sa_skip_parens(p + 3);
-            if (after && after < le) {
-                const char *q = sa_skip_ws(after);
-                unsigned rd = 0;
-                if (sa_parse_reg(&q, &rd)) { reg_id2[rd] = ++next_id2; reg_tag[rd] = SA_VS_OTHER; }
-            }
-        } else if (p < le && p[0] == 'v' && p[1] >= '0' && p[1] <= '9') {
+        const char *next = sa_advance(p, le);
+        bool in_branch = false;
+        if (!sa_flow_step(&flow2, &p, le, &in_branch)) { line = next; continue; }
+        if (!in_branch && strncmp(p, "break", 5) == 0 && !sa_ident_char(p[5])) break;
+        if (p < le && p[0] == 'v' && p[1] >= '0' && p[1] <= '9') {
             const char *q = p + 1;
             unsigned k = 0, c = 0;
             if (sa_parse_uint(&q, &k) && k < 32 && *q == '[' && (q++, sa_parse_uint(&q, &c)) && c < 4 &&
                 strncmp(q, "] =", 3) == 0) {
-                v_tag[k][c] = sa_vs_eval_expr(q + 3, le, reg_tag);
+                v_tag[k][c] = in_branch ? SA_VS_OTHER : sa_vs_eval_expr(q + 3, le, reg_tag);
             }
         } else if (p < le && p[0] == 'r') {
             const char *q = p;
@@ -319,27 +376,33 @@ static inline uint32_t shader_clip_varying_mask(const char *vs_src) {
             if (sa_parse_reg(&q, &rd)) {
                 q = sa_skip_ws(q);
                 if (*q == '=' && q[1] != '=') {
-                    const char *rs = q + 1, *re = le;
-                    sa_trim_span(&rs, &re);
-                    unsigned rsrc = 0;
-                    const char *rp = rs;
-                    if (sa_parse_reg(&rp, &rsrc) && rp == re) {
-                        reg_id2[rd] = reg_id2[rsrc];
-                        reg_tag[rd] = reg_tag[rsrc];
+                    if (in_branch) {
+                        reg_id2[rd] = ++next_id2;
+                        reg_tag[rd] = SA_VS_OTHER;
                     } else {
-                        uint32_t id = ++next_id2;
-                        reg_id2[rd] = id;
-                        uint8_t t = sa_vs_eval_expr(rs, re, reg_tag);
-                        if (id == pos_id[0]) t = SA_VS_CLIP_X;
-                        else if (id == pos_id[1]) t = SA_VS_CLIP_Y;
-                        else if (id == pos_id[3]) t = SA_VS_CLIP_W;
-                        reg_tag[rd] = t;
+                        const char *rs = q + 1, *re = le;
+                        sa_trim_span(&rs, &re);
+                        unsigned rsrc = 0;
+                        const char *rp = rs;
+                        if (sa_parse_reg(&rp, &rsrc) && rp == re) {
+                            reg_id2[rd] = reg_id2[rsrc];
+                            reg_tag[rd] = reg_tag[rsrc];
+                        } else {
+                            uint32_t id = ++next_id2;
+                            reg_id2[rd] = id;
+                            uint8_t t = sa_vs_eval_expr(rs, re, reg_tag);
+                            if (id == pos_id[0]) t = SA_VS_CLIP_X;
+                            else if (id == pos_id[1]) t = SA_VS_CLIP_Y;
+                            else if (id == pos_id[3]) t = SA_VS_CLIP_W;
+                            reg_tag[rd] = t;
+                        }
                     }
                 }
             }
         }
-        line = *le ? le + 1 : le;
+        line = next;
     }
+    if (flow2.overflow) return 0;
     for (unsigned k = 0; k < 32; k++) {
         bool x_ok = v_tag[k][0] == SA_VS_CLIP_X || v_tag[k][0] == SA_VS_PROJ_X;
         bool y_ok = v_tag[k][1] == SA_VS_CLIP_Y || v_tag[k][1] == SA_VS_PROJ_Y;
@@ -603,10 +666,14 @@ static inline void shader_fs_tex_uv_sources(const char *fs_src, uint8_t out_src[
     SaFsVal tag[256];
     memset(tag, 0, sizeof tag);
 
-    for (const char *line = main_p; *line; ) {
+    SaFlow flow = {0};
+    for (const char *line = main_p; *line && !flow.overflow; ) {
         const char *le = sa_stmt_end(line);
         const char *p = sa_skip_ws(line);
-        if (strncmp(p, "break;", 6) == 0) break;
+        const char *next = sa_advance(p, le);
+        bool in_branch = false;
+        if (!sa_flow_step(&flow, &p, le, &in_branch)) { line = next; continue; }
+        if (!in_branch && strncmp(p, "break", 5) == 0 && !sa_ident_char(p[5])) break;
 
         for (const char *q = p; q < le; q++) {
             if (*q == 't' && q[1] >= '0' && q[1] <= '9' && (q == p || !sa_ident_char(q[-1]))) {
@@ -626,23 +693,18 @@ static inline void shader_fs_tex_uv_sources(const char *fs_src, uint8_t out_src[
             }
         }
 
-        if (p < le && strncmp(p, "if (", 4) == 0) {
-            const char *after = sa_skip_parens(p + 3);
-            if (after && after < le) {
-                const char *q = sa_skip_ws(after);
-                unsigned rd = 0;
-                if (sa_parse_reg(&q, &rd)) tag[rd] = sa_fs_none();
-            }
-        } else if (p < le && p[0] == 'r') {
+        if (p < le && p[0] == 'r') {
             const char *q = p;
             unsigned rd = 0;
             if (sa_parse_reg(&q, &rd)) {
                 q = sa_skip_ws(q);
-                if (*q == '=' && q[1] != '=') tag[rd] = sa_fs_eval(q + 1, le, tag);
+                if (*q == '=' && q[1] != '=')
+                    tag[rd] = in_branch ? sa_fs_none() : sa_fs_eval(q + 1, le, tag);
             }
         }
-        line = *le ? le + 1 : le;
+        line = next;
     }
+    if (flow.overflow) memset(out_src, 0, 64);
 }
 
 static inline uint64_t shader_own_pixel_mask_from_info(const uint8_t tex_uv_source[64], int ntex, uint32_t clip_v_mask) {
@@ -765,34 +827,33 @@ static inline uint8_t shader_rigid_cull_attr(const char *vs_src, uint8_t *out_cb
     SaRcVal pos_out[4];
     memset(pos_out, 0, sizeof pos_out);
 
-    for (const char *line = main_p; *line; ) {
+    SaFlow flow = {0};
+    for (const char *line = main_p; *line && !flow.overflow; ) {
         const char *le = sa_stmt_end(line);
         const char *p = sa_skip_ws(line);
-        if (strncmp(p, "break;", 6) == 0) break;
-        if (p < le && strncmp(p, "if (", 4) == 0) {
-            const char *after = sa_skip_parens(p + 3);
-            if (after && after < le) {
-                const char *q = sa_skip_ws(after);
-                unsigned rd = 0;
-                if (sa_parse_reg(&q, &rd)) reg_val[rd] = sa_rc_none();
-                else if (strncmp(q, "gl_Position[", 12) == 0) return 0;
-            }
-        } else if (p < le && strncmp(p, "gl_Position[", 12) == 0) {
+        const char *next = sa_advance(p, le);
+        bool in_branch = false;
+        if (!sa_flow_step(&flow, &p, le, &in_branch)) { line = next; continue; }
+        if (!in_branch && strncmp(p, "break", 5) == 0 && !sa_ident_char(p[5])) break;
+        if (p < le && strncmp(p, "gl_Position[", 12) == 0) {
             const char *q = p + 12;
             unsigned c = 0;
-            if (sa_parse_uint(&q, &c) && c < 4 && strncmp(q, "] =", 3) == 0)
+            if (sa_parse_uint(&q, &c) && c < 4 && strncmp(q, "] =", 3) == 0) {
+                if (in_branch) return 0;
                 pos_out[c] = sa_rc_eval(q + 3, le, reg_val);
+            }
         } else if (p < le && p[0] == 'r') {
             const char *q = p;
             unsigned rd = 0;
             if (sa_parse_reg(&q, &rd)) {
                 q = sa_skip_ws(q);
                 if (*q == '=' && q[1] != '=')
-                    reg_val[rd] = sa_rc_eval(q + 1, le, reg_val);
+                    reg_val[rd] = in_branch ? sa_rc_none() : sa_rc_eval(q + 1, le, reg_val);
             }
         }
-        line = *le ? le + 1 : le;
+        line = next;
     }
+    if (flow.overflow) return 0;
 
     uint8_t base = pos_out[0].base;
     uint8_t row0 = pos_out[0].attr;
