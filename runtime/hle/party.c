@@ -18,6 +18,7 @@
 #include "../platform.h"
 #include "../settings.h"
 #include "footstep_repeat.h"
+#include "event_scroll.h"
 #include <stdatomic.h>
 
 #ifdef _WIN32
@@ -760,6 +761,38 @@ bool xcde_footstep_marker(Cpu *c, uint64_t action, uint64_t marker) {
         LOG("[footstep] suppressing repeated follower contacts; authored stride %.1f ms (XCDE_FOOTSTEP_REPEAT=0 disables)\n",
             period / 1e6);
     return accept;
+}
+
+// [XCDE] GitHub #331: Event Scrolling ("Automatic") advances cutscene dialogue
+// after two integer frame countdowns in f_70003b2450 (+0xf0: 30 frames / 1.0 s
+// after text finishes typing; +0xec: 9 frames / 0.3 s after voice finishes).
+// Above 30 FPS, decrementing by 1 per rendered frame drains both timers too
+// fast. Pace both countdowns at the authored 30 Hz rate in real time.
+static EventScrollTimer g_event_scroll_timers[2];
+static atomic_flag g_event_scroll_lock = ATOMIC_FLAG_INIT;
+
+void xcde_event_scroll_reset(uint64_t owner) {
+    while (atomic_flag_test_and_set_explicit(&g_event_scroll_lock, memory_order_acquire)) {}
+    event_scroll_timer_reset(&g_event_scroll_timers[0], owner);
+    event_scroll_timer_reset(&g_event_scroll_timers[1], owner);
+    atomic_flag_clear_explicit(&g_event_scroll_lock, memory_order_release);
+}
+
+uint32_t xcde_event_scroll_step(uint64_t owner, int slot, uint32_t remaining) {
+    static _Atomic int enabled = -1;
+    int on = atomic_load_explicit(&enabled, memory_order_relaxed);
+    if (on < 0) {
+        const char *e = getenv("XCDE_EVENT_SCROLL_TIMING");
+        on = !e || atoi(e) != 0;
+        atomic_store_explicit(&enabled, on, memory_order_relaxed);
+    }
+    if (!on || (g_settings.fps > 0 && g_settings.fps <= 30) || slot < 0 || slot > 1)
+        return remaining ? remaining - 1u : 0u;
+    uint64_t now = diag_deterministic() ? diag_now_ns() : plat_now_ns();
+    while (atomic_flag_test_and_set_explicit(&g_event_scroll_lock, memory_order_acquire)) {}
+    uint32_t next = event_scroll_timer_step(&g_event_scroll_timers[slot], owner, remaining, now);
+    atomic_flag_clear_explicit(&g_event_scroll_lock, memory_order_release);
+    return next;
 }
 
 // [XCDE] T240 debugger: map jump on request. The scripts' "mapJump" native (f_7000512b50, script binding table at

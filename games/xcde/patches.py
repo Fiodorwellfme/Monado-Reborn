@@ -285,6 +285,35 @@ for _site in _MENU_HOLD_TIME_LOADS:
     PATCHES[_site] = Patch(0xbd400681, _menu_input_elapsed, 'T-MENU-INPUT',
                            'ldr s1, [x20, #4] -> elapsed seconds at +8 for menu hold timers')
 
+# [XCDE] GitHub #331: Automatic Event Scrolling dialogue countdowns above 30 FPS.
+# f_70003b36a0 initializes two 30-Hz frame countdowns from 0x70009d0140 (+0xec = 9
+# frames / 0.3 s after voice ends, +0xf0 = 30 frames / 1.0 s after text finishes)
+# and f_70003b2450 decrements each by 1 per rendered frame before checking Event
+# Scrolling (option 38 == 0, Automatic). Pace both countdowns in real time
+# (runtime/hle/party.c xcde_event_scroll_step) while preserving 30 FPS and manual
+# A-press skipping.
+def _event_scroll_reset(gen, addr):
+    ins = gen.lift(addr)
+    if ins.kind != 'op':
+        raise ValueError(f'{addr:#x}: event scroll reset requires a plain instruction, got {ins.kind}')
+    return ('{ extern void xcde_event_scroll_reset(uint64_t owner); '
+            'xcde_event_scroll_reset(c->x[20]); } ' + ins.code)
+
+
+def _event_scroll_step(slot):
+    def emit(gen, addr):
+        return ('{ extern uint32_t xcde_event_scroll_step(uint64_t owner, int slot, uint32_t remaining); '
+                f'c->x[8] = xcde_event_scroll_step(c->x[20], {slot}, (uint32_t)c->x[8]); }}')
+    return emit
+
+
+PATCHES[0x70003b3b5c] = Patch(0xfc0ec280, _event_scroll_reset, 'T-EVENT-SCROLL',
+                              'stur d0, [x20, #0xec] - reset event-scroll countdown timers on new dialogue line')
+PATCHES[0x70003b2544] = Patch(0x51000508, _event_scroll_step(0), 'T-EVENT-SCROLL',
+                              'sub w8, w8, #1 - pace post-text event-scroll countdown (+0xf0) at 30 Hz')
+PATCHES[0x70003b256c] = Patch(0x51000508, _event_scroll_step(1), 'T-EVENT-SCROLL',
+                              'sub w8, w8, #1 - pace post-voice event-scroll countdown (+0xec) at 30 Hz')
+
 # [XCDE] Graphics options (runtime/hle/graphics.c, graphics_options.h, prop_lod.h).
 # T-GRAPHICS-SCALABILITY: f_70006b24e0 has just copied the complete 0x1220
 # render configuration. Invalidate any previous per-view overlay backup.
