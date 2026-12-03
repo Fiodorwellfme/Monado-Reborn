@@ -86,3 +86,16 @@ keeps being used), which gets a `targets` link to the dump and a
 The dump: the argument, `MONADO_GAME_ROOT`, a `targets/` folder next to the AppImage, the one chosen with the
 launcher's **Select game dump** button (also in a checkout: it links `targets/` there), or the one used last time.
 Needs [appimagetool](https://github.com/AppImage/appimagetool).
+
+### Local game-textured Options and HUD overlays
+
+With the named XCDE texture export and your extracted RomFS available, generate
+the local overlay skin with Python and Pillow:
+
+```sh
+python3 tools/extract/pack_overlay_skin.py /path/to/xcde-textures /path/to/romfs overlay-skin.bin
+```
+
+Keep `overlay-skin.bin` in the Monado data directory or beside the executable.
+The pack contains extracted game assets and is excluded from version control.
+Monado uses its built-in theme if no valid pack is present.

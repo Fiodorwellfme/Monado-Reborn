@@ -22,7 +22,7 @@ bool menu_hud_debug_begin(void);
 bool menu_hud_debug_active(void);
 bool menu_hud_debug_advance(uint64_t now_ns, bool *capture);
 
-int menu_hud_preview_scale(void);
+float menu_hud_preview_scale(void);
 uint32_t menu_hud_preview_disabled(void);
 void menu_hud_preview_hit(uint64_t frame, unsigned group, const float box[4]);
 void menu_hud_preview_present(uint64_t frame, float x, float y, float w, float h,

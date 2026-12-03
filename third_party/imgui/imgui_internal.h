@@ -2342,6 +2342,10 @@ struct ImGuiContext
     float                   DragSpeedDefaultRatio;              // If speed == 0.0f, uses (max-min) * DragSpeedDefaultRatio
     float                   DisabledAlphaBackup;                // Backup for style.Alpha for BeginDisabled()
     short                   DisabledStackSize;
+    bool                    LockTooltipToHoverStart = false;  // [XCDE] In-game overlays
+    int                     TooltipAnchorFrame = -2;
+    ImGuiID                 TooltipAnchorItem = 0;
+    ImVec2                  TooltipAnchorPos;
     short                   TooltipOverrideCount;
     ImGuiWindow*            TooltipPreviousWindow;              // Window of last tooltip submitted during the frame
     ImVector<char>          ClipboardHandlerData;               // If no custom clipboard handler is defined

@@ -5,6 +5,9 @@ Content hashes identify programs across captures. Texture sizes, viewport geomet
 | Draw | VS / FS content hashes | Role and evidence |
 |---|---|---|
 | Layout glyphs | VS `1ab787fcb8842a77`, `ebabf577426310ba`, `6e9cb8abbdb6526a` | The vertex shaders transform the unit quad with vertex constant buffer 3 rows 5 and 6 before applying the per-glyph rectangle in attribute 2. Row 0 stores depth separately. See `ui_scale_element` and `ui_scale_glyph_quad`. |
+| Options sword banner | `667acba11fccef3f` / `2f27feadc02db328` | Six-index sprite sampling the 496×88 BC texture from `mnu030_cont03.wilay`, texture 1. Vanilla Options title replay, frame 1130, `options.log` lines 1697–1709 and `pass_069.png`. |
+| Options title shadow | `1ab787fcb8842a77` / `ccc3653e158b51c9` | The first seven-instance glyph draw adds the dark, soft silhouette. It samples the red channel of the 2052×2144 standard font atlas once, then computes wide coverage in the fragment shader. Fragment CB3 row 3 supplies shadow RGB (0.24314, 0.2, 0.17647), and row 4 is (-0.1, 0.075, 3, 0). See frame 1130, `options.log` lines 1710–1722 and `pass_070.png`. |
+| Options title face | `1ab787fcb8842a77` / `01d12398c94b9eef` | The next seven-instance draw on the same atlas and with the same layout transform uses the tighter glyph coverage and foreground RGB (0.98824 per channel). At 2560×1440 the foreground first changes pixels 22 px below the banner top, over a banner whose visible height is 161 px. See frame 1130, `options.log` lines 1723–1735 and `pass_071.png`. |
 | Reward text | Shared layout programs | EXP, AP and SP, including their glow, use the same upper-left anchor as the party HUD. See the reward bounds in the [HUD scaling test](../../tests/native/test_ui_scale.c). |
 | Arts palette atlas | `8035ea9b9af67e59` / `b46dac89bce794ea` | Bottom HUD draws sample a 2560×2080 atlas. Compare `pass_3001_197.png` and `pass_3904_205.png` for the palette before and after a scale jump. |
 | Bottom HUD strip | `667acba11fccef3f` / `2f27feadc02db328` | Two premultiplied six-index draws sample the same 640×80 format 0x4d texture. In `last_game.log`, lines 34368–34375 use the bottom-center viewport at 80%, while frame 19975 lines 691333–691340 use native size. Both halves now use the Arts palette anchor. |
@@ -109,3 +112,45 @@ Transform feedback now invalidates overlapping writer snapshots before
 subsequent draws resolve their vertex bindings. Gameplay validation on
 an RX 7900 XTX confirmed correct grass at the affected camera position
 with DMA-BUF import and skinning hoisting both active.
+
+## Host Options and HUD scaling overlays
+
+These ImGui overlays use a local atlas assembled from the extracted XCDE menu
+resources. The pack layout and source slices are listed in
+[pack_overlay_skin.py](../../tools/extract/pack_overlay_skin.py), and the host
+draws are in [overlay_skin.h](../../runtime/ui/overlay_skin.h).
+
+| Resource | Role in the host overlays | Source |
+|---|---|---|
+| Common window frame | Nine-slice panels and HUD selection corners | `menu/image/common_window_b.wilay`, slices 0–8 |
+| Common menu row and ring | Dark category bars, green active category and selected HUD element, and slider knob | `menu/image/common_window_menu.wilay`, slices 7, 0, and 4 |
+| Options sword banner | Original translucent ring-and-blade backdrop for both host menu titles, with labels drawn separately | `menu/image/mnu030_cont03.wilay`, texture 1 (496×88); `overlay_title` in `runtime/ui/overlay_skin.h` |
+| Common brown menu plate | Keyboard shortcut label backgrounds in the overlay controls | `menu/image/common_menu_brown.wilay`, slice 0 |
+| Change and present button cutouts | Neutral and focused button states | `common_change_button.wilay` and `common_present_button.wilay`, slices 0–2 |
+| Horizontal scrollbar and sub-window edge | Slider track and fill, and footer divider | `common_scrollbar_hr_base.wilay`, `common_scrollbar_hr_body.wilay`, and `common_window_sub_under.wilay` |
+| Standard font atlas | English and Spanish UI labels | `menu/font/standard.wifnt` and the corresponding exported DDS |
+
+The host overlay backdrop is a present-shader blur of the final game scene.
+Options uses the blurred scene behind its frameless fullscreen layout. HUD Scaling draws a sharp
+preview inside a separate viewport and leaves the blurred scene behind the
+controls. See `present_composite` in [post.c](../../runtime/nvn/vulkan/post.c)
+and `PRESENT_SAMPLE_GLSL` in [shaders.c](../../runtime/nvn/vulkan/shaders.c).
+
+The Options tabs preserve the source row aspect ratio. Checkbox backplates
+and focused HUD slider cursors reuse the neutral and blue button caps,
+respectively. The Options scroll fade takes its color from the extracted
+panel center.
+
+The controller Back prompt uses the B glyph cropped from
+`menu/image/icon_button_hud.wilay` slice 0. Dropdowns use the same focused
+button slices as the other host controls. The backdrop samples a tighter
+neighborhood with weighted taps to reduce visible HUD ghosting.
+
+The neutral toggle backplate combines the controller icon’s circular alpha
+with colors from the neutral button slice. The existing knob sprite marks
+checked toggles.
+
+Checked toggle backplates reuse the controller icon silhouette with the
+selected Options tab’s green. The host title text uses the captured vanilla
+coverage equations, atlas, colors and vertical alignment. See `title_layers`
+in [pack_overlay_skin.py](../../tools/extract/pack_overlay_skin.py).

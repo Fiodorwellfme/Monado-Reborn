@@ -49,3 +49,6 @@ __pycache__/
 node_modules/
 .DS_Store
 Thumbs.db
+
+# Local skin built from extracted game textures.
+/overlay-skin.bin
