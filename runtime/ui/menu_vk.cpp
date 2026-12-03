@@ -506,6 +506,7 @@ static const int k_res_mode[] = {RES_MATCH, 1, RES_1_5, 2, 3, RES_Q75, RES_Q50, 
 
 static bool overlay_field_combo(const char *label, const char *preview) {
     if (!overlay_font) return monado_begin_combo(label, preview);
+    overlay_preview_label_y = ImGui::GetCursorScreenPos().y;
     const float available = ImGui::GetContentRegionAvail().x;
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     const float field_width = available * .53f;
@@ -545,7 +546,11 @@ static void hotkey_combo(const char *label, int *scancode, int fallback, bool al
         for (int i = allow_none ? 0 : 1; i < XCDE_HOTKEY_COUNT; i++) {
             const char *txt = i == 0 ? (en ? "None" : "Ninguna") : xcde_hotkey_choices[i].label;
             bool sel = (*scancode == xcde_hotkey_choices[i].scancode);
+            const int *const all[] = {&g_settings.hotkey_menu, &g_settings.hotkey_party, &g_settings.hotkey_screenshot,
+                                      &g_settings.hotkey_hud_config, &g_settings.hotkey_hud};
+            ImGui::BeginDisabled(xcde_hotkey_taken(xcde_hotkey_choices[i].scancode, scancode, all, 5));
             if (ImGui::Selectable(txt, sel)) *scancode = xcde_hotkey_choices[i].scancode;
+            ImGui::EndDisabled();
             if (sel) ImGui::SetItemDefaultFocus();
         }
         ImGui::EndCombo();
@@ -554,6 +559,7 @@ static void hotkey_combo(const char *label, int *scancode, int fallback, bool al
 
 static void performance_overlay_controls(Settings *settings, bool en) {
     const char *modes_en[] = {"Off", "Simple", "Detailed"}, *modes_es[] = {"Desactivado", "Simple", "Detallado"};
+    overlay_preview_zone = true;  // (the overlay shows over the faded menu while these are adjusted)
     int mode = !settings->fps_overlay ? 0 : settings->fps_overlay_style == FPS_OVERLAY_SIMPLE ? 1 : 2;
     if (overlay_choices(en ? "Performance overlay" : "Superposición de rendimiento", &mode,
                      en ? modes_en : modes_es, 3)) {
@@ -573,10 +579,13 @@ static void performance_overlay_controls(Settings *settings, bool en) {
         if (overlay_choices(en ? "Overlay position" : "Posición de la superposición", &pos, en ? pos_en : pos_es, PERF_POS_COUNT))
             settings->fps_overlay_pos = pos;
     }
+    overlay_preview_zone = false;
 }
 
 static void ui(void) {
     static bool saved_note, dirty;
+    overlay_preview_hot = false;
+    overlay_preview_zone = false;
     Settings opening=g_settings, quality_before=g_settings;
     bool open_party = g_party_switch;
     int open_w = g_window_w, open_h = g_window_h, open_ml = g_mouse_look, open_ms = g_mouse_sens;
@@ -787,7 +796,9 @@ static void ui(void) {
             }
             const char *aspects[] = {g_settings.ui_lang ? "Automatic" : "Automático",
                                      g_settings.ui_lang ? "Original 16:9" : "16:9 original"};
+            overlay_preview_zone = true;
             overlay_choices(g_settings.ui_lang ? "Aspect ratio" : "Relación de aspecto", &g_settings.aspect, aspects, 2);
+            overlay_preview_zone = false;
             if (overlay_checkbox(T("V-Sync (con 30 / 60 FPS)"), &g_settings.vsync)) vk_request_swapchain_recreate();
             if (monado_quality_controls(&g_settings, en, performance_overlay_controls)) {
                 if (g_settings.upscaler_auto) g_settings.upscaler = g_upscaler_auto_choice;
@@ -795,6 +806,7 @@ static void ui(void) {
                 xcde_foliage_set_preset(g_settings.grass_lod);
             }
             quality_before = g_settings;
+            overlay_preview_zone = true;  // (HDR through Effects: every control here changes the picture)
             ImGui::SeparatorText("HDR");
             overlay_checkbox(en ? "Enable HDR" : "Activar HDR", &g_settings.hdr_enabled);
             if (g_settings.hdr_enabled) {
@@ -940,6 +952,7 @@ static void ui(void) {
             if (monado_gfx_group(&g_settings.graphics, gfx_ui_effects, en)) xcde_graphics_publish(&g_settings.graphics);
             ImGui::TextDisabled("%s", en ? "Original keeps the game's (and mods') own values."
                                          : "Original conserva los valores del juego (y de los mods).");
+            overlay_preview_zone = false;
             if (overlay_button(g_settings.ui_lang ? "Restore graphics" : "Restaurar gráficos")) {
                 xcde_quality_apply(&g_settings,QUALITY_BALANCED);
                 if (g_settings.upscaler_auto) g_settings.upscaler = g_upscaler_auto_choice;
@@ -994,14 +1007,18 @@ static void ui(void) {
             ImGui::SeparatorText(en ? "HUD scaling" : "Escala del HUD");
             {   // [XCDE] GitHub #121: HUD size, live (runtime/ui_scale.h)
                 int hs = ui_scale_percent(g_settings.ui_scale);
+                overlay_preview_zone = true;
                 if (overlay_slider(g_settings.ui_lang ? "HUD size" : "Tamaño del HUD", &hs, UI_SCALE_MIN, 100, "%d%%", 0))
                     g_settings.ui_scale = ui_scale_percent(hs);
+                overlay_preview_zone = false;
                 ImGui::SetItemTooltip("%s", g_settings.ui_lang
                     ? "Shrinks the field and battle HUD towards its corners (minimap, party, arts palette, hints).\nMenus keep the game's own size. Applies at once."
                     : "Reduce el HUD de exploración y combate hacia sus esquinas (minimapa, grupo, paleta de artes, ayudas).\nLos menús mantienen el tamaño del juego. Se aplica al instante.");
                 if (overlay_button(en ? "Configure HUD scaling" : "Configurar escala del HUD"))
                     hud_preview_begin();
+                overlay_preview_zone = true;
                 overlay_checkbox(en ? "Hide HUD" : "Ocultar HUD", &g_settings.hide_hud);
+                overlay_preview_zone = false;
             }
             if (!skinned) ImGui::EndTabItem();
         }
@@ -1359,6 +1376,48 @@ static bool overlay_update_art_color(ImFontAtlas &atlas, bool hdr) {
 
 extern "C" void menu_preload_skin(void) { overlay_preload_romfs(); }
 
+// Options over a setting that changes the picture: after a short dwell the menu fades to a faint outline and the
+// presentation (post.c present_composite) draws the scene sharp behind it; the row being adjusted stays readable.
+static constexpr uint64_t OPTIONS_PREVIEW_DWELL_NS = 250000000ull;
+static constexpr float OPTIONS_PREVIEW_FADE_S = .15f, OPTIONS_PREVIEW_MIN_ALPHA = .12f;
+static std::atomic<bool> options_scene_preview;
+static float options_preview_t;
+static uint64_t options_preview_since;
+
+extern "C" bool menu_options_scene_preview(void) { return options_scene_preview.load(std::memory_order_relaxed); }
+
+static void options_preview_update(bool hot, uint64_t now, float dt) {
+    if (!hot) options_preview_since = 0;
+    else if (!options_preview_since) options_preview_since = now;
+    const bool wanted = hot && now - options_preview_since >= OPTIONS_PREVIEW_DWELL_NS;
+    const float step = dt / OPTIONS_PREVIEW_FADE_S;
+    options_preview_t = wanted ? ImMin(1.f, options_preview_t + step) : ImMax(0.f, options_preview_t - step);
+    options_scene_preview.store(options_preview_t > 0.f, std::memory_order_relaxed);
+}
+
+// Fade the Options window (and its child windows) outside the active row. Popups and tooltips stay opaque.
+static void options_preview_fade(ImDrawData *draw_data, const ImRect &row) {
+    const float fade = 1.f - (1.f - OPTIONS_PREVIEW_MIN_ALPHA) * options_preview_t;
+    const char *owner = "##monado-options";
+    const size_t owner_len = strlen(owner);
+    for (ImDrawList *list : draw_data->CmdLists) {
+        if (!list->_OwnerName || strncmp(list->_OwnerName, owner, owner_len)) continue;
+        for (ImDrawVert &vertex : list->VtxBuffer) {
+            if (vertex.pos.y >= row.Min.y && vertex.pos.y <= row.Max.y &&
+                vertex.pos.x >= row.Min.x && vertex.pos.x <= row.Max.x) continue;
+            const ImU32 alpha = (vertex.col >> IM_COL32_A_SHIFT) & 255u;
+            vertex.col = (vertex.col & ~IM_COL32_A_MASK) | (ImU32(alpha * fade + .5f) << IM_COL32_A_SHIFT);
+        }
+    }
+}
+
+extern "C" void menu_open_request(void) {  // [XCDE] the game's System menu row (runtime/hle/system_exit.c)
+    if (open_ && !hud_debug_enabled) return;
+    hud_debug_enabled = false;
+    open_ = true;
+    input_reset();  // (the confirm button held in the game's menu is released for the game)
+}
+
 extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
     static ImGuiContext *ctx;
     static float font_h;
@@ -1379,6 +1438,9 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
         hud_preview_open = false;
         options_body_window = nullptr;
         focus_tabs_requested = false;
+        options_preview_t = 0.f;
+        options_preview_since = 0;
+        options_scene_preview.store(false, std::memory_order_relaxed);
         if (ctx) {
             for (int i = 0; i < IM_ARRAYSIZE(menu_directions); ++i) {
                 dpad_down[i] = left_stick_down[i] = false;
@@ -1497,6 +1559,14 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
         }
         if (hud_preview_open) hud_preview_render();
         else ui();
+        const bool preview_hot = !hud_preview_open && overlay_font && overlay_preview_hot;
+        options_preview_update(preview_hot, now, io.DeltaTime);
+        if (options_preview_t > 0.f) {
+            // A dark backing behind the row being adjusted keeps its text readable over the scene.
+            const ImRect &r = overlay_preview_row;
+            ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(r.Min.x - 8.f, r.Min.y - 6.f), ImVec2(r.Max.x + 8.f, r.Max.y + 6.f),
+                                                          IM_COL32(28, 25, 22, int(200 * options_preview_t)), 6.f);
+        }
         if (overlay_font) {
             ImGui::PopStyleColor(11);
             ImGui::PopFont();
@@ -1504,11 +1574,17 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
         if (!show_focus_outline) ImGui::PopStyleColor();
     }
     want_text_input = open_ && io.WantTextInput;
-    perf_overlay_draw(show_counter && !hud_preview_open, font_h / 16.0f, logical.x, logical.y);  // [XCDE] GitHub #39: simple / detailed (perf_overlay.h)
+    // Hidden under the Options panels, except while a picture setting (or its own size / corner) is previewed.
+    const bool counter_visible = show_counter && !hud_preview_open && (!open_ || options_preview_t > 0.f);
+    perf_overlay_draw(counter_visible, font_h / 16.0f, logical.x, logical.y);  // [XCDE] GitHub #39: simple / detailed (perf_overlay.h)
     if (!hint_done && !open_ && !show_toast) launch_hint(font_h / 16.0f, now);
     if (show_toast) draw_toast(font_h / 16.0f, now);
     ImGui::Render();
     ImDrawData *draw_data = ImGui::GetDrawData();
+    if (open_ && options_preview_t > 0.f) {
+        const ImRect &r = overlay_preview_row;
+        options_preview_fade(draw_data, ImRect(r.Min.x - 8.f, r.Min.y - 6.f, r.Max.x + 8.f, r.Max.y + 6.f));
+    }
     if (g_vk.hdr_output) overlay_encode_hdr(draw_data);
     else if (overlay_font) {
         for (ImDrawList *list : draw_data->CmdLists)

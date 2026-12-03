@@ -871,14 +871,20 @@ static void present_composite(VkCommandBuffer cb, VkImageView src, VkViewport sc
                               const float pv[8], const float sdr_map[3], bool pq, uint64_t frame) {
     const bool preview = menu_hud_preview_active();
     const bool options = menu_is_open() && !preview;
+    // Options over a visual setting: the scene is drawn sharp in its own place, as in play (menu_vk.cpp fades the menu).
+    const bool show_scene = !options || menu_options_scene_preview();
     const VkViewport full = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
     const VkPipeline pipeline = present_pipeline(g_vk.sc_format, g_vk.hdr_output, pq);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     post_bind_samplers(cb, present_layout, present_set_layout, &src, 1);
     vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 32, pv);
-    if (preview || options) {
+    if ((preview || options) && scene.width > 0 && scene.height > 0) {
+        // Cover the window with the scene's own aspect ratio (cropped, never stretched) under the blur.
+        const float cover = fmaxf(full.width / scene.width, full.height / scene.height);
+        const VkViewport backdrop_vp = {(full.width - scene.width * cover) * .5f, (full.height - scene.height * cover) * .5f,
+                                        scene.width * cover, scene.height * cover, 0, 1};
         const float backdrop[] = {sdr_map[0], sdr_map[1], .0024f};
-        vkCmdSetViewport(cb, 0, 1, &full);
+        vkCmdSetViewport(cb, 0, 1, &backdrop_vp);
         vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof backdrop, backdrop);
         vkCmdDraw(cb, 3, 1, 0, 0);
     }
@@ -895,7 +901,7 @@ static void present_composite(VkCommandBuffer cb, VkImageView src, VkViewport sc
         menu_hud_preview_present(frame, scene.x / scale, scene.y / scale, scene.width / scale,
                                  scene.height / scale, pv + 4, pv[0] > .5f, true);
     }
-    if (!options) {
+    if (show_scene) {
         vkCmdSetViewport(cb, 0, 1, &scene);
         vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, 3 * sizeof(float), sdr_map);
         vkCmdDraw(cb, 3, 1, 0, 0);

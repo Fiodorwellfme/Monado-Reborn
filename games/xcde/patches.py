@@ -638,6 +638,16 @@ def _system_child(gen, addr):
             'extern void xcde_system_exit_child(Cpu *c); xcde_system_exit_child(c); }')
 
 
+def _system_options_sound(gen, addr):
+    # The Monado Options row leaves through the native rejected-selection path (it only opens the host overlay):
+    # play the confirm sound (0x6b, as the native rows do) instead of the reject sound there.
+    native = _native_call(gen, addr, 0x70001b7650)
+    return ('{ extern _Bool xcde_system_options_take_sound(void); '
+            'if (xcde_system_options_take_sound()) { extern void f_70001b75f0(Cpu *c); '
+            f'c->v[0] = 0x3f800000ull; c->x[1] = 0x6bull; c->x[30] = 0x{addr + 4:x}ull; f_70001b75f0(c); }} '
+            'else { ' + native + '} }')
+
+
 def _system_dialog(gen, addr):
     return ('{ extern void xcde_system_exit_dialog(Cpu *c); '
             'xcde_system_exit_dialog(c); ' + _native_call(gen, addr, 0x7000331840) + '}')
@@ -656,6 +666,7 @@ SYSTEM_EXIT_PATCHES = {
     0x70003b6138: (0x97fdedc2, _system_dialog, 'native System confirmation; authored prompt, default No and bound Exit caption'),
     0x70003b6350: (0xf9400408, _prefix('xcde_system_exit_reply', True), 'native System confirmation reply; Cancel bookkeeping before host exit'),
     0x70002f1e08: (0x910043e0, _prefix('xcde_exit_caption_render'), 'native MsgInfo UI post-build; caption only the bound Exit confirmation'),
+    0x70003b5b30: (0x97f806c8, _system_options_sound, 'native rejected-selection sound; Monado Options row plays the confirm sound'),
 }
 for _site, (_word, _emit, _note) in SYSTEM_EXIT_PATCHES.items():
     assert _site not in PATCHES, f'Conflicting System exit patch at {_site:#x}'

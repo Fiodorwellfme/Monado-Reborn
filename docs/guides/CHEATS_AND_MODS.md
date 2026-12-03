@@ -52,6 +52,13 @@ Both use the game's own confirmation dialog (default No). A confirmed exit ends 
 recomp does not have. The save journal (`runtime/services/fs.c`) still restores the last committed save if a write
 were ever cut short.
 
+## Monado Options in the System menu
+
+The System menu (+) also gets a *Monado Options* row, the resource's unused eighth row below *Exit to desktop*. It
+opens the same overlay as F1 (or Start + Select); the System menu stays open underneath and is still there when the
+overlay closes. The row is added only when the *Exit to desktop* row is, so the rows stay contiguous
+(`runtime/hle/system_exit.c`).
+
 ## 99 manual save slots
 
 On by default. The Save and Load lists hold 99 manual slots plus the autosave. The game keeps its four-card view. Only
