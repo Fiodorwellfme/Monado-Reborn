@@ -131,7 +131,25 @@ static inline bool sa_unwrap_call1(const char **ps, const char **pe, const char 
 static inline bool sa_has_unstructured_flow(const char *src) {
     const char *body = strstr(src, "void main()");
     if (!body) return true;
-    return strstr(body, "switch (pc)") != NULL || strstr(body, "for (") != NULL;
+    if (strstr(body, "switch (") || strstr(body, "for (") || strstr(body, "else")) return true;
+    for (const char *p = body; (p = strstr(p, "while (")); p++)
+        if (strncmp(p, "while (false);", 14) != 0) return true;
+    // The walkers can invalidate a scalar register guarded by one statement,
+    // but cannot treat either path of a structured branch as unconditional.
+    for (const char *p = body; (p = strstr(p, "if (")); p++) {
+        const char *after = sa_skip_parens(p + 3);
+        if (!after) return true;
+        const char *stmt = sa_skip_ws(after), *q = stmt;
+        unsigned reg;
+        if (!sa_parse_reg(&q, &reg)) {
+            if (strncmp(stmt, "discard;", 8) == 0) continue;
+            if (*q != 'p' || q[1] < '0' || q[1] > '6') return true;
+            q += 2;
+        }
+        q = sa_skip_ws(q);
+        if (*q != '=' || q[1] == '=' || *sa_stmt_end(q + 1) != ';') return true;
+    }
+    return false;
 }
 
 // ================================================================== 1. VS clip varying analysis
@@ -217,6 +235,7 @@ static inline uint32_t shader_clip_varying_mask(const char *vs_src) {
     for (const char *line = main_p; *line; ) {
         const char *le = sa_stmt_end(line);
         const char *p = sa_skip_ws(line);
+        if (strncmp(p, "break;", 6) == 0) break;
         if (p < le && strncmp(p, "if (", 4) == 0) {
             const char *after = sa_skip_parens(p + 3);
             if (after && after < le) {
@@ -279,6 +298,7 @@ static inline uint32_t shader_clip_varying_mask(const char *vs_src) {
     for (const char *line = main_p; *line; ) {
         const char *le = sa_stmt_end(line);
         const char *p = sa_skip_ws(line);
+        if (strncmp(p, "break;", 6) == 0) break;
         if (p < le && strncmp(p, "if (", 4) == 0) {
             const char *after = sa_skip_parens(p + 3);
             if (after && after < le) {
@@ -586,6 +606,7 @@ static inline void shader_fs_tex_uv_sources(const char *fs_src, uint8_t out_src[
     for (const char *line = main_p; *line; ) {
         const char *le = sa_stmt_end(line);
         const char *p = sa_skip_ws(line);
+        if (strncmp(p, "break;", 6) == 0) break;
 
         for (const char *q = p; q < le; q++) {
             if (*q == 't' && q[1] >= '0' && q[1] <= '9' && (q == p || !sa_ident_char(q[-1]))) {
@@ -747,6 +768,7 @@ static inline uint8_t shader_rigid_cull_attr(const char *vs_src, uint8_t *out_cb
     for (const char *line = main_p; *line; ) {
         const char *le = sa_stmt_end(line);
         const char *p = sa_skip_ws(line);
+        if (strncmp(p, "break;", 6) == 0) break;
         if (p < le && strncmp(p, "if (", 4) == 0) {
             const char *after = sa_skip_parens(p + 3);
             if (after && after < le) {

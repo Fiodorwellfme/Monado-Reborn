@@ -7,6 +7,72 @@ DEVICE = (ROOT / "runtime/nvn/vulkan/device.c").read_text(encoding="utf-8")
 
 
 class VulkanSourceContracts(unittest.TestCase):
+    def test_first_compute_dispatch_waits_for_its_pipeline(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        dispatch = draw.split("static void dispatch_compute(uint32_t gx", 1)[1]
+        code = dispatch.split("if (!st.program || !gx || !gy || !gz) return;", 1)[1]
+        self.assertIn("wait_ready(&cp->p.state, cp)", code.split("SKIPPED(); return;", 1)[0])
+
+    def test_repeat_draw_cannot_bypass_hud_state_initialization(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        code = draw.split("static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {", 1)[1]
+        self.assertIn("bool ui_box = false;", code.split("goto fast_draw_vtx;", 1)[0])
+        self.assertIn("fast_ok = native && !ui_box && !ui_s_draw", code)
+
+    def test_deferred_clear_is_recorded_before_target_restore_and_fence(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        clear = draw.split("clear(0, (int)r->x[6], ct->color", 1)[1].split("st.rt = saved;", 1)[0]
+        self.assertRegex(clear, r"flush_pending_clear\(\);\s+vk_end_pass\(\);")
+        fence = draw.split("case CMD_FENCE_SYNC: {", 1)[1].split("case CMD_REPORT_COUNTER:", 1)[0]
+        self.assertRegex(fence, r"flush_pending_clear\(\);\s+if \(fence_flush\)")
+
+    def test_empty_submit_does_not_reclaim_an_unused_slot(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        body = draw.split("void vk_submit_extra(VkSemaphore wait", 1)[1].split("VkCommandBufferSubmitInfo cbs", 1)[0]
+        self.assertRegex(body, r"if \(!wait && !signal && .*?\) return;\s+Sub \*s = sub\(\);")
+
+    def test_transfer_clear_rejects_mixed_extents_and_3d_views(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        body = draw.split("static bool try_fast_flush_clear(void) {", 1)[1].split("memset(&pending_clear,", 1)[0]
+        self.assertIn("b->base_type == VK_IMAGE_VIEW_TYPE_3D", body)
+        self.assertIn("w != width || h != height", body)
+        self.assertNotIn("vk_tex(", body)
+
+    def test_explicit_texture_clear_does_not_transfer_clear_3d_slices(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        path = draw.split("case CMD_CLEAR_TEXTURE: {", 1)[1].split("vkCmdClearColorImage", 1)[0]
+        self.assertIn("b->base_type != VK_IMAGE_VIEW_TYPE_3D", path)
+
+    def test_depth_clear_alias_proof_uses_color_mip_physical_extent(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        path = draw.split('case CMD_CLEAR_DEPTH_STENCIL:\n            snap_reason = "clear-depth";', 1)[1].split("alias_before_write(d, full", 1)[0]
+        self.assertIn("st.rt.cview[i].base_level", path)
+        self.assertIn("level_extent(cb->width, lv)", path)
+
+    def test_direct_readbacks_transition_the_source_to_general(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        paths = (("static void copy_texture_to_buffer(", "texture -> buffer readback"),
+                 ("static void writeback_texture(NvnTexture *t) {", "thumbnail readback"))
+        for start, end in paths:
+            with self.subTest(path=end):
+                body = draw.split(start, 1)[1].split(end, 1)[0]
+                self.assertIn("vk_tex_transition(cb, b, VK_IMAGE_LAYOUT_GENERAL);",
+                              body.split("VmaAllocation small_mem", 1)[0])
+
+    def test_depth_alias_cannot_swap_incompatible_layouts(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        alias = draw.split("static void alias_before_write(NvnTexture *t, VkImageAspectFlags full, const char *why) {", 1)[1]
+        self.assertIn("cur_layout ==", alias.split("VkImage im = s->image;", 1)[0])
+
+    def test_a_corrupt_spirv_pack_record_does_not_block_replacement(self):
+        shaders = (ROOT / "runtime/nvn/vulkan/shaders.c").read_text(encoding="utf-8")
+        put = shaders.split("static bool pack_put(", 1)[1].split("static uint32_t *loose_load", 1)[0]
+        self.assertIn("pack_load_entry(pack_find(h))", put)
+        self.assertIn("pack_payload_crc(spv, bytes)", put)
+        load = shaders.split("static uint32_t *pack_load_entry(", 1)[1].split("static uint32_t *pack_get", 1)[0]
+        self.assertIn("pack_payload_crc(d, c.bytes)", load)
+        self.assertIn("pack_legacy_words_valid(d, c.bytes / 4)", load)
+
     def test_enhanced_bloom_uses_fixed_tuning_and_original_reference_extent(self):
         # [XCDE] T284
         vulkan = ROOT / "runtime/nvn/vulkan"

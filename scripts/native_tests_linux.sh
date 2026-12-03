@@ -47,6 +47,10 @@ run_test test_tegra_copy -std=gnu11 -w tests/native/test_tegra_copy.c runtime/nv
 run_test test_tex_resize -std=c11 -Wall -Wextra -Werror tests/native/test_tex_resize.c
 run_test test_time_math -std=gnu11 -Wall -Wextra -Werror tests/native/test_time_math.c
 run_test test_translate_ldc -std=gnu11 -w tests/native/test_translate_ldc.c runtime/nvn/maxwell/translate.c -lm
+# Shader provenance/semantics and copy command recording regressions from the backend audit.
+run_test test_maxwell_translate -std=gnu11 -w tests/native/test_maxwell_translate.c runtime/nvn/maxwell/translate.c runtime/nvn/formats.c -lm
+XCDE_STRUCTURED_CFG=0 "$OUT/test_maxwell_translate"
+run_test test_nvn_cmdbuf_copy -std=gnu11 -w tests/native/test_nvn_cmdbuf_copy.c -lpthread
 run_test test_translate_tex -std=gnu11 -w tests/native/test_translate_tex.c runtime/nvn/maxwell/translate.c -lm
 # [XCDE] T282 review: the translator is re-entrant (precompile workers translate concurrently): parallel GLSL == serial.
 run_test test_translate_threads -std=gnu11 -w tests/native/test_translate_threads.c runtime/nvn/maxwell/translate.c -lpthread -lm

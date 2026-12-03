@@ -20,6 +20,7 @@ void rt_fault_report(const char *what, uint64_t fa, uint64_t pc, uint64_t lr) {
     abort();
 }
 const char *rt_host_fn_name(uint64_t pc, uint64_t *offset) { (void)pc; (void)offset; return NULL; }
+void rt_fatal_trace(void) { abort(); }  // an unexpected fatal path should fail the test
 void pgo_start(void) {}
 void pgo_flush(void) {}
 

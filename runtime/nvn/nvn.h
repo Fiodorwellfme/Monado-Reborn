@@ -125,6 +125,7 @@ typedef struct {
     uint64_t used;   // bytes used in chunk
     uint64_t start;  // first record of the list being recorded
     uint64_t callback, callback_data;
+    uint64_t copy_row_stride, copy_image_stride;
     bool recording;
     uint64_t guest;  // the guest NVNcommandBuffer*
     CmdRecCache cache;  // [XCDE] Perf: per-recording redundant state-bind elision
@@ -137,6 +138,10 @@ typedef struct {
     float f[4];         // s0..s3 of the call
     uint8_t extra[];
 } CmdRec;
+
+// For the two buffer/texture copies only; the last two integer slots
+// aren't used by their NVN arguments.
+enum { CMD_COPY_ROW_STRIDE_ARG = 5, CMD_COPY_IMAGE_STRIDE_ARG = 6 };
 
 enum {
     CMD_END = 0, CMD_JUMP, CMD_CALL,
@@ -153,7 +158,7 @@ enum {
     CMD_COPY_BUFFER_TO_BUFFER, CMD_COPY_BUFFER_TO_TEXTURE, CMD_COPY_TEXTURE_TO_BUFFER,
     CMD_COPY_TEXTURE_TO_TEXTURE, CMD_DOWNSAMPLE, CMD_UPDATE_UNIFORM_BUFFER, CMD_FENCE_SYNC, CMD_WAIT_SYNC,
     CMD_BARRIER, CMD_SIGNAL_EVENT, CMD_WAIT_EVENT, CMD_REPORT_COUNTER, CMD_DISCARD_COLOR,
-    CMD_DISCARD_DEPTH_STENCIL, CMD_SET_COPY_STRIDES, CMD_DRAW_TEXTURE, CMD_RESOLVE_DEPTH,
+    CMD_DISCARD_DEPTH_STENCIL, CMD_DRAW_TEXTURE, CMD_RESOLVE_DEPTH,
     CMD_BIND_XFB_BUFFERS, CMD_BEGIN_XFB, CMD_END_XFB, CMD_SET_RASTERIZER_DISCARD,  // [XCDE] T134
     CMD_RESET_COUNTER,  // [XCDE] T139
     CMD_COUNT
