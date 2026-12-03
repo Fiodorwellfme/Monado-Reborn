@@ -6,6 +6,8 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -27,6 +29,26 @@ import make_list  # noqa: E402
 
 def text(rel):
     return (ROOT / rel).read_text(encoding='utf-8')
+
+
+CLANG = shutil.which('clang') or ''
+# Loads the xcde.ini named on the command line and saves it again, as the game does (key bindings stubbed: SDL).
+RESAVE_C = r'''
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "settings.h"
+void rt_logf(const char *fmt, ...) { (void)fmt; }
+bool bind_settings_load(const char *key, const char *value) { (void)key; (void)value; return false; }
+void bind_settings_save(FILE *f) { (void)f; }
+void xcde_achievements_cheats(bool any_active) { (void)any_active; }
+int main(int argc, char **argv) {
+    if (argc != 2 || setenv("XCDE_INI", argv[1], 1)) return 2;
+    settings_load();
+    settings_save();
+    return 0;
+}
+'''
 
 
 SDK_INCLUDES = ('third_party/rl_achievements/sdk/include', 'third_party/rl_achievements/sdk/third_party/rcheevos/include',
@@ -95,18 +117,101 @@ class ManifestSettings(unittest.TestCase):
             self.assertIn('Monado-x86_64.AppImage', programs)
             self.assertEqual(programs[-1], 'AppRun')  # (a tarball install has no AppImage)
 
-    def test_every_written_key_is_read_by_the_runtime(self):
-        parser = text('runtime/host/settings_ini.c')
+    def written_keys(self):
         keys = set(self.manifest['config'][0]['new'])
         for setting in self.manifest['settings']:
             for choice in setting.get('choices', []):
                 keys.update(choice.get('set', {}))
+            if 'slider' in setting:
+                keys.add(setting['slider']['key'])
             keys.update(setting.get('defaults', {}))
-        for key in sorted(keys):
+            keys.update(setting.get('when', {}))
+        return keys
+
+    def test_every_written_key_is_read_by_the_runtime(self):
+        parser = text('runtime/host/settings_ini.c')
+        graphics = text('runtime/graphics_options.h')  # (gfx_keys, read by gfx_load_key)
+        graphics = graphics[graphics.index('gfx_keys[GFX_COUNT]'):graphics.index('gfx_labels[GFX_COUNT]')]
+        bindings = text('runtime/hle/bindings.c')  # (mouse_*, read by bind_settings_load)
+        cheats = re.findall(r'X\((\w+), \d+\)', text('runtime/cheats_options.h'))  # ("cheat_" #name, settings_ini.c)
+        self.assertIn('else if (!strcmp(k, "cheat_" #name)) g_settings.cheat_##name', parser)
+        for key in sorted(self.written_keys()):
+            cheat = re.fullmatch(r'cheat_(\w+?)(?:_percent)?', key)
             if key.startswith('mod_'):
                 self.assertIn('!strncmp(k, "mod_", 4)', parser)
+            elif cheat and cheat[1] in cheats:
+                continue
+            elif key.startswith('mouse_'):
+                self.assertIn(f'!strcmp(key, "{key}")', bindings, key)
             else:
-                self.assertIn(f'"{key}"', parser, key)
+                self.assertTrue(f'"{key}"' in parser or f'"{key}"' in graphics, key)
+
+    def test_settings_are_grouped_and_hidden_groups_exist(self):
+        settings = self.manifest['settings']
+        groups = [s.get('group') for s in settings]
+        self.assertNotIn(None, groups)
+        seen = []
+        for g in groups:  # (a group is listed in one run: RecompLauncher prints a heading where the group changes)
+            if not seen or seen[-1] != g:
+                self.assertNotIn(g, seen, f'group {g} is split')
+                seen.append(g)
+        self.assertEqual({g['id'] for g in self.manifest['groups']}, {'Cheats', 'Troubleshooting'})
+        self.assertTrue(all(g['advanced'] for g in self.manifest['groups']))
+
+    def test_every_setting_has_defaults_for_what_it_shows(self):
+        # Before the game first saves xcde.ini, the launcher shows a setting from its defaults.
+        for s in self.manifest['settings']:
+            shown = {s['slider']['key']} if 'slider' in s else set().union(*(c['set'] for c in s['choices']))
+            shown = {k for k in shown if not k.startswith('mod_')}  # (mod_icons_*: off unless named, settings_mod_enabled)
+            self.assertLessEqual(shown, set(s['defaults']), s['id'])
+            if 'slider' in s:
+                v = float(s['defaults'][s['slider']['key']])
+                self.assertTrue(s['slider']['min'] <= v <= s['slider']['max'], s['id'])
+
+    @unittest.skipUnless(sys.platform.startswith('linux') and CLANG, 'requires Linux Clang')
+    def test_defaults_and_choices_match_what_the_game_writes(self):
+        # The launcher shows the choice whose keys all match xcde.ini, and the game rewrites the whole file when it
+        # saves (settings_save). So every value the manifest writes must come back from a load + save unchanged,
+        # and its defaults must be what the game writes for a missing key.
+        with tempfile.TemporaryDirectory() as d:
+            helper = Path(d) / 'resave.c'
+            helper.write_text(RESAVE_C, encoding='utf-8')
+            exe = Path(d) / 'resave'
+            subprocess.run([CLANG, '-O1', '-std=gnu11', '-w', '-D_POSIX_C_SOURCE=200112L',
+                            '-Iruntime', '-Iruntime/nvn', '-Iruntime/nvn/maxwell', '-Ithird_party', str(helper),
+                            'runtime/host/settings_ini.c', 'runtime/hle/cheats_options.c', 'runtime/hle/graphics.c',
+                            'runtime/hle/foliage_distance.c', '-lpthread', '-lm', '-o', str(exe)],
+                           cwd=ROOT, check=True)
+            ini = Path(d) / 'xcde.ini'
+
+            def resave(values):
+                ini.write_text(''.join(f'{k} = {v}\n' for k, v in values.items()), encoding='utf-8')
+                subprocess.run([str(exe), str(ini)], check=True)
+                out = {}
+                for line in ini.read_text(encoding='utf-8').splitlines():
+                    if ' = ' in line:
+                        k, v = line.split(' = ', 1)
+                        out[k] = v
+                return out
+
+            bindings = text('runtime/hle/bindings.c')
+            look, sens = re.search(r'int g_mouse_look = (\d+), g_mouse_sens = (\d+);', bindings).groups()
+            self.assertIn('fprintf(f, "mouse_look = %d\\nmouse_sens = %d\\nmouse_invert = %d\\n"', bindings)
+            mouse = {'mouse_look': look, 'mouse_sens': sens, 'mouse_invert': '0'}  # (bindings.c: SDL, not linked here)
+            fresh = resave({})
+            for s in self.manifest['settings']:
+                for k, v in s['defaults'].items():
+                    self.assertEqual(mouse[k] if k in mouse else fresh.get(k), v, f'{s["id"]}: default {k}')
+                written = [c['set'] for c in s.get('choices', [])]
+                if 'slider' in s:
+                    sl = s['slider']
+                    written += [{sl['key']: sl['format'] % sl['min']}, {sl['key']: sl['format'] % sl['max']}]
+                for values in written:
+                    if set(values) <= set(mouse):
+                        continue
+                    back = resave(values)
+                    for k, v in values.items():
+                        self.assertEqual(back.get(k), v, f'{s["id"]}: {k} = {v}')
 
     def test_hdr_and_button_prompt_settings(self):
         ids = [s['id'] for s in self.manifest['settings']]
