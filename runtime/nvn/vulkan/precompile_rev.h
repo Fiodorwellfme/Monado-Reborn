@@ -18,4 +18,5 @@
 // 5: Use the 32-bit guest-heap addressing path in vertex shaders on discrete RADV devices.
 // 6: EDS3 pipeline keys canonicalize write masks, blend state and polygon mode for every caller.
 // 7: HDR Vision fade and save thumbnail shader variants.
-#define XCDE_PRECOMPILE_ARTIFACTS_REV 7u
+// 8: [XCDE] GitHub #58: char_light_src matches all deferred character lighting variants (including no-fog space scene).
+#define XCDE_PRECOMPILE_ARTIFACTS_REV 8u
