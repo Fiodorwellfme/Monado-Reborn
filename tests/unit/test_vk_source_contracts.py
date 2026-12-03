@@ -258,12 +258,19 @@ class VulkanSourceContracts(unittest.TestCase):
         self.assertIn("cw_third_seq[slot_idx] > vk_completed_seq()", new_frame)
         self.assertIn("xsh_retire_cpu_written();", new_frame)
 
-        # 3. Linear hoisting rejects partial writes (first != 0) and checks cw overrides on inputs.
+        # 3. Linear hoisting rejects partial writes (first != 0), checks cw overrides on inputs,
+        # clamps slot storage size, tracks dedupe seqs, and never hits/poisons drv_c while gw_recording.
         gw = exec_c.split("static bool gw_draw(", 1)[1].split("static void draw(", 1)[0]
         self.assertIn("if (!sparse && first != 0)", gw)
         self.assertIn("gw_range_cw_overridden(u.addr, usz)", gw)
         self.assertIn("gw_range_cw_overridden(v.addr, v.size)", gw)
         self.assertIn("vc_mark_gpu(s0.addr - HEAP_BASE, s0.addr - HEAP_BASE + s0.size);", gw)
+        self.assertIn("st.sbuf[0][0] = (Range){slot, need};", gw)
+        self.assertIn("st.sbuf[0][0] = s0;", gw)
+        cbuf = exec_c.split("static VkDescriptorBufferInfo cbuf_info(", 1)[1].split("if (k == 1) {", 1)[0]
+        self.assertEqual(cbuf.count("!cw_novr && !gw_recording && !g_debug_frame"), 2)
+        submit = exec_c.split("void vk_submit_extra(", 1)[1].split("void renderer_submit(", 1)[0]
+        self.assertIn("cw_note_submit(submit_seq);", submit)
 
         # 4. Compute dispatches and buffer commands invalidate snapshots and track GPU stores.
         dispatch = exec_c.split("static void dispatch_compute(", 1)[1].split("stat_dispatches++;", 1)[0]
