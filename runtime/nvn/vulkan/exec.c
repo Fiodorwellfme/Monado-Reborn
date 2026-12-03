@@ -54,6 +54,7 @@ static int cw_novr;
 static uint64_t cw_remap_storage(uint64_t addr, uint64_t *size);
 static void cw_on_gmem_grow(void);
 static void cw_reset(void);
+static void cw_note_submit(uint64_t seq);
 static void gw_note_gpu_store_range(uint64_t lo, uint64_t hi);
 static void gw_note_gpu_store_stage(int stage);
 static void gw_reset(void);
@@ -1046,6 +1047,7 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     submit_seq++;
     cur_sub = (cur_sub + 1) % SUBS;
     pthread_mutex_unlock(&seq_lock);
+    cw_note_submit(submit_seq);
     oq_counting = false;
     oq_skipped = false;
     oq_slot = -1;
@@ -7506,8 +7508,10 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
         uint64_t size = si->cbuf_size[0] > 0x800 ? 0x800 : (si->cbuf_size[0] ? si->cbuf_size[0] : 256);
         if (size < 0x500 && stage == 5) size = 0x500;
         // [XCDE] Perf: when sbufs for stage 0/1 haven't changed in this submission, skip 1.5 KB stack memset + memcmp.
+        // Never hit or populate drv_c while gw_recording is active: gw_draw() temporarily redirects st.sbuf[0][0]
+        // to a private CW_SLACK slot without bumping g_stage_sbuf_gen[0].
         static struct { uint64_t seq, gen, size; VkSpan span; } drv_c[2];
-        if (stage < 2 && __builtin_expect(!cw_novr && !g_debug_frame, 1)) {
+        if (stage < 2 && __builtin_expect(!cw_novr && !gw_recording && !g_debug_frame, 1)) {
             uint64_t seq = vk_pending_seq();
             if (drv_c[stage].seq == seq && drv_c[stage].gen == g_stage_sbuf_gen[stage] && drv_c[stage].size == size)
                 return ubo_span(drv_c[stage].span, size);
@@ -7548,7 +7552,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
             }
         }
         VkSpan sp = copy_dedupe(stage == 5 ? DEDUPE_DRV_C : stage == 1 ? DEDUPE_DRV_F : DEDUPE_DRV_V, drv, size, 256);
-        if (stage < 2 && __builtin_expect(!cw_novr && !g_debug_frame, 1)) {
+        if (stage < 2 && __builtin_expect(!cw_novr && !gw_recording && !g_debug_frame, 1)) {
             drv_c[stage].seq = vk_pending_seq();
             drv_c[stage].gen = g_stage_sbuf_gen[stage];
             drv_c[stage].size = size;
@@ -8839,14 +8843,16 @@ static struct { uint32_t *heap_copy; uint64_t lo, hi; uint64_t vs; bool armed; }
 // the table), so a repeat is served from the snapshot of the first run instead of running again: its bytes are copied
 // back into the arena and the write continues as if computed (same pending / publish path, same heap contents).
 // XCDE_CW_DEDUPE=0 turns it off.
+#define CW_KEY_STREAMS 4
 typedef struct {
     uint64_t fp;                 // program fingerprint
     uint32_t first, count;
+    uint32_t attr_mask, used_streams;
     uint64_t s0, s0n;            // output binding (storage slot 0)
     uint64_t ub[15][2];          // the vertex stage's uniform bindings
-    const uint8_t *src[2];
-    uint64_t src_sz[2];          // byte size of each bound input stream (for input-overlap invalidation)
-    uint32_t stride[2], fmt[2];
+    const uint8_t *src[CW_KEY_STREAMS];
+    uint64_t src_sz[CW_KEY_STREAMS];  // byte size of each bound input stream (for input-overlap invalidation)
+    uint32_t stride[CW_KEY_STREAMS], fmt[CW_KEY_STREAMS];
 } CwKey;
 typedef struct { CwKey k; uint64_t lo, hi; const uint8_t *snap; bool dead; } CwDone;
 #define CW_NDONE 192
@@ -8877,7 +8883,7 @@ static void cw_done_overwritten(uint64_t lo, uint64_t hi) {  // (heap bytes [lo,
             uint64_t un = d->k.ub[q][1] ? d->k.ub[q][1] : 256;
             if (ua < hi && lo < ua + un) hit = true;
         }
-        for (int s = 0; s < 2 && !hit; s++) {
+        for (int s = 0; s < CW_KEY_STREAMS && !hit; s++) {
             uint64_t sa = (uint64_t)(uintptr_t)d->k.src[s];
             if (!sa) continue;
             uint64_t sn = d->k.src_sz[s] ? d->k.src_sz[s] : 1;
@@ -8940,6 +8946,13 @@ static void cw_reset(void) {
     cw_slack_ok = false;
     cw_since_barrier = false;
     memset(cw_third_seq, 0, sizeof cw_third_seq);
+}
+
+// [XCDE] Issue #337: any mid-frame submission (e.g. split_submit) while CW_SLACK overrides are live may read
+// the current frame's CW_SLACK third on the GPU, so keep cw_third_seq[cw_frame % 3] at the latest submission.
+static void cw_note_submit(uint64_t seq) {
+    if (cw_novr != 0 && cw_frame != ~0ull && seq > cw_third_seq[cw_frame % 3])
+        cw_third_seq[cw_frame % 3] = seq;
 }
 
 static void cw_bindings_changed(void) {  // (fetches and storage tables resolved before now may name another snapshot)
@@ -10678,12 +10691,16 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
     key.fp = pr->writer_hash;
     key.first = first;
     key.count = count;
+    key.attr_mask = k.attr_mask;
+    key.used_streams = k.used_streams;
     key.s0 = s0.addr;
     key.s0n = s0.size;
     for (int q = 0; q < 15; q++)
         if (pr->vi->cbuf_mask & (1u << (q + 3))) { key.ub[q][0] = st.ubuf[0][q].addr; key.ub[q][1] = st.ubuf[0][q].size; }
-    for (int i = 0, n = 0; i < 17 && n < 2; i++) {
+    bool key_ok = true;
+    for (int i = 0, n = 0; i < 17; i++) {
         if (!(k.used_streams & (1u << i)) || i == ZERO_BINDING) continue;
+        if (n >= CW_KEY_STREAMS) { key_ok = false; break; }
         key.src[n] = (const uint8_t *)(uintptr_t)st.vbuf[i].addr;
         key.src_sz[n] = st.vbuf[i].size;
         key.stride[n] = k.stride[i];
@@ -10691,10 +10708,11 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
         n++;
     }
     for (int i = 0; i < 32; i++) if (k.attr_mask & (1u << i)) key.fmt[0] ^= (k.attr_fmt[i] * 131u + k.attr_off[i]) << (i & 7);
-    if (!sparse && cw_dedupe_on())
+    if (!sparse && key_ok && cw_dedupe_on())
         for (int i = 0; i < cw_ndone; i++)
             if (cw_done[i].snap && !cw_done[i].dead && !memcmp(&cw_done[i].k, &key, sizeof key)) {
                 gw_install(s0.addr, need, (uint64_t)(uintptr_t)cw_done[i].snap);
+                cw_third_seq[cw_frame % 3] = vk_pending_seq();
                 gw_stat_dedup++;
                 cw_since_barrier = true;
                 return true;
@@ -10765,14 +10783,14 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
     g_hr.on = g_hr.vs_hit = false;
     ss.push_known = 0;
     ss.descriptor_known = 0;
-    st.sbuf[0][0].addr = slot;
+    st.sbuf[0][0] = (Range){slot, need};
     float rs0[4] = {1, 1, 0, 0}, tint[8] = {0};
     VkDescriptorSet sets[2];
     sets[0] = stage_set_ex(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL,
                            pr->push_set == 0 ? cb : VK_NULL_HANDLE, VK_PIPELINE_BIND_POINT_GRAPHICS);
     sets[1] = stage_set_ex(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, NULL,
                            pr->push_set == 1 ? cb : VK_NULL_HANDLE, VK_PIPELINE_BIND_POINT_GRAPHICS);
-    st.sbuf[0][0].addr = s0.addr;
+    st.sbuf[0][0] = s0;
     if (pr->push_set == 1) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 0, 1, &sets[0], 0, NULL);
     else if (pr->push_set == 0) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 1, 1, &sets[1], 0, NULL);
     else vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 0, 2, sets, 0, NULL);
@@ -10805,7 +10823,7 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
     cw_next = slot + need;
     cw_third_seq[cw_frame % 3] = vk_pending_seq();
     gw_install(s0.addr, need, slot);
-    if (cw_dedupe_on()) {
+    if (key_ok && cw_dedupe_on()) {
         if (cw_ndone == CW_NDONE) cw_ndone = 0;
         cw_done[cw_ndone++] = (CwDone){key, s0.addr, s0.addr + need, (const uint8_t *)(uintptr_t)slot, false};
     }
