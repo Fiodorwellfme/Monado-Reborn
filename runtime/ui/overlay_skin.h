@@ -105,11 +105,37 @@ static void overlay_preload_romfs() {
 
 static constexpr int knob_padding = 2;
 
+// A game-font glyph at out_w x out_h pixels. With its distance field the edge is evaluated at the target size, with
+// the coverage ramp kept about one target pixel wide, so the text stays sharp when the window is larger than the
+// font's native cell; a local skin pack (masks only) falls back to filtering the mask.
+static overlay_romfs::Bytes overlay_glyph_pixels(const overlay_romfs::Record &r, unsigned out_w, unsigned out_h) {
+    using namespace overlay_romfs;
+    if (r.field.empty() || !r.field_width || !r.field_height)
+        return resize(r.pixels, r.width, r.height, out_w, out_h);
+    Bytes out(size_t(out_w) * out_h);
+    const float fx = float(r.width) / out_w, fy = float(r.height) / out_h;
+    const float slope = glyph_slope / ImMax(fx, fy);  // (per target pixel: steeper when magnified)
+    const int fw = r.field_width, fh = r.field_height;
+    for (unsigned y = 0; y < out_h; ++y)
+        for (unsigned x = 0; x < out_w; ++x) {
+            const float sx = ImClamp(r.field_left + (x + .5f) * fx - .5f, 0.f, float(fw - 1));
+            const float sy = ImClamp(r.field_top + (y + .5f) * fy - .5f, 0.f, float(fh - 1));
+            const int l = int(sx), t = int(sy), rr = ImMin(l + 1, fw - 1), b = ImMin(t + 1, fh - 1);
+            const float ax = sx - l, ay = sy - t;
+            const auto at = [&](int px, int py) { return float(r.field[size_t(py) * fw + px]); };
+            const float top = at(l, t) + (at(rr, t) - at(l, t)) * ax;
+            const float bottom = at(l, b) + (at(rr, b) - at(l, b)) * ax;
+            const float d = top + (bottom - top) * ay;
+            out[size_t(y) * out_w + x] = uint8_t(ImClamp((d - glyph_edge) * slope, 0.f, 255.f) + .5f);
+        }
+    return out;
+}
+
 static void overlay_load_skin(ImFontAtlas &atlas, float font_size) {
     using overlay_romfs::Record;
     const uint64_t start = SDL_GetTicksNS();
     overlay_preload_romfs();
-    auto records = std::move(overlay_preloaded);
+    auto records = overlay_preloaded;  // (copied: the atlas is rebuilt when the window's pixel scale changes)
     const bool native = !records.empty();
     if (!native) records = overlay_load_pack();
     if (records.empty()) return;
@@ -139,11 +165,18 @@ static void overlay_load_skin(ImFontAtlas &atlas, float font_size) {
     cfg.GlyphRanges = seed_range;
     ImFont *font = atlas.AddFontDefault(&cfg);
     std::vector<int> rects;
-    const float scale = font_size / 30.f;
-    for (const Record &r : records) {
+    const float scale = font_size / 30.f;  // (the game font's cell is drawn for ~30 px text)
+    for (Record &r : records) {
         if (!r.code) {
             rects.push_back(atlas.AddCustomRectRegular(r.width, r.height));
         } else {
+            // Render the glyph at the size it is drawn (font_size is in window pixels: menu_vk.cpp
+            // overlay_build_fonts), not at its native cell size.
+            const unsigned out_w = ImMax(1u, unsigned(lroundf(r.width * scale)));
+            const unsigned out_h = ImMax(1u, unsigned(lroundf(r.height * scale)));
+            r.pixels = overlay_glyph_pixels(r, out_w, out_h);
+            r.width = out_w;
+            r.height = out_h;
             rects.push_back(atlas.AddCustomRectFontGlyph(font, ImWchar(r.code),
                 r.width, r.height, r.advance * scale, ImVec2(0, (float(r.top) - 7) * scale)));
         }
@@ -183,8 +216,8 @@ static void overlay_load_skin(ImFontAtlas &atlas, float font_size) {
             const int index = font->IndexLookup[r.code];
             if (index >= font->Glyphs.Size) continue;
             ImFontGlyph &glyph = font->Glyphs[index];
-            glyph.X1 = glyph.X0 + r.width * scale;
-            glyph.Y1 = glyph.Y0 + r.height * scale;
+            glyph.X1 = glyph.X0 + r.width;  // (already at its drawn size)
+            glyph.Y1 = glyph.Y0 + r.height;
         }
     }
     atlas.TexPixelsUseColors = true;

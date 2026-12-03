@@ -1343,8 +1343,10 @@ static void overlay_encode_hdr(ImDrawData *draw_data) {
     }
 }
 
+static float overlay_art_white, overlay_art_gamma;  // what the atlas artwork is encoded for (reset on rebuild)
+
 static bool overlay_update_art_color(ImFontAtlas &atlas, bool hdr) {
-    static float previous_white, previous_gamma;
+    float &previous_white = overlay_art_white, &previous_gamma = overlay_art_gamma;
     if (!overlay_font) return false;
     const float white = hdr ? g_settings.hdr_ui_nits / 10000.0f : 0.f;
     const float gamma = hdr ? g_settings.hdr_gamma_percent / 100.0f : 0.f;
@@ -1418,6 +1420,71 @@ extern "C" void menu_open_request(void) {  // [XCDE] the game's System menu row 
     input_reset();  // (the confirm button held in the game's menu is released for the game)
 }
 
+// [XCDE] The overlay lays out on a 1280x720 logical canvas (overlay_layout.h) that DisplayFramebufferScale maps to the
+// window. Glyphs are rasterized at the window's pixel size instead (FontGlobalScale brings them back to logical
+// units), so text stays sharp at 1080p, 1440p and 4K rather than being a 720p atlas magnified.
+static float overlay_font_scale;  // the pixel scale the current atlas was built for (0: none yet)
+
+static float overlay_atlas_scale(float pixel_scale) {
+    return ImMax(1.f, ceilf(pixel_scale * 4.f - .01f) / 4.f);  // (quarter steps: a window resize rebuilds rarely)
+}
+
+static void overlay_build_fonts(float font_h, float scale) {
+    ImGuiIO &io = ImGui::GetIO();
+    const float font_px = font_h * scale;
+    io.Fonts->Clear();
+    overlay_font = nullptr;
+    perf_font_big = nullptr;
+    {   // [XCDE] Prefer a fontconfig-resolved scalable font on Linux; retain known paths as fallbacks.
+        // Check paths before loading: older ImGui versions may assert when a requested font is missing.
+#ifdef _WIN32
+        static const char *fonts[] = {"C:\\Windows\\Fonts\\segoeui.ttf"};
+#else
+        static bool fc_checked = false;
+        static std::string fc_body;
+        if (!fc_checked) {
+            fc_checked = true;
+            fc_body = fc_match_font("sans-serif:weight=regular");
+        }
+        static const char *fonts[] = {
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf", "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/adwaita-sans-fonts/AdwaitaSans-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf"
+        };
+#endif
+        ImFont *font = nullptr;
+        const char *font_path = nullptr;
+#ifndef _WIN32
+        if (!fc_body.empty()) {
+            font = io.Fonts->AddFontFromFileTTF(fc_body.c_str(), font_px, nullptr, io.Fonts->GetGlyphRangesDefault());
+            if (font) font_path = fc_body.c_str();
+        }
+#endif
+        if (!font) {
+            for (const char *f : fonts) {
+                SDL_PathInfo info;
+                if (!SDL_GetPathInfo(f, &info)) continue;
+                if ((font = io.Fonts->AddFontFromFileTTF(f, font_px, nullptr, io.Fonts->GetGlyphRangesDefault()))) {
+                    font_path = f;
+                    break;
+                }
+            }
+        }
+        if (font_path)
+            perf_font_big = io.Fonts->AddFontFromFileTTF(font_path, font_px * 2.0f, nullptr,
+                                                         io.Fonts->GetGlyphRangesDefault());  // (overlay FPS)
+        else
+            io.Fonts->AddFontDefault();
+    }
+    overlay_load_skin(*io.Fonts, font_px);
+    io.FontGlobalScale = 1.f / scale;
+    overlay_font_scale = scale;
+}
+
 extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
     static ImGuiContext *ctx;
     static float font_h;
@@ -1459,52 +1526,7 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
         io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
         font_h = 18.f;
-        {   // [XCDE] Prefer a fontconfig-resolved scalable font on Linux; retain known paths as fallbacks.
-            // Check paths before loading: older ImGui versions may assert when a requested font is missing.
-#ifdef _WIN32
-            static const char *fonts[] = {"C:\\Windows\\Fonts\\segoeui.ttf"};
-#else
-            static bool fc_checked = false;
-            static std::string fc_body;
-            if (!fc_checked) {
-                fc_checked = true;
-                fc_body = fc_match_font("sans-serif:weight=regular");
-            }
-            static const char *fonts[] = {
-                "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-                "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf", "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
-                "/usr/share/fonts/adwaita-sans-fonts/AdwaitaSans-Regular.ttf",
-                "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
-                "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
-                "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf"
-            };
-#endif
-            ImFont *font = nullptr;
-            const char *font_path = nullptr;
-#ifndef _WIN32
-            if (!fc_body.empty()) {
-                font = io.Fonts->AddFontFromFileTTF(fc_body.c_str(), font_h, nullptr, io.Fonts->GetGlyphRangesDefault());
-                if (font) font_path = fc_body.c_str();
-            }
-#endif
-            if (!font) {
-                for (const char *f : fonts) {
-                    SDL_PathInfo info;
-                    if (!SDL_GetPathInfo(f, &info)) continue;
-                    if ((font = io.Fonts->AddFontFromFileTTF(f, font_h, nullptr, io.Fonts->GetGlyphRangesDefault()))) {
-                        font_path = f;
-                        break;
-                    }
-                }
-            }
-            if (font_path)
-                perf_font_big = io.Fonts->AddFontFromFileTTF(font_path, font_h * 2.0f, nullptr,
-                                                             io.Fonts->GetGlyphRangesDefault());  // (overlay FPS)
-            else
-                io.Fonts->AddFontDefault();
-        }
-        overlay_load_skin(*ImGui::GetIO().Fonts, font_h);
+        overlay_build_fonts(font_h, overlay_atlas_scale(overlay_pixel_scale(w, h)));
         // The launcher theme also supplies the unskinned fallback and performance overlay.
         monado_launcher_theme(font_h / 16.0f);
         ImGuiStyle &style = ImGui::GetStyle();
@@ -1516,8 +1538,15 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
         style.HoverFlagsForTooltipMouse |= ImGuiHoveredFlags_NoSharedDelay;
     }
     ImGui::SetCurrentContext(ctx);
+    const float atlas_scale = overlay_atlas_scale(overlay_pixel_scale(w, h));
+    const bool fonts_changed = atlas_scale != overlay_font_scale;
+    if (fonts_changed) {  // (the window's pixel scale changed: rasterize the text again at its new size)
+        overlay_build_fonts(font_h, atlas_scale);
+        overlay_art_white = overlay_art_gamma = 0.f;  // (the rebuilt atlas holds SDR artwork)
+    }
     const bool art_changed = overlay_update_art_color(*ImGui::GetIO().Fonts, g_vk.hdr_output);
-    if (backend_format != g_vk.sc_format || !ImGui::GetIO().BackendRendererUserData) {
+    if (backend_format != g_vk.sc_format || !ImGui::GetIO().BackendRendererUserData || fonts_changed) {
+        // (a full re-init waits for the GPU, so frames in flight never sample a destroyed font texture)
         vk_imgui_backend_shutdown();
         if (!vk_imgui_backend_init()) return;
         ImGui_ImplVulkan_CreateFontsTexture();

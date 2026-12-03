@@ -15,9 +15,15 @@ bool xcde_decode_ui_r8(const uint8_t *, size_t, int, int, uint8_t *);
 
 namespace overlay_romfs {
 using Bytes = std::vector<uint8_t>;
+// The game font's atlas is a distance field: coverage = (value - edge) * slope per atlas texel, clamped.
+constexpr int glyph_edge = 112, glyph_slope = 9;
 struct Record {
     unsigned code = 0, width = 0, height = 0, top = 0, advance = 0;
     Bytes pixels;
+    // Glyphs from the game font: its distance-field cell and where `pixels` was cropped from it, so the skin can
+    // render the glyph again at the window's pixel size (overlay_skin.h overlay_glyph_pixels).
+    Bytes field;
+    unsigned field_width = 0, field_height = 0, field_left = 0, field_top = 0;
 };
 static uint32_t word(const Bytes &bytes, size_t at) {
     if (at > bytes.size() || bytes.size() - at < 4) return 0;
@@ -255,7 +261,7 @@ static std::vector<Record> load() {
         Bytes mask(span * ch);
         for (unsigned row = 0; row < ch; ++row)
             for (unsigned col = 0; col < span; ++col)
-                mask[row * span + col] = std::clamp((int(atlas[(y + row) * w + x + left + col]) - 112) * 9, 0, 255);
+                mask[row * span + col] = std::clamp((int(atlas[(y + row) * w + x + left + col]) - glyph_edge) * glyph_slope, 0, 255);
         const Box box = bounds(mask, span, ch, 1);
         Record letter;
         letter.code = code;
@@ -268,6 +274,13 @@ static std::vector<Record> load() {
             for (unsigned row = 0; row < letter.height; ++row)
                 memcpy(letter.pixels.data() + row * letter.width,
                        mask.data() + (box.top + row) * span + box.left, letter.width);
+            letter.field.resize(span * ch);
+            for (unsigned row = 0; row < ch; ++row)
+                memcpy(letter.field.data() + row * span, atlas.data() + (y + row) * w + x + left, span);
+            letter.field_width = span;
+            letter.field_height = ch;
+            letter.field_left = box.left;
+            letter.field_top = box.top;
         } else {
             letter.width = letter.height = 1;
             letter.advance = std::max(1, int(advance) - int(reduction));
