@@ -34,6 +34,7 @@ Every edit to a copied file is marked `[XCDE]` (the project's working name) and 
 | Optional native AMD FSR 3.1.4 upscaler and Vulkan backend, SDK 1.1.4 (`c6efa6bf7f2027b3ec94f28578bb5965eabb9e55`) | AMD SDK MIT terms (`third_party/fsr3_native/LICENSE-AMD.txt`); fetched at build time from GPUOpen-LibrariesAndSDKs/FidelityFX-SDK; Linux adapter/preparation described in `third_party/fsr3_native/README.md` |
 | FSR 4 Lite capture tooling (bbport, `third_party/fsr4cap`) | GPL-2.0-or-later, pinned commit `0fc2921c45f8ff3900f6bfa43a299e9a4f532af4` (`third_party/fsr4cap/LICENSE`); used only to prepare AMD's model files on the player's PC, never linked into the runtime |
 | bcdec (BC texture decoding) | MIT or public domain (Unlicense), at the user's choice |
+| Recomp Achievements SDK (elripalda/RecompAchievements, `ba51afd`), with rcheevos and cJSON | Recomp Achievements License 1.0, free for games (`third_party/rl_achievements/LICENSE`); rcheevos MIT (`third_party/rl_achievements/sdk/third_party/rcheevos/LICENSE`); cJSON MIT (`third_party/rl_achievements/sdk/third_party/cjson/LICENSE`). Compiled into the game only (`runtime/host/rl_achievements_sdk.c`); the licence does not cover launchers, so Monado's launcher does not use it |
 
 ## Linked at build time (not in this repository)
 
