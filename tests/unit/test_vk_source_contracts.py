@@ -271,6 +271,11 @@ class VulkanSourceContracts(unittest.TestCase):
         self.assertEqual(cbuf.count("!cw_novr && !gw_recording && !g_debug_frame"), 2)
         submit = exec_c.split("void vk_submit_extra(", 1)[1].split("void renderer_submit(", 1)[0]
         self.assertIn("cw_note_submit(submit_seq);", submit)
+        note_sub = exec_c.split("static void cw_note_submit(uint64_t seq) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("cw_sub_used", note_sub)
+        gpu_acc = exec_c.split("static void cw_gpu_access(const Prog *pr, bool xfb) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("si->uses_gmem_store && !(stage == 0 && xfb && si->xfb_only_store)", gpu_acc)
+        self.assertIn("pr->point_writer != WRITER_UNKNOWN", gpu_acc)
 
         # 4. Compute dispatches and buffer commands invalidate snapshots and track GPU stores.
         dispatch = exec_c.split("static void dispatch_compute(", 1)[1].split("stat_dispatches++;", 1)[0]

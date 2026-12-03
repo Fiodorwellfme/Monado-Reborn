@@ -8827,7 +8827,8 @@ static int cw_novr;
 static struct { uint64_t lo, hi; } cw_pend[CW_NPEND];
 static int cw_npend;
 static uint64_t cw_frame = ~0ull, cw_next, cw_end;
-static uint64_t cw_third_seq[3];  // [XCDE] last submission seq that wrote each CW_SLACK third (prevents 3-frame wrap overwrite)
+static uint64_t cw_third_seq[3];  // [XCDE] last submission seq that wrote/read each CW_SLACK third (prevents 3-frame wrap overwrite)
+static bool cw_sub_used;          // [XCDE] current submission touched CW_SLACK (even if overrides are later dropped before submit)
 static bool cw_slack_ok;
 static uint64_t cw_stat_draws, cw_stat_points, cw_stat_published, cw_stat_bytes, cw_stat_fallback, cw_ns_run, cw_ns_pub, cw_ns_total;
 // XCDE_CPU_WRITERS=2 (diagnostics): the CPU result goes to a side copy, the GPU still runs the draw, and the draw is
@@ -8942,14 +8943,17 @@ static void cw_reset(void) {
     cw_novr = cw_npend = cw_ndone = 0;
     cw_slack_ok = false;
     cw_since_barrier = false;
+    cw_sub_used = false;
     memset(cw_third_seq, 0, sizeof cw_third_seq);
 }
 
-// [XCDE] Issue #337: any mid-frame submission (e.g. split_submit) while CW_SLACK overrides are live may read
-// the current frame's CW_SLACK third on the GPU, so keep cw_third_seq[cw_frame % 3] at the latest submission.
+// [XCDE] Issue #337: any mid-frame submission (e.g. split_submit) while CW_SLACK overrides are live or were read
+// in this submission may access the current frame's CW_SLACK third on the GPU, so keep cw_third_seq[cw_frame % 3]
+// at the latest submission even if all overrides were later invalidated before submit.
 static void cw_note_submit(uint64_t seq) {
-    if (cw_novr != 0 && cw_frame != ~0ull && seq > cw_third_seq[cw_frame % 3])
+    if ((cw_novr != 0 || cw_sub_used) && cw_frame != ~0ull && seq > cw_third_seq[cw_frame % 3])
         cw_third_seq[cw_frame % 3] = seq;
+    cw_sub_used = false;
 }
 
 static void cw_bindings_changed(void) {  // (fetches and storage tables resolved before now may name another snapshot)
@@ -8989,6 +8993,7 @@ static void cw_publish(uint64_t lo, uint64_t hi) {
     cw_ns_pub += plat_now_ns() - t0;
     cw_next = at + n;
     cw_third_seq[cw_frame % 3] = vk_pending_seq();
+    cw_sub_used = true;
     cw_ovr[cw_novr++] = (CwOverride){lo, n, at};
     cw_done_published(lo, lo + n, at);
     cw_stat_published++;
@@ -9020,6 +9025,7 @@ static bool cw_lookup(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize 
         *buf = gmem_buf;
         *off = o->slot - HEAP_BASE + (addr - o->base);
         g_direct_limit = o->base + o->size - addr;
+        cw_sub_used = true;
         return true;
     }
     return false;
@@ -9033,6 +9039,7 @@ static uint64_t cw_remap_storage(uint64_t addr, uint64_t *size) {
         if (addr >= o->base && addr < o->base + o->size) {
             uint64_t avail = o->base + o->size - addr;
             if (size && (*size == 0 || *size > avail)) *size = avail;
+            cw_sub_used = true;
             return o->slot + (addr - o->base);
         }
     }
@@ -9308,15 +9315,20 @@ static void cw_invalidate_gpu_write(uint64_t lo, uint64_t hi, uint64_t vs) {
 }
 
 // Publish snapshots for GPU storage reads and invalidate them for GPU stores.
-static void cw_gpu_access(const Prog *pr, bool stores) {
+// [XCDE] Issue #337: decide store vs read per stage (a fragment store or transform-feedback-only VS epilogue
+// must not drop live VS storage snapshots through stale st.sbuf[0] bindings; XFB writes st.xfb_buf[0], which
+// is invalidated separately at xfb_bytes). Verified point writers only address storage slot 0.
+static void cw_gpu_access(const Prog *pr, bool xfb) {
     cw_new_frame();
     for (int stage = 0; stage < 3; stage++) {
         const ShaderInfo *si = stage == 0 ? pr->vi : stage == 1 ? pr->fi : pr->gi;
         if (!si || !si->uses_gmem) continue;
-        for (int k = 0; k < 16; k++) {
+        bool stage_stores = si->uses_gmem_store && !(stage == 0 && xfb && si->xfb_only_store);
+        int slots = (stage == 0 && pr->point_writer != WRITER_UNKNOWN) ? 1 : 16;
+        for (int k = 0; k < slots; k++) {
             uint64_t a = st.sbuf[stage][k].addr, n = st.sbuf[stage][k].size;
             if (!a || !n) continue;
-            if (stores) cw_invalidate_gpu_write(a, a + n, pr->code[0]);
+            if (stage_stores) cw_invalidate_gpu_write(a, a + n, pr->code[0]);
             else cw_publish_overlapping(a, a + n);
         }
     }
@@ -10481,11 +10493,14 @@ static void gw_note_gpu_store_range(uint64_t lo, uint64_t hi) {
     if (gw_ngpu_wr < GW_NWR) { gw_gpu_wr[gw_ngpu_wr].lo = lo; gw_gpu_wr[gw_ngpu_wr].hi = hi; gw_ngpu_wr++; }
     else gw_ngpu_wr = GW_NWR + 1;  // (overflow: everything counts as written)
 }
-static void gw_note_gpu_store_stage(int stage) {
-    for (int i = 0; i < 16; i++) {
+static void gw_note_gpu_store_stage_slots(int stage, int slots) {
+    for (int i = 0; i < slots; i++) {
         Range s = st.sbuf[stage][i];
         if (s.addr && s.size) gw_note_gpu_store_range(s.addr, s.addr + s.size);
     }
+}
+static void gw_note_gpu_store_stage(int stage) {
+    gw_note_gpu_store_stage_slots(stage, 16);
 }
 static bool gw_range_cw_overridden(uint64_t a, uint64_t n) {
     for (int i = 0; i < cw_novr; i++)
@@ -10710,6 +10725,7 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
             if (cw_done[i].snap && !cw_done[i].dead && !memcmp(&cw_done[i].k, &key, sizeof key)) {
                 gw_install(s0.addr, need, (uint64_t)(uintptr_t)cw_done[i].snap);
                 cw_third_seq[cw_frame % 3] = vk_pending_seq();
+                cw_sub_used = true;
                 gw_stat_dedup++;
                 cw_since_barrier = true;
                 return true;
@@ -10819,6 +10835,7 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
     gw_hw_add(slot, need);
     cw_next = slot + need;
     cw_third_seq[cw_frame % 3] = vk_pending_seq();
+    cw_sub_used = true;
     gw_install(s0.addr, need, slot);
     if (key_ok && cw_dedupe_on()) {
         if (cw_ndone == CW_NDONE) cw_ndone = 0;
@@ -13067,7 +13084,8 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
         cw_ns_total += plat_now_ns() - t0;
         if (done) { stat_draws++; return; }
     }
-    if (pr->vi->uses_gmem_store && !st.xfb_on) gw_note_gpu_store_stage(0);  // (T-SKIN-HOIST: what hoisted writers must not read)
+    if (pr->vi->uses_gmem_store && !(st.xfb_on && pr->vi->xfb_only_store))
+        gw_note_gpu_store_stage_slots(0, pr->point_writer != WRITER_UNKNOWN ? 1 : 16);  // (T-SKIN-HOIST: what hoisted writers must not read)
     if (pr->fi->uses_gmem_store) gw_note_gpu_store_stage(1);
     if (pr->gi && pr->gi->uses_gmem_store) gw_note_gpu_store_stage(2);
     if (st.xfb_on && st.xfb_buf[0].addr && st.xfb_buf[0].size)
@@ -13178,8 +13196,9 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
     if (xfb || pr->vi->uses_gmem_store) wst |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
     if (pr->fi->uses_gmem_store) wst |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
     if (pr->gi && pr->gi->uses_gmem_store) wst |= VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT;
-    if (__builtin_expect(cw_novr != 0 || cw_npend != 0, 0) && (pr->vi->uses_gmem || pr->fi->uses_gmem || (pr->gi && pr->gi->uses_gmem)))
-        cw_gpu_access(pr, wst != 0);  // (T-CPU-WRITERS)
+    if (__builtin_expect(cw_novr != 0 || cw_npend != 0 || (wst != 0 && cw_ndone != 0), 0) &&
+        (pr->vi->uses_gmem || pr->fi->uses_gmem || (pr->gi && pr->gi->uses_gmem)))
+        cw_gpu_access(pr, xfb);  // (T-CPU-WRITERS)
     // [XCDE] T-STG-WRITERS: a draw whose only memory writes are vertex-shader stores (no transform-feedback emulation,
     // no fragment/geometry stores) follows NVN's contract: shader stores are unordered against later draws unless the
     // game calls nvnCommandBufferBarrier, and the game does (0x1 before a mesh's skinning writers, 0x21 after). A census
