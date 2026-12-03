@@ -110,6 +110,23 @@ static void test_exit_unimplemented_condition_is_rejected(void) {
     maxwell_free(info);
 }
 
+static void test_f2i_nan_safe_and_ldg128_span_bound(void) {
+    // F2I.U32 (sgn=0) uses IEEE-754 nclamp; F2I.S32 (sgn=1) guards NaN -> 0u and uses nclamp.
+    const uint64_t f2i_u32 = UINT64_C(0x5cb0000000000000) | PTW | (UINT64_C(2) << 8) | (UINT64_C(5) << 20) | 1;
+    const uint64_t f2i_s32 = UINT64_C(0x5cb0000000000000) | PTW | (UINT64_C(1) << 12) | (UINT64_C(2) << 8) | (UINT64_C(5) << 20) | 2;
+    // LDG.E.128 r4, [r6] (size=6 -> nw=4 words, wide=1)
+    const uint64_t ldg128 = UINT64_C(0xeed0000000000000) | PTW | (UINT64_C(6) << 48) | (UINT64_C(1) << 45) | (UINT64_C(6) << 8) | 4;
+    const uint64_t words[] = {0, f2i_u32, f2i_s32, ldg128, 0, EXIT};
+    maxwell_gmem_size = 0x100000ull;
+    ShaderInfo *info = TRANSLATE(words);
+    assert(info->msl);
+    assert(strstr(info->msl, "uint(nclamp(roundEven(as_f(r5)), 0.0f, 4294967040.0f))"));
+    assert(strstr(info->msl, "(isnan(as_f(r5)) ? 0u : uint(int(nclamp(roundEven(as_f(r5)), -2147483648.0f, 2147483520.0f))))"));
+    // Multi-word LDG.128 must bound ga < gmem_size - 12 (0xffff4) so all 4 words stay in range.
+    assert(strstr(info->msl, "ga < 0xffff4ul"));
+    maxwell_free(info);
+}
+
 int main(void) {
     test_structured_branch_cannot_prove_conditional_uv();
     test_predication_does_not_destroy_unrelated_provenance();
@@ -118,6 +135,7 @@ int main(void) {
     test_fmz_bypasses_arithmetic_for_zero_multiplicand();
     test_exit_false_keeps_following_instructions();
     test_exit_unimplemented_condition_is_rejected();
+    test_f2i_nan_safe_and_ldg128_span_bound();
     puts("maxwell_translate: ok");
     return 0;
 }
