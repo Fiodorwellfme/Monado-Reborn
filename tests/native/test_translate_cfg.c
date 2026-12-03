@@ -31,7 +31,7 @@ static uint64_t sync_op(int pr, bool prn) {
 }
 
 static uint64_t exit_op(int pr, bool prn) {
-    return 0xe300000000000000ull | ((uint64_t)(pr & 7) << 16) | ((uint64_t)(prn ? 1 : 0) << 19);
+    return 0xe30000000000000full | ((uint64_t)(pr & 7) << 16) | ((uint64_t)(prn ? 1 : 0) << 19);
 }
 
 static void check_spirv(shaderc_compiler_t comp, const char *glsl, const char *name) {

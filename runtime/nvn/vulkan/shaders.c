@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <zlib.h>
 
 #include "shaders.h"
 #include "../../cache_validation.h"
@@ -45,7 +46,8 @@ static uint64_t src_hash(const char *src, int stage) {
     return src_hash_opt(src, stage, stage_opt(stage));
 }
 
-// [XCDE] SPIR-V pack: cache/spirv.pack (records: u32 'XSPV', u32 bytes, u64 hash, SPIR-V) and cache/spirv.idx (24-byte
+// [XCDE] SPIR-V pack: cache/spirv.pack (records: u32 CRC, u32 'XSP2', u32 bytes, u64 hash, SPIR-V;
+// legacy 'XSPV' has no CRC) and cache/spirv.idx (24-byte
 // entries: u64 hash, u64 data offset, u32 bytes, u32 check), both append-only. One file instead of ~100,000: each first
 // open of a loose .spv after a reboot or a Defender update cost ~3.7 ms of scanning (a boot reads ~7,000: +25 s).
 // Appends hold an exclusive lock on the index file, so test runs, the precompiler and the game can share it; a process
@@ -132,8 +134,10 @@ static void pack_refresh(void) {
         ssize_t got = pread64_(idx_fd, buf, (size_t)want, idx_read);
         if (got <= 0) break;
         got -= got % (ssize_t)sizeof(PackEntry);
+        if (!got) break;
         for (ssize_t i = 0; i < got / (ssize_t)sizeof(PackEntry); i++)
-            if (buf[i].hash && buf[i].check == pack_check(&buf[i]) && buf[i].off + buf[i].bytes <= (uint64_t)psz)
+            if (buf[i].hash && buf[i].check == pack_check(&buf[i]) &&
+                buf[i].off <= (uint64_t)psz && buf[i].bytes <= (uint64_t)psz - buf[i].off)
                 pack_insert(&buf[i]);
         idx_read += got;
     }
@@ -171,6 +175,42 @@ static void file_lock(int fd, bool on) {
 #endif
 }
 
+static uint32_t pack_payload_crc(const uint32_t *spv, size_t bytes) {
+    return (uint32_t)crc32(0, (const Bytef *)spv, (uInt)bytes);
+}
+
+static bool pack_legacy_words_valid(const uint32_t *spv, size_t words) {
+    // Legacy records have no payload checksum. At least reject malformed
+    // instruction framing before trusting them or passing them to a driver.
+    if (words <= 5) return false;
+    for (size_t i = 5; i < words;) {
+        uint32_t count = spv[i] >> 16;
+        if (!count || count > words - i) return false;
+        i += count;
+    }
+    return true;
+}
+
+static uint32_t *pack_load_entry(const PackEntry *entry) {
+    if (!entry || !entry->hash || !xcde_spirv_size_valid(entry->bytes) || entry->off < 16) return NULL;
+    PackEntry c = *entry;
+    uint32_t hdr[5] = {0};
+    size_t leading = c.off < sizeof hdr ? sizeof(uint32_t) : 0;
+    size_t header_size = sizeof hdr - leading;
+    if (pread64_(pack_fd, (uint8_t *)hdr + leading, header_size, (int64_t)c.off - (int64_t)header_size) != (ssize_t)header_size ||
+        hdr[2] != c.bytes || ((uint64_t)hdr[4] << 32 | hdr[3]) != c.hash) return NULL;
+    const bool checksummed = !leading && hdr[1] == 0x32505358u;
+    if (!checksummed && hdr[1] != 0x56505358u) return NULL;
+    uint32_t *d = malloc(c.bytes);
+    if (!d || pread64_(pack_fd, d, c.bytes, (int64_t)c.off) != (ssize_t)c.bytes ||
+        !xcde_spirv_valid(d, c.bytes, g_vk.api_version >= VK_API_VERSION_1_3 ? 0x10600 : 0x10500) ||
+        (checksummed ? pack_payload_crc(d, c.bytes) != hdr[0] : !pack_legacy_words_valid(d, c.bytes / 4))) {
+        free(d);
+        return NULL;
+    }
+    return d;
+}
+
 static uint32_t *pack_get(uint64_t h, size_t *nwords) {
     pthread_mutex_lock(&pack_lock);
     if (!pack_open()) { pthread_mutex_unlock(&pack_lock); return NULL; }
@@ -178,16 +218,8 @@ static uint32_t *pack_get(uint64_t h, size_t *nwords) {
     if (!e) { pack_refresh(); e = pack_find(h); }
     PackEntry c = e ? *e : (PackEntry){0};
     pthread_mutex_unlock(&pack_lock);
-    if (!c.hash || !xcde_spirv_size_valid(c.bytes) || c.off < 16) return NULL;
-    uint32_t hdr[4];
-    uint32_t *d = malloc(c.bytes);
-    if (!d || pread64_(pack_fd, hdr, 16, (int64_t)c.off - 16) != 16 || hdr[0] != 0x56505358u || hdr[1] != c.bytes ||
-        ((uint64_t)hdr[3] << 32 | hdr[2]) != h || pread64_(pack_fd, d, c.bytes, (int64_t)c.off) != (ssize_t)c.bytes ||
-        !xcde_spirv_valid(d, c.bytes, g_vk.api_version >= VK_API_VERSION_1_3 ? 0x10600 : 0x10500)) {
-        free(d);
-        return NULL;
-    }
-    *nwords = c.bytes / 4;
+    uint32_t *d = pack_load_entry(&c);
+    if (d) *nwords = c.bytes / 4;
     return d;
 }
 
@@ -204,19 +236,23 @@ static bool pack_put(uint64_t h, const uint32_t *spv, size_t nwords) {
     if (!pack_open()) { pthread_mutex_unlock(&pack_lock); return false; }
     file_lock(idx_fd, true);
     pack_refresh();  // (another process may have stored it meanwhile)
-    bool ok = pack_find(h) != NULL;
+    // An index entry can point to a damaged payload. Replace it by appending
+    // a valid record; the newest index entry wins during refresh.
+    uint32_t *existing = pack_load_entry(pack_find(h));
+    bool ok = existing != NULL;
+    free(existing);
     int64_t psz = fd_size(pack_fd), isz = fd_size(idx_fd);
     if (!ok && psz >= 0 && isz >= 0) {
         size_t bytes = nwords * 4;
-        uint8_t *rec = malloc(16 + bytes);
+        uint32_t hdr[5] = {pack_payload_crc(spv, bytes), 0x32505358u, (uint32_t)bytes, (uint32_t)h, (uint32_t)(h >> 32)};
+        uint8_t *rec = malloc(sizeof hdr + bytes);
         if (!rec) { file_lock(idx_fd, false); pthread_mutex_unlock(&pack_lock); return false; }
-        uint32_t hdr[4] = {0x56505358u, (uint32_t)bytes, (uint32_t)h, (uint32_t)(h >> 32)};
-        memcpy(rec, hdr, 16);
-        memcpy(rec + 16, spv, bytes);
-        PackEntry e = {h, (uint64_t)psz + 16, (uint32_t)bytes, 0};
+        memcpy(rec, hdr, sizeof hdr);
+        memcpy(rec + sizeof hdr, spv, bytes);
+        PackEntry e = {h, (uint64_t)psz + sizeof hdr, (uint32_t)bytes, 0};
         e.check = pack_check(&e);
         isz -= isz % (int64_t)sizeof e;  // (a torn entry from a crash is overwritten)
-        ok = pwrite64_(pack_fd, rec, 16 + bytes, psz) == (ssize_t)(16 + bytes) &&
+        ok = pwrite64_(pack_fd, rec, sizeof hdr + bytes, psz) == (ssize_t)(sizeof hdr + bytes) &&
              pwrite64_(idx_fd, &e, sizeof e, isz) == (ssize_t)sizeof e;
         free(rec);
         if (ok) { pack_insert(&e); if (idx_read == isz) idx_read += sizeof e; }

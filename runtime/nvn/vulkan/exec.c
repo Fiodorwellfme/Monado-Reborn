@@ -981,9 +981,13 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     (void)extra;
     flush_pending_clear();
     vk_end_pass();
+    // Do not reclaim (and potentially wait on) a slot left by an older
+    // submission when there is no work for the current generation.
+    const Sub *pending = &subs[cur_sub];
+    bool has_work = pending->seq == submit_seq + 1 && (pending->main_begun || pending->upload_begun);
+    if (!wait && !signal && !has_work) return;
     Sub *s = sub();
     gw_close(s);
-    if (!s->main_begun && !s->upload_begun && !wait && !signal) return;
     VkCommandBufferSubmitInfo cbs[2];
     int n = 0;
     vc_flush();
@@ -1706,7 +1710,7 @@ static struct {
     uint32_t stencil_ref[2], stencil_mask[2], stencil_vmask[2];
     bool prim_restart;
     uint32_t restart_index;
-    uint64_t copy_row_stride, copy_image_stride;
+
     Range xfb_buf[4];      // [XCDE] T134: transform feedback buffers, capture active, bytes captured into buffer 0
     bool xfb_on, raster_discard;
     uint64_t xfb_written;
@@ -3009,20 +3013,32 @@ static bool try_fast_flush_clear(void) {
     if (on < 0) { const char *e = getenv("XCDE_FAST_FLUSH_CLEAR"); on = !(e && atoi(e) == 0); }
     if (!on || !fast_clear_on() || in_pass || g_debug_frame || dl_on == 2) return false;
     PendingClear pc = pending_clear;
-    // Validate all targets before mutating state
-    for (int i = 0; i < 8; i++) {
-        if (!(pc.color_mask & (1u << i))) continue;
-        NvnTexture *t = (i < st.rt.ncolor) ? st.rt.color[i] : NULL;
+    // A render pass uses the minimum extent across all attachments, even
+    // those not being cleared. Transfer clears always touch a whole level.
+    uint32_t width = 0, height = 0;
+    for (int i = 0; i <= st.rt.ncolor; i++) {
+        bool depth = i == st.rt.ncolor;
+        NvnTexture *t = depth ? st.rt.depth : st.rt.color[i];
         if (!t) continue;
-        TexBackend *b = vk_tex(t, true);
-        if (!b || !b->image || b->samples > 1 || renderer_format_is_depth(t->format)) return false;
-        if (st.rt.has_cview[i] && (st.rt.cview[i].setmask & 4) && vk_format(st.rt.cview[i].format) != b->format) return false;
+        const NvnTextureView *v = depth ? (st.rt.has_dview ? &st.rt.dview : NULL)
+                                    : (st.rt.has_cview[i] ? &st.rt.cview[i] : NULL);
+        // Inspect only existing images. Looking one up for rendering can
+        // change ownership even if this attachment isn't actually cleared.
+        const TexBackend *b = t->backend;
+        if (!b || !b->image || b->samples > 1 || b->base_type == VK_IMAGE_VIEW_TYPE_3D ||
+            renderer_format_is_depth(t->format) != depth) return false;
+        if (v && (v->setmask & 4) && vk_format(v->format) != b->format) return false;
+        uint32_t lv = v && (v->setmask & 1) ? v->base_level : 0;
+        uint32_t ly = v && (v->setmask & 2) ? v->min_layer : 0;
+        if (lv >= b->levels || ly >= b->layers) return false;
+        uint32_t w = level_extent(b->width, lv), h = level_extent(b->height, lv);
+        if (width && (w != width || h != height)) return false;
+        width = w; height = h;
     }
     if (pc.depth || pc.stencil) {
         NvnTexture *d = st.rt.depth;
         if (!d) return false;
-        TexBackend *b = vk_tex(d, true);
-        if (!b || !b->image || b->samples > 1 || !renderer_format_is_depth(d->format)) return false;
+        const TexBackend *b = d->backend;
         // Partial depth-only or stencil-only clear on a combined D+S image requires preserving the other aspect cleanly
         if ((b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && (b->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) && (pc.depth != pc.stencil)) return false;
     }
@@ -6032,10 +6048,20 @@ static void feedback_track_draw(const Prog *pr, const PipeKey *key) {
     }
 }
 
+static TmpCamera tmp_cam;            // this frame's (ok = found)
+static NvnTexture *tmp_depth_tex;    // kept across frames for prepass jitter
+static uint64_t tmp_cam_frame = ~0ull;
+
 // [XCDE] issue #25: a freed texture's address can be reused by a new one; without this the
 // snapshot caches still match it by pointer and a stale snapshot is bound (textures that
 // "jump", broken models after long sessions).
 void vk_texture_gone(NvnTexture *t) {
+    // The texture object dies even if another alias still owns its backing image.
+    if (tmp_depth_tex == t) {
+        tmp_depth_tex = NULL;
+        tmp_cam.ok = false;
+        tmp_cam_frame = ~0ull;
+    }
     snapshots_invalidate(t);
     for (int k = 0; k < 8; k++) if (snap_tex[k] == t) { snap_tex[k] = NULL; snap_ok[k] = false; snap_ok_mask &= (uint8_t)~(1u << k); }
     for (int k = 0; k < nsnaps; k++) if (snaps[k].key == t) snaps[k].key = NULL;  // (image is reused, key is not)
@@ -6730,8 +6756,16 @@ static void alias_before_write(NvnTexture *t, VkImageAspectFlags full, const cha
         alias_drop(i);
     }
     NvnTexture *heir = NULL;  // t overwritten whole: one destination can take its image instead of a copy
-    if (t->backend && (((TexBackend *)t->backend)->aspect & ~full) == 0)
-        for (int i = 0; i < naliases && !heir; i++) if (aliases[i].src == t) heir = aliases[i].dst;
+    const TexBackend *src = t->backend;
+    if (src && (src->aspect & ~full) == 0) {
+        for (int i = 0; i < naliases && !heir; i++) {
+            CopyAlias *a = &aliases[i];
+            // Layout is tracked per backend, not per VkImage. For different
+            // layouts the real copy does the transitions instead of swapping.
+            if (a->src == t && src->cur_layout == ((TexBackend *)a->dst->backend)->cur_layout)
+                heir = a->dst;
+        }
+    }
     for (int i = naliases - 1; i >= 0; i--) {
         CopyAlias *a = &aliases[i];
         if (a->src != t || a->dst == heir) continue;
@@ -6743,10 +6777,20 @@ static void alias_before_write(NvnTexture *t, VkImageAspectFlags full, const cha
     if (rename >= 0) {
         CopyAlias *a = &aliases[rename];
         TexBackend *s = a->src->backend, *d = a->dst->backend;
+        // Copying to other destinations above can change the source layout.
+        if (s->cur_layout != d->cur_layout) {
+            alias_copy(a, d->aspect, why);
+            alias_drop(rename);
+            return;
+        }
         vk_end_pass();
         st.rt_dirty = true;
         VkImage im = s->image; s->image = d->image; d->image = im;
         VmaAllocation m = s->mem; s->mem = d->mem; d->mem = m;
+        // Transfer the read/write epochs along with the physical image.
+        uint32_t we = s->w_epoch, re = s->r_epoch, wa = s->w_att;
+        s->w_epoch = d->w_epoch; s->r_epoch = d->r_epoch; s->w_att = d->w_att;
+        d->w_epoch = we; d->r_epoch = re; d->w_att = wa;
         vk_views_forget(s);
         vk_views_forget(d);
         stat_alias_renamed++;
@@ -9871,10 +9915,14 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     }
     if (!st.program || !gx || !gy || !gz) return;
     CsProg *cp = compute_program(st.program);
-    if (trace_cs && (!cp || atomic_load(&cp->p.state) != 1)) {
-        static int n; if (n++ < 20) LOG("[cs] dispatch skipped: cp %p state %d\n", (void *)cp, cp ? (int)atomic_load(&cp->p.state) : -9);
+    // Compute writes are not replayed; a cold pipeline must finish before this dispatch.
+    if (!cp || !wait_ready(&cp->p.state, cp)) {
+        if (trace_cs) {
+            static int n; if (n++ < 20) LOG("[cs] dispatch skipped: cp %p state %d\n", (void *)cp, cp ? (int)atomic_load(&cp->p.state) : -9);
+        }
+        SKIPPED();
+        return;
     }
-    if (!cp || atomic_load(&cp->p.state) != 1) { SKIPPED(); return; }
     {   // LARECOMP_SKIP_CS=<code address hex> (debug): skip that compute shader's dispatches, to see what it does
         static uint64_t skip = ~0ull;
         if (skip == ~0ull) { const char *e = getenv("LARECOMP_SKIP_CS"); skip = e ? strtoull(e, NULL, 16) : 0; }
@@ -10026,9 +10074,7 @@ static NvnTexture *thumbnail_target(void) {
 // 512-byte buffer, vec4 rows, clip = dot(row, pos): rows 0-2 view (3x4), 3-6 projection (row 6 = 0, 0, -1, 0:
 // perspective), 7-10 view-projection = projection x view). The depth attachment of the draws that use it is the scene
 // depth. Draws into that depth with the depth test on get the frame's sub-pixel jitter (viewport offset, render pixels).
-static TmpCamera tmp_cam;            // this frame's (ok = found)
 static uint64_t tmp_frame = ~0ull;
-static NvnTexture *tmp_depth_tex;    // the scene depth (kept across frames: the prepass draws before the camera is seen)
 static float tmp_jit[2];
 static bool tmp_cam_check(const float *f, TmpCamera *c) {
     if (fabsf(f[24]) > 1e-4f || fabsf(f[25]) > 1e-4f || fabsf(f[26] + 1.0f) > 1e-4f || fabsf(f[27]) > 1e-4f) return false;
@@ -10064,14 +10110,13 @@ static bool tmp_dm1 = true;          // the scene draws' NVN depth mode (clip z 
 void vk_tmp_frame_state(const TmpCamera **cam, uint64_t *frame, TexBackend **depth, const float **jit, bool *dm1) {
     *cam = &tmp_cam;
     *frame = tmp_frame;
-    *depth = tmp_depth_tex ? (TexBackend *)tmp_depth_tex->backend : NULL;
+    *depth = tmp_cam.ok && tmp_frame == renderer_present_count() && tmp_depth_tex ? tmp_depth_tex->backend : NULL;
     *jit = tmp_jit;
     *dm1 = tmp_dm1;
 }
 // [XCDE] GitHub #29: the scene's depth target has the scene's size and aspect (output_scale_base, at least half of it).
 // A world camera bound over another depth target (shadow maps, reflections, a smaller copy) is not the scene's: taking
 // it gave the upscalers the wrong camera and jittered the wrong draws.
-static uint64_t tmp_cam_frame = ~0ull;
 static bool tmp_scene_like(const NvnTexture *d) {
     extern void output_scale_base(uint32_t *w, uint32_t *h);
     uint32_t bw, bh;
@@ -12689,6 +12734,7 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
     VkCommandBuffer cb = VK_NULL_HANDLE;
     uint32_t mode = (uint32_t)r->x[0];
     bool native = true, xfb = false, stg_writer = false;
+    bool ui_box = false;
     uint64_t xfb_at = 0, xfb_bytes = 0;
     // [XCDE] Perf: fast-path repeat draw when zero non-VB state changed since the previous draw in the same pass.
     static uint64_t fast_gen, fast_pass_seq;
@@ -13611,7 +13657,6 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
     // after the vertex set): a UI draw past the box needs the vertex variant that shrinks clip space (vkey.wide_ui).
     g_draw_wide_remap = 0;
     VkDescriptorImageInfo fii[64];
-    bool ui_box = false;
     float box_u = 1, box_ox = 0, box_oy = 0;
     uint8_t wide_ui = 0;
     float ui_s = ui_scale_factor();  // [XCDE] GitHub #121: HUD scale (1 = the game's own size)
@@ -14390,7 +14435,7 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
     if (!xfb && pr->vi->uses_gmem_store) vc_mark_sbufs(0);
     if (pr->fi->uses_gmem_store) vc_mark_sbufs(1);
     if (pr->gi && pr->gi->uses_gmem_store) vc_mark_sbufs(2);
-    fast_ok = native && !xfb && !st.raster_discard && !pass_is_discard && !stg_writer && !pr->has_images &&
+    fast_ok = native && !ui_box && !ui_s_draw && !xfb && !st.raster_discard && !pass_is_discard && !stg_writer && !pr->has_images &&
               !draw_feedback_mask && !fbb_region_bound && !pr->vi->uses_gmem_store && !pr->fi->uses_gmem_store &&
               (!pr->gi || !pr->gi->uses_gmem_store) &&
               !(st.rt.ncolor && st.rt.color[0] && renderer_texture_presented(st.rt.color[0])) &&
@@ -15268,7 +15313,7 @@ static void debug_draw(Prog *pr, CmdRec *r, bool indexed) {
 typedef struct { uint64_t tex; NvnTextureView view; uint8_t has_view; int32_t region[6]; } TexRefRec;
 
 static void copy_region_dims(NvnTexture *t, const TexRefRec *ref, const FormatInfo **fi, int32_t rg[6], int *level,
-                             uint64_t *row, uint64_t *img) {
+                             uint64_t row_stride, uint64_t image_stride, uint64_t *row, uint64_t *img) {
     *fi = nvn_format_info(t->format);
     memcpy(rg, ref->region, sizeof ref->region);
     if (!rg[3]) rg[3] = (int32_t)t->width;
@@ -15276,11 +15321,11 @@ static void copy_region_dims(NvnTexture *t, const TexRefRec *ref, const FormatIn
     if (!rg[5]) rg[5] = 1;
     *level = ref->has_view && (ref->view.setmask & 1) ? ref->view.base_level : 0;
     uint32_t wb = ((uint32_t)rg[3] + (*fi)->bw - 1) / (*fi)->bw, hb = ((uint32_t)rg[4] + (*fi)->bh - 1) / (*fi)->bh;
-    *row = st.copy_row_stride ? st.copy_row_stride : (uint64_t)wb * (*fi)->bpb;
-    *img = st.copy_image_stride ? st.copy_image_stride : *row * hb;
+    *row = row_stride ? row_stride : (uint64_t)wb * (*fi)->bpb;
+    *img = image_stride ? image_stride : *row * hb;
 }
 
-static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
+static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst, uint64_t row_stride, uint64_t image_stride) {
     NvnTexture *t = (NvnTexture *)(uintptr_t)dst->tex;
     snap_reason = "buf2tex"; snapshots_invalidate_target(t);
     if (!t || !src) return;
@@ -15290,7 +15335,7 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
     int32_t rg[6];
     int level;
     uint64_t row, img;
-    copy_region_dims(t, dst, &fi, rg, &level, &row, &img);
+    copy_region_dims(t, dst, &fi, rg, &level, row_stride, image_stride, &row, &img);
     if (g_debug_frame) LOG("[copy] buf->tex %p fmt %#x region %d %d %d %dx%dx%d src %llx row %llu\n", (void *)t, t->format, rg[0], rg[1], rg[2], rg[3], rg[4], rg[5], (unsigned long long)src, (unsigned long long)row);
     { static int tr = -1, n; if (tr < 0) tr = getenv("XCDE_TRACE_MOVIECOPY") != NULL;
       if (tr && src >= HLE_HEAP && src < HLE_HEAP + HLE_HEAP_SIZE && n++ < 40)
@@ -15328,7 +15373,7 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
     vk_watch(b->image, "exec.c:3324 vkCmdCopyBufferToImage"); vkCmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
 }
 
-static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
+static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst, uint64_t row_stride, uint64_t image_stride) {
     NvnTexture *t = (NvnTexture *)(uintptr_t)src->tex;
     if (!t || !dst || dst < HEAP_BASE) return;
     t = alias_read(t);
@@ -15337,12 +15382,13 @@ static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
     int32_t rg[6];
     int level;
     uint64_t row, img;
-    copy_region_dims(t, src, &fi, rg, &level, &row, &img);
+    copy_region_dims(t, src, &fi, rg, &level, row_stride, image_stride, &row, &img);
     if (!fi || !fi->bpb || fi->bpb == 3 || row % fi->bpb) return;
     TexBackend *b = vk_tex(t, false);
     float tsx, tsy;
     renderer_texture_scale(t, &tsx, &tsy);
     VkCommandBuffer cb = vk_cmd();
+    vk_tex_transition(cb, b, VK_IMAGE_LAYOUT_GENERAL);
     vk_full_barrier(cb);
     VkImage srcimg = b->image;
     VmaAllocation small_mem = NULL;
@@ -15356,7 +15402,6 @@ static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
         vk_image_init_layout(cb, srcimg, VK_IMAGE_ASPECT_COLOR_BIT);
         VkImageBlit bl = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffsets = {{0, 0, 0}, {(int32_t)b->width, (int32_t)b->height, 1}},
                           .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{0, 0, 0}, {(int32_t)t->width, (int32_t)t->height, 1}}};
-        vk_tex_transition(cb, b, VK_IMAGE_LAYOUT_GENERAL);
         vk_watch(srcimg, "exec.c:3355 vkCmdBlitImage"); vkCmdBlitImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, srcimg, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
         vk_full_barrier(cb);
     }
@@ -15389,6 +15434,7 @@ static void writeback_texture(NvnTexture *t) {
     vk_end_pass();
     TexBackend *b = vk_tex(t, false);
     VkCommandBuffer cb = vk_cmd();
+    vk_tex_transition(cb, b, VK_IMAGE_LAYOUT_GENERAL);
     vk_full_barrier(cb);
     VkImage srcimg = b->image;
     VmaAllocation small_mem = NULL;
@@ -15401,7 +15447,6 @@ static void writeback_texture(NvnTexture *t) {
         vk_image_init_layout(cb, srcimg, VK_IMAGE_ASPECT_COLOR_BIT);
         VkImageBlit bl = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffsets = {{0, 0, 0}, {(int32_t)b->width, (int32_t)b->height, 1}},
                           .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{0, 0, 0}, {(int32_t)t->width, (int32_t)t->height, 1}}};
-        vk_tex_transition(cb, b, VK_IMAGE_LAYOUT_GENERAL);
         vkCmdBlitImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, srcimg, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
         vk_full_barrier(cb);
     }
@@ -16087,7 +16132,7 @@ static void exec_list(uint64_t handle, int depth) {
             st.restart_index = (uint32_t)r->x[1];
             break;
         }
-        case CMD_SET_COPY_STRIDES: st.copy_row_stride = r->x[0]; st.copy_image_stride = r->x[1]; break;
+
         case CMD_BIND_XFB_BUFFERS: {  // [XCDE] T134 (first, count, NVNbufferRange[count])
             const uint64_t *rg = (const uint64_t *)r->extra;
             for (uint64_t i = 0; i < r->x[1] && r->x[0] + i < 4; i++) { st.xfb_buf[r->x[0] + i].addr = rg[2 * i]; st.xfb_buf[r->x[0] + i].size = rg[2 * i + 1]; }
@@ -16208,7 +16253,9 @@ static void exec_list(uint64_t handle, int depth) {
                 TexBackend *b = fast_clear_on() && !renderer_format_is_depth(t->format) && (cmask & 0xF) == 0xF && full_rg
                                     ? vk_tex(t, true) : NULL;
                 bool same_fmt = b && (!ct->has_view || !(ct->view.setmask & 4) || vk_format(ct->view.format) == b->format);
-                if (b && same_fmt) {
+                // Transfer clear cannot address individual volume slices;
+                // array layer offsets/ranges also need the slice-aware path.
+                if (b && same_fmt && b->base_type != VK_IMAGE_VIEW_TYPE_3D && rg[2] == 0 && rg[5] <= 1) {
                     vk_end_pass();
                     renderer_mark_gpu_owned(t);
                     (void)renderer_texture_first_write(t);
@@ -16251,8 +16298,31 @@ static void exec_list(uint64_t handle, int depth) {
             const int32_t *rg = ct->region;
             if (rg[3] > 0 && rg[4] > 0) { st.scissor[0][0] = rg[0]; st.scissor[0][1] = rg[1]; st.scissor[0][2] = rg[3]; st.scissor[0][3] = rg[4]; }
             else { st.scissor[0][0] = st.scissor[0][1] = 0; st.scissor[0][2] = st.scissor[0][3] = 16384; }
-            clear(0, (int)r->x[6], ct->color, (uint32_t)r->x[4] ? (uint32_t)r->x[4] : 0xF, false, 0, false, 0, 0);
-            vk_end_pass();
+            TexBackend *target = vk_tex(t, true);
+            NvnTextureView *view = &st.rt.cview[0];
+            uint32_t lv = ct->has_view && (view->setmask & 1) ? view->base_level : 0;
+            if (lv >= target->levels) lv = target->levels - 1;
+            uint32_t layers = target->base_type == VK_IMAGE_VIEW_TYPE_3D ? level_extent(target->depth, lv) : target->layers;
+            uint32_t base = ct->has_view && (view->setmask & 2) ? view->min_layer : 0;
+            uint32_t available = base < layers ? layers - base : 0;
+            if (ct->has_view && (view->setmask & 2) && view->num_layers && available > view->num_layers)
+                available = view->num_layers;
+            int64_t first = rg[5] > 0 ? rg[2] : 0;
+            int64_t last = first + (rg[5] > 0 ? rg[5] : 1);
+            if (first < 0) first = 0;
+            if (last > available) last = available;
+            if (layers > 1 || base) {
+                st.rt.has_cview[0] = 1;
+                view->setmask |= 2;
+                view->num_layers = 1;
+            }
+            for (int64_t layer = first; layer < last; layer++) {
+                view->min_layer = base + (uint32_t)layer;
+                st.rt_dirty = true;
+                clear(0, (int)r->x[6], ct->color, (uint32_t)r->x[4] ? (uint32_t)r->x[4] : 0xF, false, 0, false, 0, 0);
+                flush_pending_clear();
+                vk_end_pass();
+            }
             st.rt = saved;
             memcpy(st.scissor[0], sc, sizeof sc);
             st.rt_dirty = true;
@@ -16269,8 +16339,26 @@ static void exec_list(uint64_t handle, int depth) {
                              (int64_t)st.scissor[0][1] + st.scissor[0][3] >= (int64_t)d->height &&
                              !(st.rt.has_dview && (((st.rt.dview.setmask & 1) && st.rt.dview.base_level) ||
                                                    ((st.rt.dview.setmask & 2) && st.rt.dview.min_layer)));
-                for (int i = 0; i < st.rt.ncolor; i++)  // (the clear covers the smallest attachment only)
-                    if (st.rt.color[i] && (st.rt.color[i]->width < d->width || st.rt.color[i]->height < d->height)) whole = false;
+                const TexBackend *db = d->backend;
+                whole = whole && db && db->layers == 1 && db->depth == 1 && db->levels == 1;
+                float dsx = 0, dsy = 0;
+                if (whole) renderer_texture_scale(d, &dsx, &dsy);
+                if (whole && in_pass && !st.rt_dirty &&
+                    (pass_w < db->width || pass_h < db->height || pass_sx != dsx || pass_sy != dsy)) whole = false;
+                for (int i = 0; whole && i < st.rt.ncolor; i++) {
+                    NvnTexture *color = st.rt.color[i];
+                    if (!color) continue;
+                    const TexBackend *cb = color->backend;
+                    uint32_t lv = st.rt.has_cview[i] && (st.rt.cview[i].setmask & 1) ? st.rt.cview[i].base_level : 0;
+                    // A render-area clear is clipped to the smallest physical mip.
+                    if (!cb || lv >= cb->levels || level_extent(cb->width, lv) < db->width ||
+                        level_extent(cb->height, lv) < db->height) { whole = false; break; }
+                    // Scissor coordinates are scaled from the first color target.
+                    float sx, sy;
+                    renderer_texture_scale(color, &sx, &sy);
+                    if (sx != dsx || sy != dsy || level_extent(color->width, lv) < d->width ||
+                        level_extent(color->height, lv) < d->height) whole = false;
+                }
                 VkImageAspectFlags full = 0;
                 if (whole && r->x[0] != 0) full |= VK_IMAGE_ASPECT_DEPTH_BIT;
                 if (whole && renderer_format_has_stencil(d->format) && (r->x[2] & 0xFF) == 0xFF) full |= VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -16327,7 +16415,8 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_FENCE_SYNC: {
             static int fence_flush = -1;
             if (fence_flush < 0) fence_flush = getenv("LARECOMP_FENCE_FLUSH") ? 1 : 0;
-            if (fence_flush) { flush_pending_clear(); renderer_flush(); }
+            flush_pending_clear();
+            if (fence_flush) renderer_flush();
             extern void nvn_sync_set_seq(uint64_t guest, uint64_t seq);
             if (r->x[1]) nvn_sync_set_seq(r->x[1], renderer_fence_seq());
             break;
@@ -16399,8 +16488,14 @@ static void exec_list(uint64_t handle, int depth) {
         }
         case CMD_COPY_TEXTURE_TO_TEXTURE: { flush_pending_clear(); const TexRefRec *t = x; copy_texture(&t[0], &t[1], r->x[6]); break; }
         case CMD_DOWNSAMPLE: { flush_pending_clear(); const TexRefRec *t = x; copy_texture(&t[0], &t[1], 1); break; }
-        case CMD_COPY_BUFFER_TO_TEXTURE: flush_pending_clear(); copy_buffer_to_texture(r->x[0], x); break;
-        case CMD_COPY_TEXTURE_TO_BUFFER: flush_pending_clear(); copy_texture_to_buffer(x, r->x[3]); break;
+        case CMD_COPY_BUFFER_TO_TEXTURE:
+            flush_pending_clear();
+            copy_buffer_to_texture(r->x[0], x, r->x[CMD_COPY_ROW_STRIDE_ARG], r->x[CMD_COPY_IMAGE_STRIDE_ARG]);
+            break;
+        case CMD_COPY_TEXTURE_TO_BUFFER:
+            flush_pending_clear();
+            copy_texture_to_buffer(x, r->x[3], r->x[CMD_COPY_ROW_STRIDE_ARG], r->x[CMD_COPY_IMAGE_STRIDE_ARG]);
+            break;
         case CMD_COPY_BUFFER_TO_BUFFER:
             flush_pending_clear();
             wait_why = "buffer -> buffer copy";

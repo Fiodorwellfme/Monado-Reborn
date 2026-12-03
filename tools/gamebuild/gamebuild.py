@@ -14,7 +14,7 @@ beside the executable, or `../share/monado/gamebuild` in an AppImage):
     gamelib-id.txt         GAMELIB_ID the runtime was built with
     zig[.exe]              bundled compiler
     entry/gamelib_entry.c  the library's exported entry point
-    include/               cpu.h, simd.h, simd_fp.h (the guest ABI)
+    include/               cpu.h, simd.h, simd_fp.h, gamelib.h (the guest ABI)
     games/                 profile.json, patches.py, hle_symbols.txt
 
 Usage: monado-gamebuild --root <dump folder or .nup> [--out DIR] [--resources DIR] [--jobs N]
@@ -26,6 +26,7 @@ Exit codes: 0 ok, 1 usage, 2 bad game files, 3 generation failed, 4 compile fail
 """
 import argparse
 import faulthandler
+import hashlib
 import json
 import os
 import shutil
@@ -419,32 +420,61 @@ def report(out, phase, done, total, text='', fraction=None):
         pass  # a progress file the launcher cannot read must never fail the build
 
 
-def fingerprint(dump, resources, link):
-    """Everything a rebuild depends on: the generator/ABI id, the dump, host ISA flags and the link inputs."""
-    import hashlib
+def file_digest(path):
     h = hashlib.sha256()
-    h.update((resources / 'gamelib-id.txt').read_text(encoding='utf-8').strip().encode())
-    h.update(json.dumps(link, sort_keys=True).encode())
-    h.update(' '.join(local_isa_flags()).encode())
-    package = nup_package(dump)
-    for name, relative in (('main', 'exefs/main'), ('sdk', 'exefs/sdk')):
-        if package:  # (a package copied or rebuilt with the same modules needs no new build: their size and build id)
-            head = package.read(relative, 0x60)
-            h.update(f'{name} nup {package.sizes[package.find(relative)]} {head[0x40:0x60].hex()}\n'.encode())
-            continue
-        path = dump / relative
-        st = path.stat()
-        h.update(f'{name} {st.st_size} {int(st.st_mtime)}\n'.encode())
-    for extra in link.get('link_files', []):
-        path = resources / extra
-        if path.is_file():
-            h.update(path.name.encode())
-            h.update(str(path.stat().st_size).encode())
-    crt = resources / 'crt'
-    if crt.is_dir():
-        for path in sorted(crt.iterdir()):
-            h.update(f'{path.name} {path.stat().st_size}\n'.encode())
+    with path.open('rb') as f:
+        for block in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(block)
     return h.hexdigest()
+
+
+def input_digests(resources, paths):
+    """Content identity of the staged files, including names and missing inputs."""
+    files = {}
+    for name in paths:
+        path = resources / name
+        if path.is_dir():
+            for entry in path.rglob('*'):
+                if entry.is_file():
+                    files[str(Path(name) / entry.relative_to(path))] = file_digest(entry)
+        else:
+            files[name] = file_digest(path) if path.is_file() else None
+    return files
+
+
+def digest_record(record):
+    return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+
+
+def compile_identity(resources, link):
+    include = link.get('include', ['include'])
+    paths = ['gamelib-id.txt', *include]
+    paths.extend(link[key] for key in ('compiler', 'lib_dir', 'pgo') if link.get(key))
+    return digest_record([link.get('compile', ['cc']), link.get('guest_flags', []), local_isa_flags(),
+                          include, input_digests(resources, paths)])
+
+
+def fingerprint(dump, resources, link, *, compilation=None):
+    """Identity of the dump's guest code, compiler inputs and staged link inputs."""
+    package = nup_package(dump)
+    profile = resources / 'games/profile.json'
+    modules = [m['name'] for m in load_profile(resources)['modules'] if m.get('lift')] if profile.is_file() else ['main', 'sdk']
+    exefs = {}
+    for name in modules:
+        relative = f'exefs/{name}'
+        try:
+            if package:
+                digest = hashlib.sha256()
+                for block in package.iter_file(relative):
+                    digest.update(block)
+                exefs[name] = digest.hexdigest()
+            else:
+                exefs[name] = file_digest(dump / relative)
+        except OSError as error:
+            raise nup.NupError(f'Cannot read {relative} from {dump}: {error}') from error
+    staged = input_digests(resources, ['entry/gamelib_entry.c', 'games/profile.json', 'games/patches.py',
+                                      'games/hle_symbols.txt', 'crt', *link.get('link_files', [])])
+    return digest_record([compilation or compile_identity(resources, link), link, exefs, staged])
 
 
 def load_profile(resources):
@@ -531,8 +561,6 @@ def compiler_env(resources, out, link):
     return env
 
 
-_PGO_FLAGS = {}
-
 
 _LOCAL_ISA_FLAGS = None
 
@@ -586,13 +614,9 @@ def pgo_flags(resources, link):
     if not link.get('pgo'):
         return []
     path = resources / link['pgo']
-    if path not in _PGO_FLAGS:
-        import hashlib
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
-        _PGO_FLAGS[path] = [f'-fprofile-use={path}', '-Wno-profile-instr-unprofiled', '-Wno-profile-instr-out-of-date',
-                            '-Wno-backend-plugin', '-mllvm', '-static-func-full-module-prefix=false',
-                            f'-DMONADO_PGO_ID={digest}']
-    return _PGO_FLAGS[path]
+    digest = file_digest(path)[:16]
+    return [f'-fprofile-use={path}', '-Wno-profile-instr-unprofiled', '-Wno-profile-instr-out-of-date',
+            '-Wno-backend-plugin', '-mllvm', '-static-func-full-module-prefix=false', f'-DMONADO_PGO_ID={digest}']
 
 
 # A chunk missing from compile_cost.json: about 1.3 s per MB of C (the median chunk of the reference build).
@@ -624,7 +648,7 @@ def write_compile_costs(log_path, dest):
     print(f'gamebuild: {len(seconds)} chunk times -> {dest}')
 
 
-def compile_units(resources, out, link, jobs, log):
+def compile_units(resources, out, link, jobs, log, *, force=False, compilation=None):
     """Compile every generated chunk with the bundled compiler, in parallel."""
     compiler = resources / link['compiler']
     generated = out / 'generated'
@@ -634,13 +658,7 @@ def compile_units(resources, out, link, jobs, log):
     include = [str(resources / item) for item in link.get('include', ['include'])]
     objects = out / 'obj'
     objects.mkdir(parents=True, exist_ok=True)
-    stamp = out / 'build.json'
-    previous = {}
-    if stamp.is_file():
-        try:
-            previous = json.loads(stamp.read_text(encoding='utf-8')).get('units', {})
-        except (OSError, ValueError):
-            previous = {}
+    compilation = compilation or compile_identity(resources, link)
     # The slowest chunks start first, so the end of the build is many small chunks in parallel instead of one that
     # happened to come last. Before this, sdk_090 (67 s on its own) started 80 s into the compilation and the build
     # waited for it alone. Its source size says nothing about it (a 400 KB chunk; others twice its size take 2 s), so
@@ -653,9 +671,7 @@ def compile_units(resources, out, link, jobs, log):
     total_cost = sum(costs.values()) or 1
     done = [0, 0]  # chunks, expected seconds
     progress_lock = threading.Lock()
-    import hashlib
     unit_flags = list(link.get('guest_flags', [])) + local_isa_flags() + pgo_flags(resources, link)
-    flag_id = hashlib.sha256(' '.join(unit_flags).encode()).hexdigest()[:8]
     failures = []
 
     def finished(source, key):
@@ -668,15 +684,26 @@ def compile_units(resources, out, link, jobs, log):
         target = objects / source.parent.name / (source.stem + '.o')
         target.parent.mkdir(parents=True, exist_ok=True)
         key = source.relative_to(generated).as_posix()
-        signature = f'{sizes[source]} {int(source.stat().st_mtime)} {flag_id}'
-        if previous.get(key) == signature and target.is_file():
+        signature = digest_record([compilation, key, file_digest(source)])
+        stamp = target.with_suffix('.sha256')
+        try:
+            hit = not force and target.is_file() and stamp.read_bytes() == signature.encode()
+        except OSError:
+            hit = False
+        if hit:
             finished(source, key)
             return key, signature, target
+        # A failed/interrupted compiler must not leave the previous key attached to a replaced object.
+        stamp.unlink(missing_ok=True)
+        # Zig also has a cache; put the full input key in its invocation, not only in our own stamp.
         command = ([str(compiler)] + list(link.get('compile', ['cc'])) + unit_flags +
-                   [f'-I{item}' for item in include] + ['-c', str(source), '-o', str(target)])
+                   [f'-DMONADO_UNIT_ID={signature}'] + [f'-I{item}' for item in include] +
+                   ['-c', str(source), '-o', str(target)])
         result = run_tool(command, compiler_env(resources, out, link), log, f'compile {key}', COMPILE_TIMEOUT)
         if result.returncode != 0:
             failures.append(f'{key}:\n{result.stdout}{result.stderr}')
+        else:
+            stamp.write_bytes(signature.encode())
         finished(source, key)
         return key, signature, target
 
@@ -771,11 +798,19 @@ def main(argv=None):
     if args.precompile:
         _launcher_build_share[0] = PRECOMPILE_BUILD_SHARE
     library = out / os.path.basename(link['library'])
-    current = fingerprint(dump, resources, link)
+    compilation = compile_identity(resources, link)
+    try:
+        current = fingerprint(dump, resources, link, compilation=compilation)
+    except nup.NupError as error:
+        print(f'gamebuild: {error}', flush=True)
+        return 2
+    gamelib_id = (resources / 'gamelib-id.txt').read_text(encoding='utf-8').strip()
+    sidecar = library.with_name(library.name + '.id')
     stamp = out / 'build.json'
     if not args.force and stamp.is_file() and library.is_file():
         try:
-            if json.loads(stamp.read_text(encoding='utf-8')).get('fingerprint') == current:
+            if (json.loads(stamp.read_text(encoding='utf-8')).get('fingerprint') == current and
+                    sidecar.read_text(encoding='utf-8').strip() == gamelib_id):
                 print(f'gamebuild: up to date: {library}')
                 report(out, 'link', 1, 1, 'Already built')
                 if args.precompile:
@@ -804,9 +839,12 @@ def main(argv=None):
             note(log, 'generate: start')
             modules = generate_modules(dump, resources, out, jobs, log)
             note(log, f'generate: done; compile: start ({jobs} at a time)')
-            units = compile_units(resources, out, link, jobs, log)
+            units = compile_units(resources, out, link, jobs, log, force=args.force, compilation=compilation)
             note(log, 'compile: done; link: start')
             report(out, 'link', 0, 1, 'Linking the game code')
+            # Do not let an interrupted relink masquerade as the previous build.
+            stamp.unlink(missing_ok=True)
+            sidecar.unlink(missing_ok=True)
             link_library(resources, out, link, units, log)
             note(log, 'link: done')
         except SystemExit as error:
@@ -819,9 +857,8 @@ def main(argv=None):
             faulthandler.disable()
         stamp.write_text(json.dumps({
             'fingerprint': current,
-            'gamelib_id': (resources / 'gamelib-id.txt').read_text(encoding='utf-8').strip(),
+            'gamelib_id': gamelib_id,
             'library': str(library),
-            'units': {key: signature for key, signature, _ in units},
             'modules': [m['name'] for m in modules],
         }, indent=2) + '\n', encoding='utf-8')
         # The generated C is large and reproducible from the dump; the objects keep
