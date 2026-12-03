@@ -21,6 +21,7 @@
 #include "../fps_limiter.h"
 #include "../kernel.h"
 #include "../frame_clock.h"
+#include "achievements.h"  // [XCDE] Recomp Achievements: one channel read per game frame
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -839,6 +840,7 @@ static uint32_t lim_spin_iters;
 
 void xcde_limiter_done(void) {
     lim_spin_iters = 0;
+    xcde_achievements_frame();  // [XCDE] RecompLauncher's messages (a no-op without RL_SESSION)
     xcde_frame_clock_step(&xcde_clock, xcde_frame_now_ns());
     fvalfind();
     floatfind();

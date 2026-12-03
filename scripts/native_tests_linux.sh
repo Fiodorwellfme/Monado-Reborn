@@ -25,6 +25,10 @@ run_test() {
   fi
 }
 
+RL_ACH="third_party/rl_achievements/sdk"  # [XCDE] the vendored Recomp Achievements SDK (third_party/rl_achievements/README.md)
+run_test test_achievements -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I$RL_ACH/include \
+  -I$RL_ACH/third_party/rcheevos/include -I$RL_ACH/third_party/rcheevos/src -I$RL_ACH/third_party/cjson \
+  tests/native/test_achievements.c runtime/hle/achievements.c runtime/host/rl_achievements_sdk.c -lpthread -lm
 run_test test_cliff_batch -std=c11 -Wall -Wextra -Werror tests/native/test_cliff_batch.c
 run_test test_shader_analysis -std=c11 -Wall -Wextra -Werror tests/native/test_shader_analysis.c -lm
 run_test test_display_options -std=c11 -Wall -Wextra -Werror tests/native/test_display_options.c

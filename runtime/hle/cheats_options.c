@@ -1,5 +1,6 @@
 // [XCDE] Cheat settings published to the guest hooks (ported from Monado II, MIT; LINUX-120/129).
 #include "../cheats_options.h"
+#include "achievements.h"
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -29,6 +30,7 @@ void xcde_cheats_publish(const Settings *settings) {
     atomic_store_explicit(&enemy_health_percent,
         xcde_cheats_effective_percent(&next, XCDE_CHEAT_ENEMY_HEALTH), memory_order_release);
     pthread_mutex_unlock(&request_lock);
+    xcde_achievements_cheats(xcde_cheats_any_active(&next));  // [XCDE] Recomp Achievements: cheats make unlocks Casual
 }
 
 int xcde_cheats_enemy_health_percent(void) {
