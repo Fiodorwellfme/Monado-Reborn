@@ -82,7 +82,8 @@ bool bind_capture_event(const SDL_Event *e);
 // Last change for the UI: 0 none, 1 set, 2 swapped (with *other), 3 cancelled, 4 timed out, 5 reset; *serial bumps
 int bind_last_result(int *dev, int *slot, int *other, int *serial);
 
-// larecomp.ini: bind_pad_<input> / bind_key_<input> (only the ones that differ from the defaults are written)
+// larecomp.ini: bind_pad_<input> / bind_key_<input> / bind_key2_<input>, and bind_keys_<input> (both keys on one line,
+// for RecompLauncher; it wins over the two-line form: bindings.c)
 bool bind_settings_load(const char *key, const char *val);
 void bind_settings_save(FILE *f);
 

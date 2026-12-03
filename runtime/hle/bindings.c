@@ -7,6 +7,7 @@
 
 #include "../hle.h"
 #include "../input_bind.h"
+#include "../key_names.h"
 
 _Static_assert(PADB_LTRIGGER == SDL_GAMEPAD_BUTTON_COUNT, "trigger pseudo-buttons follow SDL's buttons");
 
@@ -95,7 +96,9 @@ static int key_from_name(const char *v) {
     for (int i = 1; i < BIND_MOUSE_END - BIND_MOUSE_BASE; i++) if (!strcmp(v, k_mouse[i])) return BIND_MOUSE_BASE + i;
     if (!strcmp(v, "none")) return 0;
     SDL_Scancode sc = SDL_GetScancodeFromName(v);
-    return sc != SDL_SCANCODE_UNKNOWN ? sc : -1;
+    if (sc != SDL_SCANCODE_UNKNOWN) return sc;
+    const char *alias = xcde_key_alias(v);  // [XCDE] RecompLauncher's name for it (key_names.h)
+    return alias ? key_from_name(alias) : -1;
 }
 
 const char *bind_key_label(int sc) {
@@ -241,11 +244,43 @@ bool bind_capture_event(const SDL_Event *e) {
 }
 
 // ------------------------------------------------------------------ larecomp.ini
+// [XCDE] bind_keys_<input> = both keys of one input on one line, joined by '|' ("F|Return", "I", or empty for
+// none): the form RecompLauncher's key-bindings list reads and writes (recomplauncher.json). The two-line form
+// (bind_key_ / bind_key2_) is still written for older Monado builds. When both are in the file, bind_keys_ wins
+// wherever it is, since only an editor that knows nothing of the two-line form changes it alone. A bind_keys_ line
+// with a name this build can't read, or more than two keys, is skipped and the two lines apply. Names: key_names.h.
+static bool g_bind_joined[BIND_KEY_COUNT];
+static bool bind_joined_load(int slot, const char *val) {
+    int keys[2] = {0, 0}, n = 0;
+    char buf[160];
+    if (strlen(val) >= sizeof buf) return false;
+    memcpy(buf, val, strlen(val) + 1);
+    for (char *tok = buf, *next; tok; tok = next) {
+        next = strchr(tok, '|');
+        if (next) *next++ = 0;
+        while (*tok == ' ' || *tok == '\t') tok++;
+        for (char *e = tok + strlen(tok); e > tok && (e[-1] == ' ' || e[-1] == '\t'); ) *--e = 0;
+        if (!*tok) continue;
+        int sc = key_from_name(tok);
+        if (sc < 0 || n >= 2) return false;
+        if (sc) keys[n++] = sc;
+    }
+    g_bind_key[slot] = (int16_t)keys[0];
+    g_bind_key2[slot] = (int16_t)keys[1];
+    g_bind_joined[slot] = true;
+    return true;
+}
+
 bool bind_settings_load(const char *key, const char *val) {
     if (!strcmp(key, "mouse_look")) { g_mouse_look = atoi(val) < 0 ? 0 : atoi(val) > 2 ? 2 : atoi(val); return true; }
     if (!strcmp(key, "mouse_sens")) { g_mouse_sens = atoi(val) < 1 ? 1 : atoi(val) > 100 ? 100 : atoi(val); return true; }
     if (!strcmp(key, "mouse_invert")) { g_mouse_invert = atoi(val) != 0; return true; }
     if (!strcmp(key, "bind_layout")) return true;  // (the launcher's: which default layout the lines were written with)
+    if (!strncmp(key, "bind_keys_", 10)) {
+        int slot = bind_slot_from_name(key + 10);
+        if (slot >= 0) bind_joined_load(slot, val);
+        return true;
+    }
     bool pad = !strncmp(key, "bind_pad_", 9), kb = !strncmp(key, "bind_key_", 9), kb2 = !strncmp(key, "bind_key2_", 10);
     if (!pad && !kb && !kb2) return false;
     const char *name = key + (kb2 ? 10 : 9);
@@ -254,7 +289,7 @@ bool bind_settings_load(const char *key, const char *val) {
         if (pad) {
             for (int h = 0; h < PADB_HOST_COUNT; h++)
                 if (!strcmp(val, k_pad_ini[h])) g_bind_pad[i] = (int16_t)h;
-        } else {
+        } else if (!g_bind_joined[i]) {
             int sc = key_from_name(val);
             if (sc >= 0) (kb2 ? g_bind_key2 : g_bind_key)[i] = (int16_t)sc;
         }
@@ -270,6 +305,11 @@ void bind_settings_save(FILE *f) {
     for (int i = 0; i < BIND_KEY_COUNT; i++) {
         fprintf(f, "bind_key_%s = %s\n", k_ini[i], g_bind_key[i] ? bind_key_label(g_bind_key[i]) : "none");
         fprintf(f, "bind_key2_%s = %s\n", k_ini[i], g_bind_key2[i] ? bind_key_label(g_bind_key2[i]) : "none");
+    }
+    for (int i = 0; i < BIND_KEY_COUNT; i++) {  // (after the two-line form; always written, so it never goes stale)
+        const char *a = g_bind_key[i] ? xcde_key_ini_safe(bind_key_label(g_bind_key[i])) : "";
+        const char *b = g_bind_key2[i] ? xcde_key_ini_safe(bind_key_label(g_bind_key2[i])) : "";
+        fprintf(f, "bind_keys_%s = %s%s%s\n", k_ini[i], a, *a && *b ? "|" : "", b);
     }
     fprintf(f, "mouse_look = %d\nmouse_sens = %d\nmouse_invert = %d\n", g_mouse_look, g_mouse_sens, g_mouse_invert);
 }

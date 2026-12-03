@@ -66,9 +66,14 @@
     "crash": [{ "path": "{install}/crash" }]
   },
   "saves": ["{install}/save", "{install}/xcde.ini", "{install}/xcde_env.ini"],
+  "groups": [
+    { "id": "Cheats", "advanced": true },
+    { "id": "Troubleshooting", "advanced": true }
+  ],
   "settings": [
     {
       "id": "fullscreen", "label": "Window",
+      "group": "Display",
       "help": "Fullscreen fills your screen. Windowed uses the window size below.",
       "choices": [
         { "label": "Windowed", "set": { "fullscreen": "0" } },
@@ -77,7 +82,19 @@
       "defaults": { "fullscreen": "0" }
     },
     {
+      "id": "fullscreen_mode", "label": "Fullscreen mode",
+      "group": "Display",
+      "help": "Borderless covers the desktop and switches away quickly. Exclusive can lower latency a little.",
+      "choices": [
+        { "label": "Borderless", "set": { "fullscreen_mode": "borderless" } },
+        { "label": "Exclusive", "set": { "fullscreen_mode": "exclusive" } }
+      ],
+      "defaults": { "fullscreen_mode": "borderless" },
+      "when": { "fullscreen": "1" }
+    },
+    {
       "id": "window_size", "label": "Window size",
+      "group": "Display",
       "help": "The size of the game's window in Windowed mode.",
       "choices": [
         { "label": "1280 x 720", "set": { "window": "1280x720" } },
@@ -96,24 +113,233 @@
       "when": { "fullscreen": "0" }
     },
     {
-      "id": "frame_rate", "label": "Frame rate",
-      "help": "The Switch game runs at 30. Higher rates are smoother but can affect some animations.",
+      "id": "aspect", "label": "Aspect ratio",
+      "group": "Display",
+      "help": "Auto fills your screen, including ultrawide. Original keeps the Switch's 16:9.",
       "choices": [
-        { "label": "30", "set": { "fps": "30" } },
-        { "label": "60", "set": { "fps": "60" } },
-        { "label": "120", "set": { "fps": "120" } },
-        { "label": "144", "set": { "fps": "144" } },
-        { "label": "165", "set": { "fps": "165" } },
-        { "label": "Unlimited", "set": { "fps": "unlimited" } }
+        { "label": "Auto", "set": { "aspect": "auto" } },
+        { "label": "Original 16:9", "set": { "aspect": "original" } }
       ],
-      "defaults": { "fps": "30" }
+      "defaults": { "aspect": "auto" }
+    },
+    {
+      "id": "ui_scale", "label": "HUD size",
+      "group": "Display",
+      "help": "Shrinks the field and battle HUD towards the corners. Menus keep their size.",
+      "slider": { "key": "ui_scale", "min": 50, "max": 100, "step": 5, "format": "%d" },
+      "defaults": { "ui_scale": "100" }
+    },
+    {
+      "id": "gpu_preset", "label": "Quality preset",
+      "group": "Graphics",
+      "help": "Sets resolution, upscaling and the graphics options below in one go. Changing one of them afterwards makes it Custom.",
+      "choices": [
+        { "label": "Custom", "set": { "gpu_preset": "custom" } },
+        {
+          "label": "Quality",
+          "set": {
+            "gpu_preset": "quality",
+            "low_memory": "0",
+            "resolution": "match",
+            "upscaler": "auto",
+            "antialias": "off",
+            "dynamic_min_height": "0",
+            "dynamic_max_height": "0",
+            "upscale_quality": "native",
+            "frame_gen": "0",
+            "effects_off": "0",
+            "grass_lod": "ultra",
+            "depth_of_field": "1",
+            "game_blur": "0",
+            "taa": "0",
+            "shadows": "original",
+            "shadow_mask": "full",
+            "effects_resolution": "original",
+            "cloud_shadows": "original",
+            "ambient_occlusion": "original",
+            "reflections": "original",
+            "bloom": "original",
+            "godrays": "original",
+            "light_shafts": "original",
+            "motion_blur": "off",
+            "fur_blur": "original",
+            "texture_filtering": "16x",
+            "shadow_map_resolution": "2048",
+            "prop_lod": "ultra"
+          }
+        },
+        {
+          "label": "Balanced",
+          "set": {
+            "gpu_preset": "balanced",
+            "low_memory": "0",
+            "resolution": "match",
+            "upscaler": "auto",
+            "antialias": "off",
+            "dynamic_min_height": "0",
+            "dynamic_max_height": "0",
+            "upscale_quality": "quality",
+            "frame_gen": "0",
+            "effects_off": "0",
+            "grass_lod": "high",
+            "depth_of_field": "1",
+            "game_blur": "0",
+            "taa": "0",
+            "shadows": "original",
+            "shadow_mask": "full",
+            "effects_resolution": "original",
+            "cloud_shadows": "original",
+            "ambient_occlusion": "original",
+            "reflections": "original",
+            "bloom": "original",
+            "godrays": "original",
+            "light_shafts": "original",
+            "motion_blur": "off",
+            "fur_blur": "original",
+            "texture_filtering": "16x",
+            "shadow_map_resolution": "original",
+            "prop_lod": "original"
+          }
+        },
+        {
+          "label": "Handheld",
+          "set": {
+            "gpu_preset": "handheld",
+            "low_memory": "1",
+            "resolution": "dynamic",
+            "upscaler": "fsr3",
+            "antialias": "off",
+            "dynamic_min_height": "540",
+            "dynamic_max_height": "720",
+            "upscale_quality": "quality",
+            "frame_gen": "0",
+            "effects_off": "0",
+            "grass_lod": "original",
+            "depth_of_field": "1",
+            "game_blur": "0",
+            "taa": "0",
+            "shadows": "original",
+            "shadow_mask": "original",
+            "effects_resolution": "original",
+            "cloud_shadows": "original",
+            "ambient_occlusion": "original",
+            "reflections": "off",
+            "bloom": "original",
+            "godrays": "off",
+            "light_shafts": "original",
+            "motion_blur": "off",
+            "fur_blur": "original",
+            "texture_filtering": "8x",
+            "shadow_map_resolution": "original",
+            "prop_lod": "original"
+          }
+        },
+        {
+          "label": "Performance",
+          "set": {
+            "gpu_preset": "performance",
+            "low_memory": "1",
+            "resolution": "dynamic",
+            "upscaler": "fsr3",
+            "antialias": "off",
+            "dynamic_min_height": "540",
+            "dynamic_max_height": "720",
+            "upscale_quality": "performance",
+            "frame_gen": "0",
+            "effects_off": "0",
+            "grass_lod": "original",
+            "depth_of_field": "0",
+            "game_blur": "0",
+            "taa": "0",
+            "shadows": "original",
+            "shadow_mask": "original",
+            "effects_resolution": "original",
+            "cloud_shadows": "off",
+            "ambient_occlusion": "original",
+            "reflections": "off",
+            "bloom": "original",
+            "godrays": "off",
+            "light_shafts": "original",
+            "motion_blur": "off",
+            "fur_blur": "original",
+            "texture_filtering": "original",
+            "shadow_map_resolution": "original",
+            "prop_lod": "low"
+          }
+        },
+        {
+          "label": "Potato",
+          "set": {
+            "gpu_preset": "potato",
+            "low_memory": "1",
+            "resolution": "dynamic",
+            "upscaler": "fsr",
+            "antialias": "off",
+            "dynamic_min_height": "360",
+            "dynamic_max_height": "540",
+            "upscale_quality": "ultra",
+            "frame_gen": "0",
+            "effects_off": "0",
+            "grass_lod": "low",
+            "depth_of_field": "0",
+            "game_blur": "0",
+            "taa": "0",
+            "shadows": "off",
+            "shadow_mask": "original",
+            "effects_resolution": "original",
+            "cloud_shadows": "off",
+            "ambient_occlusion": "off",
+            "reflections": "off",
+            "bloom": "off",
+            "godrays": "off",
+            "light_shafts": "off",
+            "motion_blur": "off",
+            "fur_blur": "off",
+            "texture_filtering": "original",
+            "shadow_map_resolution": "original",
+            "prop_lod": "low"
+          }
+        }
+      ],
+      "defaults": {
+        "gpu_preset": "balanced",
+        "low_memory": "0",
+        "resolution": "match",
+        "upscaler": "auto",
+        "antialias": "off",
+        "dynamic_min_height": "0",
+        "dynamic_max_height": "0",
+        "upscale_quality": "quality",
+        "frame_gen": "0",
+        "effects_off": "0",
+        "grass_lod": "high",
+        "depth_of_field": "1",
+        "game_blur": "0",
+        "taa": "0",
+        "shadows": "original",
+        "shadow_mask": "full",
+        "effects_resolution": "original",
+        "cloud_shadows": "original",
+        "ambient_occlusion": "original",
+        "reflections": "original",
+        "bloom": "original",
+        "godrays": "original",
+        "light_shafts": "original",
+        "motion_blur": "off",
+        "fur_blur": "original",
+        "texture_filtering": "original",
+        "shadow_map_resolution": "original",
+        "prop_lod": "original"
+      }
     },
     {
       "id": "resolution", "label": "Resolution",
+      "group": "Graphics",
       "help": "What the game draws at. 720p is the Switch's own. More is sharper and needs a faster graphics card.",
       "choices": [
         { "label": "Match the window", "set": { "resolution": "match" } },
         { "label": "720p", "set": { "resolution": "1" } },
+        { "label": "1080p", "set": { "resolution": "1.5" } },
         { "label": "1440p", "set": { "resolution": "2" } },
         { "label": "4K", "set": { "resolution": "3" } },
         { "label": "75% of the window", "set": { "resolution": "75%" } },
@@ -124,6 +350,7 @@
     },
     {
       "id": "upscaler", "label": "Upscaling",
+      "group": "Graphics",
       "help": "DLSS needs an NVIDIA RTX card. FSR 3.1 works on any card. FSR 4 Lite needs a supported AMD card and its prepared model files.",
       "choices": [
         { "label": "Auto", "set": { "upscaler": "auto" } },
@@ -137,6 +364,7 @@
     },
     {
       "id": "upscale_quality", "label": "Upscaling quality",
+      "group": "Graphics",
       "help": "How low the game renders before FSR 3.1 or DLSS rebuild the picture. Lower is faster.",
       "choices": [
         { "label": "Native", "set": { "upscale_quality": "native" } },
@@ -149,6 +377,7 @@
     },
     {
       "id": "frame_gen", "label": "Frame generation",
+      "group": "Graphics",
       "help": "FSR 3 frame generation adds frames between the real ones. Needs FSR 3.1 upscaling. Windows only (ignored on Linux).",
       "choices": [
         { "label": "Off", "set": { "frame_gen": "0" } },
@@ -158,16 +387,8 @@
       "when": { "upscaler": "fsr3" }
     },
     {
-      "id": "hdr", "label": "HDR",
-      "help": "HDR output for an HDR screen. Turn HDR on in your system first; with HDR off there, the game stays in SDR.",
-      "choices": [
-        { "label": "Off", "set": { "hdr_enabled": "0" } },
-        { "label": "On", "set": { "hdr_enabled": "1" } }
-      ],
-      "defaults": { "hdr_enabled": "0" }
-    },
-    {
       "id": "antialias", "label": "Anti-aliasing",
+      "group": "Graphics",
       "help": "SMAA smooths jagged edges at a small cost.",
       "choices": [
         { "label": "Off", "set": { "antialias": "off" } },
@@ -176,7 +397,52 @@
       "defaults": { "antialias": "off" }
     },
     {
+      "id": "taa", "label": "Game's temporal AA",
+      "group": "Graphics",
+      "help": "The game's own TAA, made for the Switch's 720p. Off is sharper; pair it with SMAA for the edges.",
+      "choices": [
+        { "label": "Off", "set": { "taa": "0" } },
+        { "label": "On", "set": { "taa": "1" } }
+      ],
+      "defaults": { "taa": "0" }
+    },
+    {
+      "id": "game_blur", "label": "Game's AA and blur",
+      "group": "Graphics",
+      "help": "The game's anti-aliasing, motion blur and hair blur together. At 1080p and up they soften the whole picture.",
+      "choices": [
+        { "label": "Off", "set": { "game_blur": "0" } },
+        { "label": "On", "set": { "game_blur": "1" } }
+      ],
+      "defaults": { "game_blur": "0" }
+    },
+    {
+      "id": "depth_of_field", "label": "Depth of field",
+      "group": "Graphics",
+      "help": "The blur the game puts on near and far things, as on the Switch.",
+      "choices": [
+        { "label": "On", "set": { "depth_of_field": "1" } },
+        { "label": "Off", "set": { "depth_of_field": "0" } }
+      ],
+      "defaults": { "depth_of_field": "1" }
+    },
+    {
+      "id": "frame_rate", "label": "Frame rate",
+      "group": "Frame rate",
+      "help": "The Switch game runs at 30. Higher rates are smoother but can affect some animations.",
+      "choices": [
+        { "label": "30", "set": { "fps": "30" } },
+        { "label": "60", "set": { "fps": "60" } },
+        { "label": "120", "set": { "fps": "120" } },
+        { "label": "144", "set": { "fps": "144" } },
+        { "label": "165", "set": { "fps": "165" } },
+        { "label": "Unlimited", "set": { "fps": "unlimited" } }
+      ],
+      "defaults": { "fps": "30" }
+    },
+    {
       "id": "vsync", "label": "V-Sync",
+      "group": "Frame rate",
       "help": "Waits for the screen's refresh at 30 and 60 FPS, so there is no tearing.",
       "choices": [
         { "label": "On", "set": { "vsync": "1" } },
@@ -185,25 +451,328 @@
       "defaults": { "vsync": "1" }
     },
     {
-      "id": "aspect", "label": "Aspect ratio",
-      "help": "Auto fills your screen, including ultrawide. Original keeps the Switch's 16:9.",
+      "id": "cutscenes", "label": "Cutscenes",
+      "group": "Frame rate",
+      "help": "Steady 30 plays real-time cutscenes at 30 as on the Switch, where the characters are animated at 30.",
       "choices": [
-        { "label": "Auto", "set": { "aspect": "auto" } },
-        { "label": "Original 16:9", "set": { "aspect": "original" } }
+        { "label": "Same as the game", "set": { "cutscenes": "same" } },
+        { "label": "Steady 30", "set": { "cutscenes": "30" } }
       ],
-      "defaults": { "aspect": "auto" }
+      "defaults": { "cutscenes": "same" }
     },
     {
-      "id": "fps_overlay", "label": "Show FPS",
-      "help": "The frame rate in a corner of the game.",
+      "id": "fps_limiter", "label": "Frame limiter",
+      "group": "Frame rate",
+      "help": "Early paces each frame before it starts, like RTSS or MangoHud: flatter frame times and less latency.",
       "choices": [
-        { "label": "On", "set": { "fps_overlay": "1" } },
-        { "label": "Off", "set": { "fps_overlay": "0" } }
+        { "label": "Game's own", "set": { "fps_limiter": "default" } },
+        { "label": "Early", "set": { "fps_limiter": "early" } }
       ],
-      "defaults": { "fps_overlay": "1" }
+      "defaults": { "fps_limiter": "default" },
+      "advanced": true
+    },
+    {
+      "id": "bg_fps", "label": "Frame rate in the background",
+      "group": "Frame rate",
+      "help": "Caps the frame rate while the game window is not in front, to save power.",
+      "choices": [
+        { "label": "Uncapped", "set": { "bg_fps": "0" } },
+        { "label": "15", "set": { "bg_fps": "15" } },
+        { "label": "30", "set": { "bg_fps": "30" } }
+      ],
+      "defaults": { "bg_fps": "0" }
+    },
+    {
+      "id": "grass_lod", "label": "Grass distance",
+      "group": "Graphics details",
+      "help": "How far away grass is still drawn. Higher costs frame rate.",
+      "choices": [
+        { "label": "Low (0.5x)", "set": { "grass_lod": "low" } },
+        { "label": "Original (1x)", "set": { "grass_lod": "original" } },
+        { "label": "High (1.7x)", "set": { "grass_lod": "high" } },
+        { "label": "Very high (2.2x)", "set": { "grass_lod": "very_high" } },
+        { "label": "Ultra (3x)", "set": { "grass_lod": "ultra" } }
+      ],
+      "defaults": { "grass_lod": "high" }
+    },
+    {
+      "id": "prop_lod", "label": "Tree and rock detail",
+      "group": "Graphics details",
+      "help": "How far away trees and rocks keep their full detail.",
+      "choices": [
+        { "label": "Original (1x)", "set": { "prop_lod": "original" } },
+        { "label": "Low (0.5x)", "set": { "prop_lod": "low" } },
+        { "label": "High (1.5x)", "set": { "prop_lod": "high" } },
+        { "label": "Ultra (2x)", "set": { "prop_lod": "ultra" } }
+      ],
+      "defaults": { "prop_lod": "original" }
+    },
+    {
+      "id": "texture_filtering", "label": "Texture filtering",
+      "group": "Graphics details",
+      "help": "Sharper textures on the ground and walls at an angle.",
+      "choices": [
+        { "label": "Original", "set": { "texture_filtering": "original" } },
+        { "label": "2x", "set": { "texture_filtering": "2x" } },
+        { "label": "4x", "set": { "texture_filtering": "4x" } },
+        { "label": "8x", "set": { "texture_filtering": "8x" } },
+        { "label": "16x", "set": { "texture_filtering": "16x" } }
+      ],
+      "defaults": { "texture_filtering": "original" }
+    },
+    {
+      "id": "shadows", "label": "Shadows",
+      "group": "Graphics details",
+      "help": "Off removes the shadows of characters and the world.",
+      "choices": [
+        { "label": "Original", "set": { "shadows": "original" } },
+        { "label": "Off", "set": { "shadows": "off" } }
+      ],
+      "defaults": { "shadows": "original" }
+    },
+    {
+      "id": "shadow_map_resolution", "label": "Shadow detail",
+      "group": "Graphics details",
+      "help": "High gives sharper shadow edges.",
+      "choices": [
+        { "label": "Original (1024 px)", "set": { "shadow_map_resolution": "original" } },
+        { "label": "High (2048 px)", "set": { "shadow_map_resolution": "2048" } }
+      ],
+      "defaults": { "shadow_map_resolution": "original" }
+    },
+    {
+      "id": "shadow_mask", "label": "Shadow mask",
+      "group": "Graphics details",
+      "help": "Full resolution keeps shadows from shimmering.",
+      "choices": [
+        { "label": "Original", "set": { "shadow_mask": "original" } },
+        { "label": "Full resolution", "set": { "shadow_mask": "full" } }
+      ],
+      "defaults": { "shadow_mask": "full" },
+      "advanced": true
+    },
+    {
+      "id": "cloud_shadows", "label": "Cloud shadows",
+      "group": "Graphics details",
+      "help": "Shadows of passing clouds on the ground.",
+      "choices": [
+        { "label": "Original", "set": { "cloud_shadows": "original" } },
+        { "label": "Off", "set": { "cloud_shadows": "off" } },
+        { "label": "On", "set": { "cloud_shadows": "on" } }
+      ],
+      "defaults": { "cloud_shadows": "original" },
+      "advanced": true
+    },
+    {
+      "id": "ambient_occlusion", "label": "Ambient occlusion",
+      "group": "Graphics details",
+      "help": "Soft shading where things meet. Classic is the per-frame kind, with no trails behind thin things.",
+      "choices": [
+        { "label": "Original", "set": { "ambient_occlusion": "original" } },
+        { "label": "Off", "set": { "ambient_occlusion": "off" } },
+        { "label": "On", "set": { "ambient_occlusion": "on" } },
+        { "label": "Classic", "set": { "ambient_occlusion": "classic" } }
+      ],
+      "defaults": { "ambient_occlusion": "original" }
+    },
+    {
+      "id": "reflections", "label": "Reflections",
+      "group": "Graphics details",
+      "help": "Screen-space reflections on water and shiny floors.",
+      "choices": [
+        { "label": "Original", "set": { "reflections": "original" } },
+        { "label": "Off", "set": { "reflections": "off" } },
+        { "label": "On", "set": { "reflections": "on" } }
+      ],
+      "defaults": { "reflections": "original" }
+    },
+    {
+      "id": "bloom", "label": "Bloom",
+      "group": "Graphics details",
+      "help": "The glow around bright lights.",
+      "choices": [
+        { "label": "Original", "set": { "bloom": "original" } },
+        { "label": "Off", "set": { "bloom": "off" } },
+        { "label": "Enhanced", "set": { "bloom": "enhanced" } }
+      ],
+      "defaults": { "bloom": "original" }
+    },
+    {
+      "id": "godrays", "label": "God rays",
+      "group": "Graphics details",
+      "help": "Rays of light from the sun.",
+      "choices": [
+        { "label": "Original", "set": { "godrays": "original" } },
+        { "label": "Off", "set": { "godrays": "off" } },
+        { "label": "On", "set": { "godrays": "on" } }
+      ],
+      "defaults": { "godrays": "original" },
+      "advanced": true
+    },
+    {
+      "id": "light_shafts", "label": "Light shafts",
+      "group": "Graphics details",
+      "help": "Beams of light through gaps and windows.",
+      "choices": [
+        { "label": "Original", "set": { "light_shafts": "original" } },
+        { "label": "Off", "set": { "light_shafts": "off" } },
+        { "label": "On", "set": { "light_shafts": "on" } }
+      ],
+      "defaults": { "light_shafts": "original" },
+      "advanced": true
+    },
+    {
+      "id": "motion_blur", "label": "Motion blur",
+      "group": "Graphics details",
+      "help": "Blur when the camera turns quickly.",
+      "choices": [
+        { "label": "Original", "set": { "motion_blur": "original" } },
+        { "label": "Off", "set": { "motion_blur": "off" } },
+        { "label": "On", "set": { "motion_blur": "on" } }
+      ],
+      "defaults": { "motion_blur": "off" }
+    },
+    {
+      "id": "fur_blur", "label": "Fur blur",
+      "group": "Graphics details",
+      "help": "The soft blur on hair and fur.",
+      "choices": [
+        { "label": "Original", "set": { "fur_blur": "original" } },
+        { "label": "Off", "set": { "fur_blur": "off" } },
+        { "label": "On", "set": { "fur_blur": "on" } }
+      ],
+      "defaults": { "fur_blur": "original" },
+      "advanced": true
+    },
+    {
+      "id": "hdr", "label": "HDR",
+      "group": "HDR",
+      "help": "HDR output for an HDR screen. Turn HDR on in your system first; with HDR off there, the game stays in SDR.",
+      "choices": [
+        { "label": "Off", "set": { "hdr_enabled": "0" } },
+        { "label": "On", "set": { "hdr_enabled": "1" } }
+      ],
+      "defaults": { "hdr_enabled": "0" }
+    },
+    {
+      "id": "hdr_tonemapper", "label": "HDR tone mapper",
+      "group": "HDR",
+      "help": "How bright scenes are fitted to your screen.",
+      "choices": [
+        { "label": "Neutwo", "set": { "hdr_tonemapper": "0" } },
+        { "label": "PsychoV35", "set": { "hdr_tonemapper": "1" } }
+      ],
+      "defaults": { "hdr_tonemapper": "1" },
+      "when": { "hdr_enabled": "1" },
+      "advanced": true
+    },
+    {
+      "id": "hdr_peak_nits", "label": "Maximum brightness",
+      "group": "HDR",
+      "help": "Your screen's peak brightness, in nits.",
+      "slider": { "key": "hdr_peak_nits", "min": 400, "max": 4000, "step": 50, "format": "%d" },
+      "defaults": { "hdr_peak_nits": "1000" },
+      "when": { "hdr_enabled": "1" }
+    },
+    {
+      "id": "hdr_paper_white_nits", "label": "Paper white",
+      "group": "HDR",
+      "help": "How bright white looks in the scene, in nits.",
+      "slider": { "key": "hdr_paper_white_nits", "min": 80, "max": 500, "step": 10, "format": "%d" },
+      "defaults": { "hdr_paper_white_nits": "350" },
+      "when": { "hdr_enabled": "1" }
+    },
+    {
+      "id": "hdr_ui_nits", "label": "Menu brightness",
+      "group": "HDR",
+      "help": "How bright the menus and HUD are, in nits.",
+      "slider": { "key": "hdr_ui_nits", "min": 80, "max": 500, "step": 10, "format": "%d" },
+      "defaults": { "hdr_ui_nits": "250" },
+      "when": { "hdr_enabled": "1" }
+    },
+    {
+      "id": "hdr_gamma_percent", "label": "HDR gamma",
+      "group": "HDR",
+      "help": "Above 100 darkens the midtones. Black and white stay the same.",
+      "slider": { "key": "hdr_gamma_percent", "min": 50, "max": 200, "step": 5, "format": "%d" },
+      "defaults": { "hdr_gamma_percent": "120" },
+      "when": { "hdr_enabled": "1" },
+      "advanced": true
+    },
+    {
+      "id": "hdr_saturation_percent", "label": "HDR saturation",
+      "group": "HDR",
+      "help": "Colour strength. 100 is unchanged.",
+      "slider": { "key": "hdr_saturation_percent", "min": 0, "max": 200, "step": 5, "format": "%d" },
+      "defaults": { "hdr_saturation_percent": "100" },
+      "when": { "hdr_enabled": "1" },
+      "advanced": true
+    },
+    {
+      "id": "hdr_visions_paper_white", "label": "Visions at paper white",
+      "group": "HDR",
+      "help": "Shows Shulk's visions at the paper white brightness.",
+      "choices": [
+        { "label": "Off", "set": { "hdr_visions_paper_white": "0" } },
+        { "label": "On", "set": { "hdr_visions_paper_white": "1" } }
+      ],
+      "defaults": { "hdr_visions_paper_white": "0" },
+      "when": { "hdr_enabled": "1" },
+      "advanced": true
+    },
+    {
+      "id": "fps_overlay", "label": "Performance overlay",
+      "group": "Overlay",
+      "help": "Simple shows FPS and frame time. Detailed adds a frame-time graph, lows, GPU and CPU load and memory.",
+      "choices": [
+        { "label": "Off", "set": { "fps_overlay": "0" } },
+        { "label": "Simple", "set": { "fps_overlay": "1", "fps_overlay_style": "simple" } },
+        { "label": "Detailed", "set": { "fps_overlay": "1", "fps_overlay_style": "detailed" } }
+      ],
+      "defaults": { "fps_overlay": "1", "fps_overlay_style": "detailed" }
+    },
+    {
+      "id": "fps_overlay_position", "label": "Overlay position",
+      "group": "Overlay",
+      "help": "The corner the performance overlay sits in.",
+      "choices": [
+        { "label": "Top left", "set": { "fps_overlay_position": "top-left" } },
+        { "label": "Top right", "set": { "fps_overlay_position": "top-right" } },
+        { "label": "Bottom left", "set": { "fps_overlay_position": "bottom-left" } },
+        { "label": "Bottom right", "set": { "fps_overlay_position": "bottom-right" } }
+      ],
+      "defaults": { "fps_overlay_position": "top-left" },
+      "when": { "fps_overlay": "1" }
+    },
+    {
+      "id": "fps_overlay_scale", "label": "Overlay size",
+      "group": "Overlay",
+      "help": "The size of the performance overlay, in percent.",
+      "slider": { "key": "fps_overlay_scale", "min": 50, "max": 150, "step": 10, "format": "%d" },
+      "defaults": { "fps_overlay_scale": "100" },
+      "when": { "fps_overlay": "1" }
+    },
+    {
+      "id": "show_fps", "label": "FPS in the title bar",
+      "group": "Overlay",
+      "help": "The frame rate in the window's title, in Windowed mode.",
+      "choices": [
+        { "label": "Off", "set": { "show_fps": "0" } },
+        { "label": "On", "set": { "show_fps": "1" } }
+      ],
+      "defaults": { "show_fps": "0" },
+      "when": { "fullscreen": "0" }
+    },
+    {
+      "id": "volume", "label": "Volume",
+      "group": "Audio and language",
+      "help": "The game's volume, in percent. Above 100 makes it louder than the original.",
+      "slider": { "key": "volume", "min": 0, "max": 200, "step": 5, "format": "%d" },
+      "defaults": { "volume": "100" }
     },
     {
       "id": "audio_channels", "label": "Audio output",
+      "group": "Audio and language",
       "help": "Auto uses 5.1 surround on 5.1/7.1 devices and stereo otherwise. Stereo forces 2.0 downmix. 5.1 forces 6-channel output.",
       "choices": [
         { "label": "Auto (5.1 if supported)", "set": { "audio_channels": "auto" } },
@@ -213,19 +782,28 @@
       "defaults": { "audio_channels": "auto" }
     },
     {
-      "id": "button_icons", "label": "Button prompts",
-      "help": "Auto matches your controller. Xbox and PlayStation prompts need their button packs in the mods folder; without them the game shows Switch buttons.",
+      "id": "mute_unfocused", "label": "Mute in the background",
+      "group": "Audio and language",
+      "help": "Silences the game while its window is not in front.",
       "choices": [
-        { "label": "Auto", "set": { "button_icons": "auto" } },
-        { "label": "Switch", "set": { "button_icons": "switch", "mod_icons_xbox": "0", "mod_icons_playstation": "0", "mod_icons_keyboard": "0" } },
-        { "label": "Xbox", "set": { "button_icons": "xbox", "mod_icons_xbox": "1", "mod_icons_playstation": "0", "mod_icons_keyboard": "0" } },
-        { "label": "PlayStation", "set": { "button_icons": "playstation", "mod_icons_xbox": "0", "mod_icons_playstation": "1", "mod_icons_keyboard": "0" } },
-        { "label": "Keyboard", "set": { "button_icons": "keyboard", "mod_icons_xbox": "0", "mod_icons_playstation": "0", "mod_icons_keyboard": "1" } }
+        { "label": "Off", "set": { "mute_unfocused": "0" } },
+        { "label": "On", "set": { "mute_unfocused": "1" } }
       ],
-      "defaults": { "button_icons": "auto" }
+      "defaults": { "mute_unfocused": "0" }
+    },
+    {
+      "id": "movie_audio", "label": "Sound in videos",
+      "group": "Audio and language",
+      "help": "The sound of the pre-rendered videos.",
+      "choices": [
+        { "label": "On", "set": { "movie_audio": "1" } },
+        { "label": "Off", "set": { "movie_audio": "0" } }
+      ],
+      "defaults": { "movie_audio": "1" }
     },
     {
       "id": "language", "label": "Game language",
+      "group": "Audio and language",
       "help": "The language of the game's text and voices. Auto uses English.",
       "choices": [
         { "label": "Auto", "set": { "language": "auto" } },
@@ -243,6 +821,369 @@
         { "label": "Chinese (Traditional)", "set": { "language": "zh-Hant" } }
       ],
       "defaults": { "language": "auto" }
+    },
+    {
+      "id": "button_icons", "label": "Button prompts",
+      "group": "Controls",
+      "help": "Auto matches your controller. Xbox and PlayStation prompts need their button packs in the mods folder; without them the game shows Switch buttons.",
+      "choices": [
+        { "label": "Auto", "set": { "button_icons": "auto" } },
+        {
+          "label": "Switch",
+          "set": { "button_icons": "switch", "mod_icons_xbox": "0", "mod_icons_playstation": "0", "mod_icons_keyboard": "0" }
+        },
+        {
+          "label": "Xbox",
+          "set": { "button_icons": "xbox", "mod_icons_xbox": "1", "mod_icons_playstation": "0", "mod_icons_keyboard": "0" }
+        },
+        {
+          "label": "PlayStation",
+          "set": {
+            "button_icons": "playstation",
+            "mod_icons_xbox": "0",
+            "mod_icons_playstation": "1",
+            "mod_icons_keyboard": "0"
+          }
+        },
+        {
+          "label": "Keyboard",
+          "set": { "button_icons": "keyboard", "mod_icons_xbox": "0", "mod_icons_playstation": "0", "mod_icons_keyboard": "1" }
+        }
+      ],
+      "defaults": { "button_icons": "auto" }
+    },
+    {
+      "id": "rumble", "label": "Vibration",
+      "group": "Controls",
+      "help": "Controller rumble when the game asks for it, in battle for example.",
+      "choices": [
+        { "label": "On", "set": { "rumble": "1" } },
+        { "label": "Off", "set": { "rumble": "0" } }
+      ],
+      "defaults": { "rumble": "1" }
+    },
+    {
+      "id": "stick_deadzone", "label": "Stick dead zone",
+      "group": "Controls",
+      "help": "For a controller with drift: this much of the stick counts as centred, in percent. 0 keeps the game's own.",
+      "slider": { "key": "stick_deadzone", "min": 0, "max": 30, "step": 1, "format": "%d" },
+      "defaults": { "stick_deadzone": "0" }
+    },
+    {
+      "id": "menu_pad_combo", "label": "Start + Select opens the menu",
+      "group": "Controls",
+      "help": "Opens Monado's options menu (F1) from the controller.",
+      "choices": [
+        { "label": "On", "set": { "menu_pad_combo": "1" } },
+        { "label": "Off", "set": { "menu_pad_combo": "0" } }
+      ],
+      "defaults": { "menu_pad_combo": "1" }
+    },
+    {
+      "id": "mouse_look", "label": "Mouse camera",
+      "group": "Controls",
+      "help": "Always moves the camera with the mouse and hides the cursor in the game.",
+      "choices": [
+        { "label": "Off", "set": { "mouse_look": "0" } },
+        { "label": "Hold right button", "set": { "mouse_look": "1" } },
+        { "label": "Always", "set": { "mouse_look": "2" } }
+      ],
+      "defaults": { "mouse_look": "1" }
+    },
+    {
+      "id": "mouse_sens", "label": "Mouse sensitivity",
+      "group": "Controls",
+      "help": "How fast the mouse turns the camera.",
+      "slider": { "key": "mouse_sens", "min": 1, "max": 100, "step": 1, "format": "%d" },
+      "defaults": { "mouse_sens": "50" }
+    },
+    {
+      "id": "mouse_invert", "label": "Invert mouse Y",
+      "group": "Controls",
+      "help": "Moving the mouse up looks down.",
+      "choices": [
+        { "label": "Off", "set": { "mouse_invert": "0" } },
+        { "label": "On", "set": { "mouse_invert": "1" } }
+      ],
+      "defaults": { "mouse_invert": "0" }
+    },
+    {
+      "id": "keys", "label": "Keyboard & mouse",
+      "group": "Controls",
+      "help": "Up to two keys or mouse buttons per action. The controller buttons are set in the game's F1 menu.",
+      "bindings": {
+        "separator": "|",
+        "max": 2,
+        "actions": [
+          { "label": "A (talk, use)", "key": "bind_keys_a" },
+          { "label": "B (jump, back)", "key": "bind_keys_b" },
+          { "label": "X (menu)", "key": "bind_keys_x" },
+          { "label": "Y (map)", "key": "bind_keys_y" },
+          { "label": "Left stick press", "key": "bind_keys_lstick" },
+          { "label": "Right stick press (camera reset)", "key": "bind_keys_rstick" },
+          { "label": "L (targets)", "key": "bind_keys_l" },
+          { "label": "R (targets)", "key": "bind_keys_r" },
+          { "label": "ZL", "key": "bind_keys_zl" },
+          { "label": "ZR", "key": "bind_keys_zr" },
+          { "label": "Plus", "key": "bind_keys_plus" },
+          { "label": "Minus", "key": "bind_keys_minus" },
+          { "label": "D-pad left", "key": "bind_keys_left" },
+          { "label": "D-pad up", "key": "bind_keys_up" },
+          { "label": "D-pad right", "key": "bind_keys_right" },
+          { "label": "D-pad down", "key": "bind_keys_down" },
+          { "label": "Move forward", "key": "bind_keys_ls_up" },
+          { "label": "Move back", "key": "bind_keys_ls_down" },
+          { "label": "Move left", "key": "bind_keys_ls_left" },
+          { "label": "Move right", "key": "bind_keys_ls_right" },
+          { "label": "Camera up", "key": "bind_keys_rs_up" },
+          { "label": "Camera down", "key": "bind_keys_rs_down" },
+          { "label": "Camera left", "key": "bind_keys_rs_left" },
+          { "label": "Camera right", "key": "bind_keys_rs_right" },
+          { "label": "Art 1", "key": "bind_keys_art1" },
+          { "label": "Art 2", "key": "bind_keys_art2" },
+          { "label": "Art 3", "key": "bind_keys_art3" },
+          { "label": "Art 4", "key": "bind_keys_art4" },
+          { "label": "Art 5", "key": "bind_keys_art5" },
+          { "label": "Art 6", "key": "bind_keys_art6" },
+          { "label": "Art 7", "key": "bind_keys_art7" },
+          { "label": "Art 8", "key": "bind_keys_art8" },
+          { "label": "Talent art", "key": "bind_keys_talent" },
+          { "label": "Party member above", "key": "bind_keys_party_up" },
+          { "label": "Party member below", "key": "bind_keys_party_down" }
+        ]
+      },
+      "defaults": {
+        "bind_keys_a": "F|Return",
+        "bind_keys_b": "Space|Backspace",
+        "bind_keys_x": "I",
+        "bind_keys_y": "M",
+        "bind_keys_lstick": "Left Shift",
+        "bind_keys_rstick": "Mouse Middle|Keypad 0",
+        "bind_keys_l": "Q",
+        "bind_keys_r": "E|Tab",
+        "bind_keys_zl": "C",
+        "bind_keys_zr": "V",
+        "bind_keys_plus": "Escape",
+        "bind_keys_minus": "J",
+        "bind_keys_left": "Left",
+        "bind_keys_up": "Up|R",
+        "bind_keys_right": "Right",
+        "bind_keys_down": "Down|G",
+        "bind_keys_ls_up": "W",
+        "bind_keys_ls_down": "S",
+        "bind_keys_ls_left": "A",
+        "bind_keys_ls_right": "D",
+        "bind_keys_rs_up": "Keypad 8",
+        "bind_keys_rs_down": "Keypad 5",
+        "bind_keys_rs_left": "Keypad 4",
+        "bind_keys_rs_right": "Keypad 6",
+        "bind_keys_art1": "1",
+        "bind_keys_art2": "2",
+        "bind_keys_art3": "3",
+        "bind_keys_art4": "4",
+        "bind_keys_art5": "5",
+        "bind_keys_art6": "6",
+        "bind_keys_art7": "7",
+        "bind_keys_art8": "8",
+        "bind_keys_talent": "T",
+        "bind_keys_party_up": "Z",
+        "bind_keys_party_down": "X"
+      }
+    },
+    {
+      "id": "run_speed", "label": "Run speed",
+      "group": "Gameplay",
+      "help": "Speeds up the character you control, in battle too. Animations keep their pace.",
+      "choices": [
+        { "label": "Normal", "set": { "run_speed": "1.00" } },
+        { "label": "Fast (1.5x)", "set": { "run_speed": "1.50" } },
+        { "label": "Very fast (2x)", "set": { "run_speed": "2.00" } }
+      ],
+      "defaults": { "run_speed": "1.00" }
+    },
+    {
+      "id": "party_switch", "label": "Switch party leader",
+      "group": "Gameplay",
+      "help": "Hold L2 and press L1 or R1 to take control of another party member, as in Xenoblade 3.",
+      "choices": [
+        { "label": "Off", "set": { "party_switch": "0" } },
+        { "label": "On", "set": { "party_switch": "1" } }
+      ],
+      "defaults": { "party_switch": "0" }
+    },
+    {
+      "id": "quickstep_slot", "label": "Quick Step gem slot",
+      "group": "Gameplay",
+      "help": "Every character gets an extra slot for a Quick Step gem, saved with each save file.",
+      "choices": [
+        { "label": "Off", "set": { "quickstep_slot": "0" } },
+        { "label": "On", "set": { "quickstep_slot": "1" } }
+      ],
+      "defaults": { "quickstep_slot": "0" }
+    },
+    {
+      "id": "save_slots_99", "label": "99 save slots",
+      "group": "Gameplay",
+      "help": "Up to 99 manual saves instead of 3. Saves in slots 4 to 99 stay on disk when this is off.",
+      "choices": [
+        { "label": "On", "set": { "save_slots_99": "1" } },
+        { "label": "Off", "set": { "save_slots_99": "0" } }
+      ],
+      "defaults": { "save_slots_99": "1" }
+    },
+    {
+      "id": "cheat_damage_dealt", "label": "Damage dealt",
+      "group": "Cheats",
+      "help": "Multiplies the party's damage. Achievements earned with it on count as Casual.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_damage_dealt": "0" } },
+        { "label": "0.5x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "50" } },
+        { "label": "1.5x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "150" } },
+        { "label": "2x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "200" } },
+        { "label": "3x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "300" } },
+        { "label": "5x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "500" } },
+        { "label": "10x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "1000" } }
+      ],
+      "defaults": { "cheat_damage_dealt": "0", "cheat_damage_dealt_percent": "100" }
+    },
+    {
+      "id": "cheat_damage_received", "label": "Damage received",
+      "group": "Cheats",
+      "help": "Multiplies the damage the party takes. 0x takes none. Achievements earned with it on count as Casual.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_damage_received": "0" } },
+        { "label": "0x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "0" } },
+        { "label": "0.25x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "25" } },
+        { "label": "0.5x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "50" } },
+        { "label": "1.5x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "150" } },
+        { "label": "2x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "200" } },
+        { "label": "3x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "300" } }
+      ],
+      "defaults": { "cheat_damage_received": "0", "cheat_damage_received_percent": "100" }
+    },
+    {
+      "id": "cheat_enemy_health", "label": "Enemy health",
+      "group": "Cheats",
+      "help": "Multiplies enemies' health. Achievements earned with it on count as Casual.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_enemy_health": "0" } },
+        { "label": "0.1x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "10" } },
+        { "label": "0.25x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "25" } },
+        { "label": "0.5x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "50" } },
+        { "label": "1.5x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "150" } },
+        { "label": "2x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "200" } },
+        { "label": "3x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "300" } }
+      ],
+      "defaults": { "cheat_enemy_health": "0", "cheat_enemy_health_percent": "100" }
+    },
+    {
+      "id": "cheat_exp", "label": "EXP gained",
+      "group": "Cheats",
+      "help": "Multiplies the EXP the party earns. Achievements earned with it on count as Casual.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_exp": "0" } },
+        { "label": "1.5x", "set": { "cheat_exp": "1", "cheat_exp_percent": "150" } },
+        { "label": "2x", "set": { "cheat_exp": "1", "cheat_exp_percent": "200" } },
+        { "label": "3x", "set": { "cheat_exp": "1", "cheat_exp_percent": "300" } },
+        { "label": "5x", "set": { "cheat_exp": "1", "cheat_exp_percent": "500" } },
+        { "label": "10x", "set": { "cheat_exp": "1", "cheat_exp_percent": "1000" } }
+      ],
+      "defaults": { "cheat_exp": "0", "cheat_exp_percent": "100" }
+    },
+    {
+      "id": "cheat_ap", "label": "AP gained",
+      "group": "Cheats",
+      "help": "Multiplies the AP the party earns. Achievements earned with it on count as Casual.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_ap": "0" } },
+        { "label": "1.5x", "set": { "cheat_ap": "1", "cheat_ap_percent": "150" } },
+        { "label": "2x", "set": { "cheat_ap": "1", "cheat_ap_percent": "200" } },
+        { "label": "3x", "set": { "cheat_ap": "1", "cheat_ap_percent": "300" } },
+        { "label": "5x", "set": { "cheat_ap": "1", "cheat_ap_percent": "500" } },
+        { "label": "10x", "set": { "cheat_ap": "1", "cheat_ap_percent": "1000" } }
+      ],
+      "defaults": { "cheat_ap": "0", "cheat_ap_percent": "100" }
+    },
+    {
+      "id": "cheat_sp", "label": "SP gained",
+      "group": "Cheats",
+      "help": "Multiplies the SP the party earns. Achievements earned with it on count as Casual.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_sp": "0" } },
+        { "label": "1.5x", "set": { "cheat_sp": "1", "cheat_sp_percent": "150" } },
+        { "label": "2x", "set": { "cheat_sp": "1", "cheat_sp_percent": "200" } },
+        { "label": "3x", "set": { "cheat_sp": "1", "cheat_sp_percent": "300" } },
+        { "label": "5x", "set": { "cheat_sp": "1", "cheat_sp_percent": "500" } },
+        { "label": "10x", "set": { "cheat_sp": "1", "cheat_sp_percent": "1000" } }
+      ],
+      "defaults": { "cheat_sp": "0", "cheat_sp_percent": "100" }
+    },
+    {
+      "id": "cheat_gold", "label": "Gold gained",
+      "group": "Cheats",
+      "help": "Multiplies the gold the party earns. Achievements earned with it on count as Casual.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_gold": "0" } },
+        { "label": "1.5x", "set": { "cheat_gold": "1", "cheat_gold_percent": "150" } },
+        { "label": "2x", "set": { "cheat_gold": "1", "cheat_gold_percent": "200" } },
+        { "label": "3x", "set": { "cheat_gold": "1", "cheat_gold_percent": "300" } },
+        { "label": "5x", "set": { "cheat_gold": "1", "cheat_gold_percent": "500" } },
+        { "label": "10x", "set": { "cheat_gold": "1", "cheat_gold_percent": "1000" } }
+      ],
+      "defaults": { "cheat_gold": "0", "cheat_gold_percent": "100" }
+    },
+    {
+      "id": "cheat_no_fall_damage", "label": "No fall damage",
+      "group": "Cheats",
+      "help": "Falls from any height do no damage. Achievements earned with it on count as Casual.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_no_fall_damage": "0" } },
+        { "label": "On", "set": { "cheat_no_fall_damage": "1" } }
+      ],
+      "defaults": { "cheat_no_fall_damage": "0" }
+    },
+    {
+      "id": "cheat_high_jump", "label": "High jump",
+      "group": "Cheats",
+      "help": "Jumps go 8 times as high. Achievements earned with it on count as Casual.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_high_jump": "0" } },
+        { "label": "On", "set": { "cheat_high_jump": "1" } }
+      ],
+      "defaults": { "cheat_high_jump": "0" }
+    },
+    {
+      "id": "camera_follow_jump", "label": "Camera follows jumps",
+      "group": "Cheats",
+      "help": "The camera rises with your jumps, so a high jump stays in view.",
+      "choices": [
+        { "label": "Off", "set": { "camera_follow_jump": "0" } },
+        { "label": "On", "set": { "camera_follow_jump": "1" } }
+      ],
+      "defaults": { "camera_follow_jump": "0" }
+    },
+    {
+      "id": "occlusion", "label": "Occlusion culling",
+      "group": "Troubleshooting",
+      "help": "Turn it off if the ground or objects vanish with your graphics card or driver.",
+      "choices": [
+        { "label": "Auto (on)", "set": { "occlusion": "auto" } },
+        { "label": "Off", "set": { "occlusion": "off" } },
+        { "label": "On", "set": { "occlusion": "on" } }
+      ],
+      "defaults": { "occlusion": "auto" }
+    },
+    {
+      "id": "vulkan_api", "label": "Vulkan version",
+      "group": "Troubleshooting",
+      "help": "Auto uses the newest your driver supports. Pick an older one if a driver update broke the game.",
+      "choices": [
+        { "label": "Auto", "set": { "vulkan_api": "auto" } },
+        { "label": "1.2", "set": { "vulkan_api": "1.2" } },
+        { "label": "1.3", "set": { "vulkan_api": "1.3" } },
+        { "label": "1.4", "set": { "vulkan_api": "1.4" } }
+      ],
+      "defaults": { "vulkan_api": "auto" }
     }
   ],
   "exit_codes": {

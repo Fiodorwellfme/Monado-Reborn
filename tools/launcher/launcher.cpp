@@ -37,6 +37,7 @@
 #include "../../runtime/graphics_options.h"
 #include "../../runtime/audio_options.h"  // [XCDE] audio output channel policy (auto / stereo / 5.1)
 #include "../../runtime/hotkeys.h"        // [XCDE] customizable overlay / party / screenshot / HUD hotkeys
+#include "../../runtime/key_names.h"      // [XCDE] RecompLauncher's key names (bind_keys_ lines)
 #include "update_check.h"  // GitHub #119
 
 // [XCDE] T275: the launcher does not link runtime/log.c; the shared settings code (graphics_options.h) logs through it.
@@ -215,7 +216,32 @@ static const char *key_ini_name(int k) { return k > MOUSE_BASE && k < MOUSE_END 
 static const char *key_ui_name(int k) { return k > MOUSE_BASE && k < MOUSE_END ? T(k_mouse_ui[k - MOUSE_BASE]) : k ? SDL_GetScancodeName((SDL_Scancode)k) : T("(ninguna)"); }
 static int key_from_ini(const char *v) {
     for (int i = 1; i < 8; i++) if (!strcmp(v, k_mouse_ini[i])) return MOUSE_BASE + i;
-    return strcmp(v, "none") ? SDL_GetScancodeFromName(v) : SDL_SCANCODE_UNKNOWN;
+    if (!strcmp(v, "none")) return SDL_SCANCODE_UNKNOWN;
+    int sc = SDL_GetScancodeFromName(v);
+    const char *alias = sc ? nullptr : xcde_key_alias(v);  // [XCDE] RecompLauncher's name for it (key_names.h)
+    return alias ? key_from_ini(alias) : sc;
+}
+// [XCDE] bind_keys_<input> = "F|Return" (both keys on one line, RecompLauncher's form; runtime/hle/bindings.c has the
+// rules): false when a name can't be read or there are more than two keys, and the two-line form applies.
+static bool keys_from_ini(const char *v, int *k1, int *k2) {
+    int keys[2] = {0, 0}, n = 0;
+    std::string s(v);
+    size_t at = 0;
+    while (at <= s.size()) {
+        size_t bar = s.find('|', at);
+        if (bar == std::string::npos) bar = s.size();
+        std::string tok = s.substr(at, bar - at);
+        at = bar + 1;
+        size_t b = tok.find_first_not_of(" \t"), e = tok.find_last_not_of(" \t");
+        if (b == std::string::npos) continue;
+        tok = tok.substr(b, e - b + 1);
+        int k = key_from_ini(tok.c_str());
+        if ((!k && tok != "none") || n >= 2) return false;
+        if (k) keys[n++] = k;
+    }
+    *k1 = keys[0];
+    *k2 = keys[1];
+    return true;
 }
 
 // [XCDE] Environment variables for the game (Diagnostics tab): NAME=VALUE lines in xcde_env.ini, applied to the game
@@ -768,6 +794,7 @@ static void load() {
     FILE *f = xcde_utf8_fopen(path("xcde.ini").c_str(), "r");
     if (!f) return;
     int layout = 1;  // (bind_layout: an older file's keyboard lines are the old layout - the new defaults replace them)
+    bool joined[NACT] = {};  // (inputs set by a bind_keys_ line)
     char line[1200];
     while (fgets(line, sizeof line, f)) {
         char *eq = strchr(line, '=');
@@ -878,9 +905,12 @@ static void load() {
             int h = find(k_pad_ini, PADB_COUNT, v);
             if (h >= 0) g.pad[i] = h;
         } else if (!strncmp(k, "bind_key_", 9) && (i = find(k_ini, NACT, k + 9)) >= 0) {
-            g.key[i] = key_from_ini(v);
+            if (!joined[i]) g.key[i] = key_from_ini(v);
         } else if (!strncmp(k, "bind_key2_", 10) && (i = find(k_ini, NACT, k + 10)) >= 0) {
-            g.key2[i] = key_from_ini(v);
+            if (!joined[i]) g.key2[i] = key_from_ini(v);
+        } else if (!strncmp(k, "bind_keys_", 10) && (i = find(k_ini, NACT, k + 10)) >= 0) {
+            int k1, k2;  // (wins over the two-line form wherever it is: see keys_from_ini)
+            if (keys_from_ini(v, &k1, &k2)) g.key[i] = k1, g.key2[i] = k2, joined[i] = true;
         } else if (!strcmp(k, "bind_layout")) layout = atoi(v);
         else if (!strcmp(k, "mouse_look")) g.mouse_look = std::clamp(atoi(v), 0, 2);
         else if (!strcmp(k, "mouse_sens")) g.mouse_sens = std::clamp(atoi(v), 1, 100);
@@ -894,7 +924,7 @@ static void load() {
     }
     fclose(f);
     gfx_fold_effects_off(&g.graphics, &g.effects_off);  // [XCDE] the old effect checkboxes -> their Off choices
-    if (layout < 2) for (int i = 0; i < NACT; i++) g.key[i] = k_def_key[i], g.key2[i] = k_def_key2[i];
+    if (layout < 2) for (int i = 0; i < NACT; i++) if (!joined[i]) g.key[i] = k_def_key[i], g.key2[i] = k_def_key2[i];
 }
 
 static bool save() {
@@ -972,6 +1002,11 @@ static bool save() {
     for (int i = 0; i < NACT; i++) {
         fprintf(f, "bind_key_%s = %s\n", k_ini[i], key_ini_name(g.key[i]));
         fprintf(f, "bind_key2_%s = %s\n", k_ini[i], key_ini_name(g.key2[i]));
+    }
+    for (int i = 0; i < NACT; i++) {  // [XCDE] RecompLauncher's one-line form, after the two-line one (bindings.c)
+        const char *a = g.key[i] ? xcde_key_ini_safe(key_ini_name(g.key[i])) : "";
+        const char *b = g.key2[i] ? xcde_key_ini_safe(key_ini_name(g.key2[i])) : "";
+        fprintf(f, "bind_keys_%s = %s%s%s\n", k_ini[i], a, *a && *b ? "|" : "", b);
     }
     fprintf(f, "mouse_look = %d\nmouse_sens = %d\nmouse_invert = %d\n", g.mouse_look, g.mouse_sens, g.mouse_invert);
     fprintf(f, "stick_deadzone = %d\nrumble = %d\n", g.stick_deadzone, g.rumble);
