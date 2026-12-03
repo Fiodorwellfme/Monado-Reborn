@@ -567,8 +567,10 @@ static void perf_draw_detailed(float s, float k, int target, uint32_t win_w, uin
         if (perf_font_big) ImGui::PopFont();
         ImVec2 big = ImGui::GetItemRectSize();
         // the small labels sit on the big number's baseline
-        float baseline = top.y + (perf_font_big ? perf_font_big->Ascent : ImGui::GetFont()->Ascent) * k;
-        float small_top = baseline - ImGui::GetFont()->Ascent * k;
+        // (Ascent is in atlas pixels; FontGlobalScale maps them to the overlay's logical units)
+        const float units = k * ImGui::GetIO().FontGlobalScale;
+        float baseline = top.y + (perf_font_big ? perf_font_big->Ascent : ImGui::GetFont()->Ascent) * units;
+        float small_top = baseline - ImGui::GetFont()->Ascent * units;
         ImU32 dim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
         float x = top.x + big.x + 6 * s;
         dl->AddText(ImVec2(x, small_top), dim, "FPS");

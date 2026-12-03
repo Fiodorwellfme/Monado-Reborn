@@ -61,6 +61,7 @@ run_test test_translate_tex -std=gnu11 -w tests/native/test_translate_tex.c runt
 run_test test_translate_threads -std=gnu11 -w tests/native/test_translate_threads.c runtime/nvn/maxwell/translate.c -lpthread -lm
 run_test test_translate_xfb -std=gnu11 -w tests/native/test_translate_xfb.c runtime/nvn/maxwell/translate.c -lm
 run_test test_ui_scale -std=c11 -Wall -Wextra -Werror tests/native/test_ui_scale.c -lm
+run_test test_title_exit_model -std=c11 -Wall -Wextra -Werror tests/native/test_title_exit_model.c
 run_test test_window_size -std=c11 -Wall -Wextra -Werror tests/native/test_window_size.c
 run_test test_audio_options -std=c11 -Wall -Wextra -Werror tests/native/test_audio_options.c -lm
 run_test test_fps_limiter -std=c11 -Wall -Wextra -Werror tests/native/test_fps_limiter.c

@@ -8,7 +8,7 @@ const char *const g_language_names[N_LANGUAGES] = {"Auto", "Japanese", "English"
                                                    "Chinese", "Korean", "Dutch", "Portuguese", "Russian",
                                                    "Chinese (Simplified)", "Chinese (Traditional)"};
 int g_upscaler_auto_choice = UPSCALE_FSR1;
-Settings g_settings = {.fps_overlay = true, .upscaler_auto = true, .upscale_sharpness = -1.0f, .volume = 1.0f, .audio_channels = AUDIO_OUT_AUTO, .display_index = -1, .hotkey_menu = XCDE_KEY_F1, .menu_pad_combo = true, .hotkey_party = XCDE_KEY_F2, .hotkey_screenshot = XCDE_KEY_F12, .hotkey_hud = XCDE_KEY_F4, .movie_audio = true, .gpu_index = -1, .gpu_profile = GPU_PROFILE_AUTO,
+Settings g_settings = {.fps_overlay = true, .upscaler_auto = true, .upscale_sharpness = -1.0f, .volume = 1.0f, .bg_fps = 15, .audio_channels = AUDIO_OUT_AUTO, .display_index = -1, .hotkey_menu = XCDE_KEY_F1, .menu_pad_combo = true, .hotkey_party = XCDE_KEY_F2, .hotkey_screenshot = XCDE_KEY_F12, .hotkey_hud_config = XCDE_KEY_F3, .hotkey_hud = XCDE_KEY_F4, .movie_audio = true, .gpu_index = -1, .gpu_profile = GPU_PROFILE_AUTO,
                        .gpu_gpl = GPU_GPL_AUTO, .occlusion = OCCL_AUTO, .gpu_memory_budget = true, .input_rumble = true, .grass_lod = GRASS_DEFAULT, .save_slots_99 = true,
                        .graphics = {.value = {[GFX_SHADOW_MASK] = 1}}};
 

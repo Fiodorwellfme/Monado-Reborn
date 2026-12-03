@@ -17,20 +17,23 @@ typedef union SDL_Event SDL_Event;
 bool menu_handle_event(const SDL_Event *e);
 bool menu_is_open(void);
 bool menu_hud_preview_active(void);
+// Render thread: while a setting that changes the picture is hovered or adjusted, the Options overlay turns
+// see-through and the presentation draws the game sharp behind it.
+bool menu_options_scene_preview(void);
+// Any thread: open the Options overlay (the game's own System menu row, runtime/hle/system_exit.c).
+void menu_open_request(void);
 // Local HUD debugging. The renderer consumes requests at a native frame boundary.
 bool menu_hud_debug_begin(void);
 bool menu_hud_debug_active(void);
 bool menu_hud_debug_advance(uint64_t now_ns, bool *capture);
 
-int menu_hud_preview_scale(void);
+float menu_hud_preview_scale(void);
 uint32_t menu_hud_preview_disabled(void);
 void menu_hud_preview_hit(uint64_t frame, unsigned group, const float box[4]);
 void menu_hud_preview_present(uint64_t frame, float x, float y, float w, float h,
                               const float crop[4], bool flip, bool visible);
 // Main thread: apply window requests (fullscreen) made from the menu.
 void menu_apply_window_requests(void *sdl_window);
-// Open it like F1 does (the controller: Start + Select, GitHub #22): same thread that runs the event loop.
-void menu_open_request(void);
 // Brief fading toast banner (screenshots, HUD toggle, etc.), safe to call from any thread.
 void menu_toast(const char *msg);
 // T258: renderer thread, once per native game frame (not repeated presents / generated frames).
@@ -43,6 +46,7 @@ void menu_frame_info(uint32_t image_w, uint32_t image_h);
 void menu_render(id<MTLDevice> dev, id<MTLCommandBuffer> cb, id<MTLTexture> target);
 #elif !defined(__APPLE__)
 // Render thread, inside the window image's rendering (Vulkan command buffer cmd).
+void menu_preload_skin(void);
 void menu_render(void *cmd, uint32_t target_w, uint32_t target_h);
 #endif
 

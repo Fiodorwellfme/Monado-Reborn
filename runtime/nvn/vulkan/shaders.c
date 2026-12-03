@@ -537,6 +537,23 @@ VkDescriptorSetLayout vk_set_layout(const VkBindingInfo *b, int n, uint32_t set,
     "  float d = ((float(bayer[p.y*4+p.x])+0.5)/16.0-0.5)/1023.0;\n" \
     "  return clamp(code+vec3(d),0.0,1.0);\n" \
     "}\n"
+// Host menu backdrop. The ordinary presentation path retains a single texture lookup.
+#define PRESENT_SAMPLE_GLSL \
+    "layout(push_constant) uniform PresentParams { layout(offset = 32) float nits; float gamma; float blur; } pc;\n" \
+    "vec3 present_sample() {\n" \
+    "  vec3 c = texture(t,uv).rgb;\n" \
+    "  if (pc.blur <= 0.0) return c;\n" \
+    "  vec2 step_uv = vec2(pc.blur * float(textureSize(t,0).y) / float(textureSize(t,0).x), pc.blur);\n" \
+    "  c *= 4.0;\n" \
+    "  for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {\n" \
+    "    if (x != 0 || y != 0) {\n" \
+    "      float weight = (x == 0 || y == 0) ? 2.0 : 1.0;\n" \
+    "      c += weight * texture(t, clamp(uv + vec2(x,y)*step_uv, vec2(0), vec2(1))).rgb;\n" \
+    "    }\n" \
+    "  }\n" \
+    "  return c * (0.78 / 16.0);\n" \
+    "}\n"
+
 static const char *builtin_src(const char *name, int *stage) {
     if (!strcmp(name, "present.vert")) {
         *stage = STAGE_VERTEX;
@@ -557,24 +574,25 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(set = 0, binding = 0) uniform sampler2D t;\n"
                "layout(location = 0) in vec2 uv;\n"
                "layout(location = 0) out vec4 o;\n"
-               "void main() { o = vec4(texture(t, uv).rgb, 1.0); }\n";
+               PRESENT_SAMPLE_GLSL
+               "void main() { o = vec4(present_sample(), 1.0); }\n";
     }
     if (!strcmp(name, "present_hdr.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
                "layout(set = 0, binding = 0) uniform sampler2D t;\n"
-               "layout(push_constant) uniform PresentWhite { layout(offset = 32) float nits; float gamma; } white;\n"
                "layout(location = 0) in vec2 uv;\n"
                "layout(location = 0) out vec4 o;\n"
+               PRESENT_SAMPLE_GLSL
                "vec3 srgb_to_linear(vec3 c) { return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045))); }\n"
                "vec3 pq(vec3 nits) { const float m1=0.1593017578125, m2=78.84375, c1=0.8359375, c2=18.8515625, c3=18.6875; vec3 p=pow(clamp(nits/10000.0,0.0,1.0),vec3(m1)); return pow((c1+c2*p)/(1.0+c3*p),vec3(m2)); }\n"
                HDR_PQ_DITHER_GLSL
                "const mat3 to2020=mat3(0.6274040,0.0690970,0.0163916, 0.3292820,0.9195400,0.0880132, 0.0433136,0.0113612,0.8955950);\n"
                HDR_UI_GAMMA_GLSL
                "void main() {\n"
-               "vec3 s=clamp(texture(t,uv).rgb,0.0,1.0); vec3 l=srgb_to_linear(s);\n"
-               "vec3 b=to2020*ui_gamma(l,white.gamma);\n"
-               "o=vec4(dither_pq(pq(max(b,vec3(0.0))*white.nits)),1.0); }\n";
+               "vec3 s=clamp(present_sample(),0.0,1.0); vec3 l=srgb_to_linear(s);\n"
+               "vec3 b=to2020*ui_gamma(l,pc.gamma);\n"
+               "o=vec4(dither_pq(pq(max(b,vec3(0.0))*pc.nits)),1.0); }\n";
     }
     if (!strcmp(name, "present_pq.frag")) {
         *stage = STAGE_FRAGMENT;
@@ -584,8 +602,9 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(set = 0, binding = 0) uniform sampler2D t;\n"
                "layout(location = 0) in vec2 uv;\n"
                "layout(location = 0) out vec4 o;\n"
+               PRESENT_SAMPLE_GLSL
                HDR_PQ_DITHER_GLSL
-               "void main() { o = vec4(dither_pq(texture(t, uv).rgb), 1.0); }\n";
+               "void main() { o = vec4(dither_pq(present_sample()), 1.0); }\n";
     }
     if (!strcmp(name, "hdr_restore.frag")) {
         *stage = STAGE_FRAGMENT;

@@ -23,6 +23,8 @@
 void vk_watch(VkImage dst, const char *site);
 uint64_t renderer_present_count(void);
 
+#include "../../ui/overlay_layout.h"
+
 static VkPipelineLayout present_layout;
 static VkDescriptorSetLayout present_set_layout;
 
@@ -37,7 +39,7 @@ static VkPipeline present_pipeline(VkFormat fmt, bool hdr, bool scene_test) {
         VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &present_set_layout));
         VkPushConstantRange ranges[] = {
             {VK_SHADER_STAGE_VERTEX_BIT, 0, 32},
-            {VK_SHADER_STAGE_FRAGMENT_BIT, 32, 2 * sizeof(float)},
+            {VK_SHADER_STAGE_FRAGMENT_BIT, 32, 3 * sizeof(float)},
         };
         VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                          .pSetLayouts = &present_set_layout, .pushConstantRangeCount = 2, .pPushConstantRanges = ranges};
@@ -859,10 +861,53 @@ void vk_hdr_note_frontend(TexBackend *target) {
 }
 
 static bool rp_scene_pq;
-static float rp_sdr_map[2];
-static VkImageView rp_src;  // (vk_present_redraw) the last final image and its placement
+static float rp_sdr_map[3];
+static VkImageView rp_src;
 static VkViewport rp_vp;
 static float rp_pv[8];
+static uint64_t rp_frame;
+
+static void present_composite(VkCommandBuffer cb, VkImageView src, VkViewport scene,
+                              const float pv[8], const float sdr_map[3], bool pq, uint64_t frame) {
+    const bool preview = menu_hud_preview_active();
+    const bool options = menu_is_open() && !preview;
+    // Options over a visual setting: the scene is drawn sharp in its own place, as in play (menu_vk.cpp fades the menu).
+    const bool show_scene = !options || menu_options_scene_preview();
+    const VkViewport full = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
+    const VkPipeline pipeline = present_pipeline(g_vk.sc_format, g_vk.hdr_output, pq);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    post_bind_samplers(cb, present_layout, present_set_layout, &src, 1);
+    vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 32, pv);
+    if ((preview || options) && scene.width > 0 && scene.height > 0) {
+        // Cover the window with the scene's own aspect ratio (cropped, never stretched) under the blur.
+        const float cover = fmaxf(full.width / scene.width, full.height / scene.height);
+        const VkViewport backdrop_vp = {(full.width - scene.width * cover) * .5f, (full.height - scene.height * cover) * .5f,
+                                        scene.width * cover, scene.height * cover, 0, 1};
+        const float backdrop[] = {sdr_map[0], sdr_map[1], .0024f};
+        vkCmdSetViewport(cb, 0, 1, &backdrop_vp);
+        vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof backdrop, backdrop);
+        vkCmdDraw(cb, 3, 1, 0, 0);
+    }
+    if (preview) {
+        const float scale = overlay_pixel_scale(full.width, full.height);
+        const float left = OVERLAY_PREVIEW_LEFT * scale, top = OVERLAY_PREVIEW_TOP * scale;
+        const float available_w = full.width - left - OVERLAY_PREVIEW_RIGHT * scale;
+        const float available_h = full.height - top - OVERLAY_PREVIEW_BOTTOM * scale;
+        const float fit = fminf(available_w / scene.width, available_h / scene.height);
+        scene.width *= fit;
+        scene.height *= fit;
+        scene.x = left + (available_w - scene.width) * .5f;
+        scene.y = top + (available_h - scene.height) * .5f;
+        menu_hud_preview_present(frame, scene.x / scale, scene.y / scale, scene.width / scale,
+                                 scene.height / scale, pv + 4, pv[0] > .5f, true);
+    }
+    if (show_scene) {
+        vkCmdSetViewport(cb, 0, 1, &scene);
+        vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, 3 * sizeof(float), sdr_map);
+        vkCmdDraw(cb, 3, 1, 0, 0);
+    }
+    vkCmdSetViewport(cb, 0, 1, &full);
+}
 
 // Inside the window image's rendering (device.c vk_frame_begin): the game image into (vx, vy, vw, vh).
 void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8],
@@ -888,7 +933,7 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
         }
     }
     float sdr_map[] = {frontend ? (float)g_settings.hdr_ui_nits : 203.0f,
-                       frontend ? g_settings.hdr_gamma_percent / 100.0f : 1.0f};
+                       frontend ? g_settings.hdr_gamma_percent / 100.0f : 1.0f, 0.0f};
     if (g_vk.hdr_output) {
         static int last_mode = -1;
         static const char *const sources[] = {
@@ -909,14 +954,6 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     double ow = fsr_w ? fsr_w : (pv[6] > 0 ? vw / pv[6] : vw);
     double oh = fsr_h ? fsr_h : (pv[7] > 0 ? vh / pv[7] : vh);
     VkImageView src = post_process(cb, b, ow, oh, fsr_w != 0, scene_test);
-    if (menu_hud_preview_active()) {
-        // Fit the whole scene between the controls so edge HUD remains selectable.
-        vx += vw * 0.16f;
-        vy += vh * 0.09f;
-        vw *= 0.82f;
-        vh *= 0.82f;
-        menu_hud_preview_present(renderer_present_count(), vx, vy, vw, vh, pv + 4, pv[0] > 0.5f, true);
-    }
     vk_gp_mark(cb, "post: present %ux%u", g_vk.sc_extent.width, g_vk.sc_extent.height);
     VkPipeline p = present_pipeline(g_vk.sc_format, g_vk.hdr_output, scene_test);
     {   // [XCDE] FSR 3 frame generation: the same frame without the HUD, drawn the same way (temporal_fg.inc). Without a
@@ -941,43 +978,26 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
             vkCmdSetViewport(cb, 0, 1, &hvp);
             vkCmdSetScissor(cb, 0, 1, &hsc);
             vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 32, pv);
-            if (g_vk.hdr_output && !scene_test)
-                vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof sdr_map, sdr_map);
+            vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof sdr_map, sdr_map);
             vkCmdDraw(cb, 3, 1, 0, 0);
             vkCmdEndRendering(cb);
             post_barrier(cb);
             vk_frame_resume();
         }
     }
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
-    post_bind_samplers(cb, present_layout, present_set_layout, &src, 1);
-    VkViewport vp = {vx, vy, vw, vh, 0, 1};
-    vkCmdSetViewport(cb, 0, 1, &vp);
-    vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 32, pv);
-    if (g_vk.hdr_output && !scene_test)
-        vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof sdr_map, sdr_map);
-    vkCmdDraw(cb, 3, 1, 0, 0);
-    VkViewport full = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
-    vkCmdSetViewport(cb, 0, 1, &full);
     rp_scene_pq = scene_test;
     memcpy(rp_sdr_map, sdr_map, sizeof rp_sdr_map);
-    rp_src = src; rp_vp = vp; memcpy(rp_pv, pv, sizeof rp_pv);
+    rp_src = src;
+    rp_vp = (VkViewport){vx, vy, vw, vh, 0, 1};
+    memcpy(rp_pv, pv, sizeof rp_pv);
+    rp_frame = renderer_present_count();
+    present_composite(cb, rp_src, rp_vp, rp_pv, rp_sdr_map, rp_scene_pq, rp_frame);
 }
 
-// [XCDE] device.c repeat presents (FPS 30 with V-Sync on a 60 Hz monitor): the last frame's final image drawn again the
-// same way - no post-processing / upscaling run again (the temporal upscalers' history would take it as a frame).
+// Repeat the last scene without advancing temporal history.
 void vk_present_redraw(VkCommandBuffer cb) {
-    if (!rp_src) return;
-    VkPipeline p = present_pipeline(g_vk.sc_format, g_vk.hdr_output, g_vk.hdr_output && rp_scene_pq);
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
-    post_bind_samplers(cb, present_layout, present_set_layout, &rp_src, 1);
-    vkCmdSetViewport(cb, 0, 1, &rp_vp);
-    vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 32, rp_pv);
-    if (g_vk.hdr_output && !rp_scene_pq)
-        vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof rp_sdr_map, rp_sdr_map);
-    vkCmdDraw(cb, 3, 1, 0, 0);
-    VkViewport full = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
-    vkCmdSetViewport(cb, 0, 1, &full);
+    if (rp_src)
+        present_composite(cb, rp_src, rp_vp, rp_pv, rp_sdr_map, g_vk.hdr_output && rp_scene_pq, rp_frame);
 }
 
 // Screenshot of a game texture (presented crop applied to build/frame_* shots), via the present shader into RGBA8.
@@ -1022,6 +1042,8 @@ void renderer_save_texture_tex(TexBackend *b, const char *path) {
     vkCmdSetScissor(cb, 0, 1, &sc);
     float pv[8] = {renderer_origin_lower_left() && !strstr(path, "window") ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
     vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 32, pv);
+    const float original_color[] = {203.f, 1.f, 0.f};
+    vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof original_color, original_color);
     vkCmdDraw(cb, 3, 1, 0, 0);
     vkCmdEndRendering(cb);
     vk_full_barrier(cb);

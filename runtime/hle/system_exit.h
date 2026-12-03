@@ -13,3 +13,4 @@ uint32_t xcde_system_exit_action(uint64_t sequence, uint32_t action);
 void xcde_system_exit_child(Cpu *c);
 void xcde_system_exit_dialog(Cpu *c);
 bool xcde_system_exit_reply(Cpu *c);
+bool xcde_system_options_take_sound(void);

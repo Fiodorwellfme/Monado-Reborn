@@ -166,11 +166,13 @@ int main(int argc, char **argv) {
     g_settings.display_index = 2;
     snprintf(g_settings.audio_device, sizeof g_settings.audio_device, "%s", "HDMI 5.1 AVR");
     g_settings.mute_unfocused = true;
-    g_settings.bg_fps = 15;
+    g_settings.bg_fps = 30;
     g_settings.hotkey_menu = XCDE_KEY_INSERT;
     g_settings.menu_pad_combo = false;
     g_settings.hotkey_party = XCDE_KEY_F3;
     g_settings.hotkey_screenshot = XCDE_KEY_PRINTSCREEN;
+    assert(g_settings.hotkey_hud_config == XCDE_KEY_F3);
+    g_settings.hotkey_hud_config = XCDE_KEY_F8;
     g_settings.hotkey_hud = XCDE_KEY_NONE;
     settings_save();
     g_settings.fullscreen_mode = FULLSCREEN_BORDERLESS;
@@ -182,13 +184,25 @@ int main(int argc, char **argv) {
     g_settings.menu_pad_combo = true;
     g_settings.hotkey_party = XCDE_KEY_F2;
     g_settings.hotkey_screenshot = XCDE_KEY_F12;
+    g_settings.hotkey_hud_config = XCDE_KEY_F3;
     g_settings.hotkey_hud = XCDE_KEY_F4;
     settings_load();
     assert(g_settings.fullscreen_mode == FULLSCREEN_EXCLUSIVE && g_settings.display_index == 2);
     assert(!strcmp(g_settings.audio_device, "HDMI 5.1 AVR"));
-    assert(g_settings.mute_unfocused && g_settings.bg_fps == 15);
+    assert(g_settings.mute_unfocused && g_settings.bg_fps == 30);
     assert(g_settings.hotkey_menu == XCDE_KEY_INSERT && !g_settings.menu_pad_combo);
     assert(g_settings.hotkey_party == XCDE_KEY_F3 && g_settings.hotkey_screenshot == XCDE_KEY_PRINTSCREEN);
+    assert(g_settings.hotkey_hud_config == XCDE_KEY_F8);
+    // An older xcde.ini with F3 on another hotkey: the HUD Scaling key yields instead of stealing it.
+    assert(xcde_hotkey_hud_config_resolve(XCDE_KEY_F3, XCDE_KEY_F1, XCDE_KEY_F3, XCDE_KEY_F12, XCDE_KEY_F4) == XCDE_KEY_NONE);
+    assert(xcde_hotkey_hud_config_resolve(XCDE_KEY_F3, XCDE_KEY_F1, XCDE_KEY_F2, XCDE_KEY_F12, XCDE_KEY_F4) == XCDE_KEY_F3);
+    {
+        const int menu = XCDE_KEY_F1, party = XCDE_KEY_F2, hud_config = XCDE_KEY_F3;
+        const int *const all[] = {&menu, &party, &hud_config};
+        assert(xcde_hotkey_taken(XCDE_KEY_F2, &hud_config, all, 3));
+        assert(!xcde_hotkey_taken(XCDE_KEY_F3, &hud_config, all, 3));
+        assert(!xcde_hotkey_taken(XCDE_KEY_NONE, &hud_config, all, 3));
+    }
     assert(g_settings.hotkey_hud == XCDE_KEY_NONE);
     {
         FILE *mf = fopen(argv[1], "a"); assert(mf);

@@ -58,13 +58,14 @@ typedef struct {
     int audio_channels;  // [XCDE] AUDIO_OUT_*: auto (5.1 on >=6ch device, else stereo), stereo, 5.1 (live hot-swap)
     char audio_device[128]; // [XCDE] SDL3 playback device name (empty = system default; live hot-swap)
     bool mute_unfocused; // [XCDE] mute audio while the game window is unfocused
-    int bg_fps;          // [XCDE] background FPS cap when unfocused: 0 = off, 15, 30
+    int bg_fps;          // [XCDE] background FPS cap when unfocused: 0 = off, 15 (default), 30
     int fullscreen_mode; // [XCDE] FULLSCREEN_BORDERLESS (0) or FULLSCREEN_EXCLUSIVE (1)
     int display_index;   // [XCDE] preferred monitor index (-1 = automatic / current display)
     int hotkey_menu;     // [XCDE] overlay menu key (default XCDE_KEY_F1)
     bool menu_pad_combo; // [XCDE] Start + Select opens the overlay menu (default true)
     int hotkey_party;    // [XCDE] party switch key (default XCDE_KEY_F2)
     int hotkey_screenshot; // [XCDE] screenshot key (default XCDE_KEY_F12)
+    int hotkey_hud_config; // [XCDE] HUD Scaling menu key (default XCDE_KEY_F3)
     int hotkey_hud;      // [XCDE] toggle field HUD visibility key (default XCDE_KEY_F4)
     bool hide_hud;       // [XCDE] live runtime toggle (not saved): hide field/battle HUD for screenshots
     bool reverb;         // room reverb effect

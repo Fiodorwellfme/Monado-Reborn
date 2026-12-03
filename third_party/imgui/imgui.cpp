@@ -12028,7 +12028,15 @@ ImVec2 ImGui::FindBestWindowPosForPopup(ImGuiWindow* window)
         //   as drag and drop tooltips are calling SetNextWindowPos() leading to 'window_pos_set_by_api' being set in Begin().
         IM_ASSERT(g.CurrentWindow == window);
         const float scale = g.Style.MouseCursorScale;
-        const ImVec2 ref_pos = NavCalcPreferredRefPos();
+        ImVec2 ref_pos = NavCalcPreferredRefPos();
+        if (g.LockTooltipToHoverStart && NavCalcPreferredRefPosSource() == ImGuiInputSource_Mouse)
+        {
+            if (g.TooltipAnchorFrame < g.FrameCount - 1 || g.TooltipAnchorItem != g.HoverItemDelayId)
+                g.TooltipAnchorPos = ref_pos;
+            g.TooltipAnchorFrame = g.FrameCount;
+            g.TooltipAnchorItem = g.HoverItemDelayId;
+            ref_pos = g.TooltipAnchorPos;
+        }
 
         if (g.IO.MouseSource == ImGuiMouseSource_TouchScreen && NavCalcPreferredRefPosSource() == ImGuiInputSource_Mouse)
         {

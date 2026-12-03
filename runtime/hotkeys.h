@@ -87,6 +87,23 @@ static inline const char *xcde_hotkey_ini(int scancode, int fallback) {
     return xcde_hotkey_choices[xcde_hotkey_index(scancode, fallback)].ini;
 }
 
+// The overlay menu and HUD Scaling keys are read before the game's hotkeys, so a shared key would only ever run one
+// action. Menus disable keys another hotkey already uses; on load, a HUD Scaling key that collides yields (an older
+// xcde.ini may already use F3 for another hotkey).
+static inline bool xcde_hotkey_taken(int key, const int *self, const int *const *all, int n) {
+    if (key == XCDE_KEY_NONE) return false;
+    for (int i = 0; i < n; i++)
+        if (all[i] != self && *all[i] == key) return true;
+    return false;
+}
+
+static inline int xcde_hotkey_hud_config_resolve(int hud_config, int menu, int party, int screenshot, int hud) {
+    if (hud_config != XCDE_KEY_NONE &&
+        (hud_config == menu || hud_config == party || hud_config == screenshot || hud_config == hud))
+        return XCDE_KEY_NONE;
+    return hud_config;
+}
+
 static inline const char *xcde_hotkey_label(int scancode, int fallback, bool en) {
     int idx = xcde_hotkey_index(scancode, fallback);
     if (idx == 0) return en ? "None" : "Ninguna";

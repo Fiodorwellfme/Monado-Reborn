@@ -45,12 +45,24 @@ Monado II's movement-speed cheat was not ported: this recomp already has its own
 ## Exit to desktop
 
 * **Title menu:** an *Exit to desktop* row below Options, in the title controller's spare row.
-* **System menu (+):** the menu's unused seventh row, below Title Screen. It is enabled whenever Title Screen is.
+* **System menu (+):** the menu's unused seventh row, below Title Screen (the eighth, below *Monado Options*, when that
+  row is present). It is enabled whenever Title Screen is.
 
 Both use the game's own confirmation dialog (default No). A confirmed exit ends the process like the F1 menu's
 *Exit the game* (`runtime/hle/host_exit.h`). Monado II waits for its LockExit-aware applet close instead, which this
 recomp does not have. The save journal (`runtime/services/fs.c`) still restores the last committed save if a write
 were ever cut short.
+
+## Monado Options in the title and System menus
+
+A *Monado Options* row, just above *Exit to desktop*, opens the same overlay as F1 (or Start + Select). The menu
+stays open underneath and is still there when the overlay closes.
+
+* **Title menu:** between the game's Options and *Exit to desktop*, when the title controller has a second spare row
+  (`runtime/hle/title_exit_model.h`). Without one, only *Exit to desktop* is added, as before.
+* **System menu (+):** the unused seventh row, with *Exit to desktop* moved to the eighth (`rect_bar_08_mc`). If the
+  resource lacks a usable eighth row, *Exit to desktop* keeps the seventh row and *Monado Options* is left out
+  (`runtime/hle/system_exit.c`).
 
 ## 99 manual save slots
 

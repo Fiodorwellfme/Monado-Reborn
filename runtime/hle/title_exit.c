@@ -7,6 +7,10 @@
 #include "title_exit.h"
 #include "title_exit_model.h"
 #include "desktop_exit_caption.h"
+#include <stdatomic.h>
+
+void menu_open_request(void);  // runtime/ui/menu_vk.cpp (headless: runtime/host/stubs.c)
+static _Atomic bool title_options_sound;  // the next rejected-selection sound is the Monado Options row's confirm
 
 enum {
     TITLE_UI = 0x90, TITLE_UI_POINTER = 0x110, TITLE_ROWS = 0x44,
@@ -16,6 +20,7 @@ enum {
 typedef struct {
     char label[32], title[32], body[96];
     int32_t no;
+    char options_label[32];
 } TitleExitStrings;
 
 static pthread_mutex_t title_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -43,6 +48,7 @@ static TitleExitStrings *strings(void) {
         memcpy(title_strings->body, "Exit to desktop? Unsaved progress will be lost.",
                sizeof "Exit to desktop? Unsaved progress will be lost.");
         title_strings->no = 1;
+        memcpy(title_strings->options_label, "Monado Options", sizeof "Monado Options");
     }
     TitleExitStrings *result = title_strings;
     pthread_mutex_unlock(&title_lock);
@@ -71,7 +77,8 @@ bool xcde_title_exit_configure(uint64_t ui) {
     TitleExitRow before[7], updated[7];
     memcpy(before, (const void *)(uintptr_t)(ui + TITLE_ROWS), sizeof before);
     memcpy(updated, before, sizeof updated);
-    if (!xcde_title_exit_insert_rows(updated)) {
+    bool with_options = false;
+    if (!xcde_title_exit_insert_rows(updated, &with_options)) {
         LOG("[title-exit] no verified spare title row; original menu preserved\n");
         pthread_mutex_lock(&title_lock);
         uint64_t old_pending = title_ui == ui ? pending_sequence : 0;
@@ -92,30 +99,54 @@ bool xcde_title_exit_configure(uint64_t ui) {
     pending_sequence = 0;
     pthread_mutex_unlock(&title_lock);
     if (old_pending) xcde_exit_caption_end(old_pending + TITLE_DIALOG + 0x10);
-    LOG("[title-exit] spare title row configured; existing actions preserved\n");
+    if (with_options) LOG("[title-exit] spare title rows configured (Monado Options, Exit); existing actions preserved\n");
+    else LOG("[title-exit] spare title row configured (Exit; no second spare row for Monado Options); existing actions preserved\n");
     return true;
 }
 
-bool xcde_title_exit_row_is_exit(uint64_t ui, uint64_t row) {
+// The authored action stored in this title row (TITLE_EXIT_ACTION / TITLE_MONADO_OPTIONS_ACTION), or -1.
+static int32_t authored_row(uint64_t ui, uint64_t row) {
     uint64_t sequence;
     if (!title_owner(ui, &sequence) || row < ui + TITLE_ROWS || row >= ui + TITLE_ROWS + 7 * 8
-            || (row - ui - TITLE_ROWS) % 8) return false;
+            || (row - ui - TITLE_ROWS) % 8) return -1;
     pthread_mutex_lock(&title_lock);
     bool known = title_ui == ui;
     pthread_mutex_unlock(&title_lock);
-    return known && (int32_t)LD32(row) == 7;
+    const int32_t action = (int32_t)LD32(row);
+    return known && (action == TITLE_EXIT_ACTION || action == TITLE_MONADO_OPTIONS_ACTION) ? action : -1;
 }
 
+bool xcde_title_exit_row_is_exit(uint64_t ui, uint64_t row) { return authored_row(ui, row) == TITLE_EXIT_ACTION; }
+
+bool xcde_title_exit_row_is_authored(uint64_t ui, uint64_t row) { return authored_row(ui, row) >= 0; }
+
 bool xcde_title_exit_label(Cpu *c) {
-    if (!xcde_title_exit_row_is_exit(c->x[19], c->x[25])) return false;
+    const int32_t action = authored_row(c->x[19], c->x[25]);
+    if (action < 0) return false;
     if (c->x[0] != c->x[28] || !guest_range(c->x[28], 0x60))
         FATAL("[title-exit] invalid title text node\n");
-    call(c, 0x700057c210ull, c->x[28], (uintptr_t)strings()->label);
+    call(c, 0x700057c210ull, c->x[28],
+         (uintptr_t)(action == TITLE_MONADO_OPTIONS_ACTION ? strings()->options_label : strings()->label));
     return true;
 }
 
+bool xcde_title_options_take_sound(void) { return atomic_exchange(&title_options_sound, false); }
+
 uint32_t xcde_title_exit_action(uint64_t sequence, uint32_t action) {
-    if (action != 7) return action;
+    if (action == TITLE_MONADO_OPTIONS_ACTION) {
+        uint64_t ui = sequence + TITLE_UI, owner;
+        int32_t selected = (int32_t)LD32(ui + TITLE_SELECTED);
+        if (!title_owner(ui, &owner) || owner != sequence || selected < 0 || selected >= 7 ||
+                authored_row(ui, ui + TITLE_ROWS + selected * 8) != TITLE_MONADO_OPTIONS_ACTION)
+            FATAL("[title-exit] Monado Options action has no matching selected row\n");
+        // The patch (patches.py _title_confirm_action) sends UINT32_MAX down the native "nothing to do" path, so the
+        // title menu stays as it is under the overlay; that path's reject sound becomes the confirm sound.
+        atomic_store(&title_options_sound, true);
+        LOG("[title-exit] Monado Options row: opening the overlay\n");
+        menu_open_request();
+        return UINT32_MAX;
+    }
+    if (action != TITLE_EXIT_ACTION) return action;
     uint64_t ui = sequence + TITLE_UI, owner;
     if (!title_owner(ui, &owner) || owner != sequence)
         FATAL("[title-exit] exit action has no matching title owner\n");
@@ -180,7 +211,8 @@ bool xcde_title_exit_reply(Cpu *c) {
 
 void xcde_title_exit_check_dispatch(uint64_t sequence, uint32_t action) {
     (void)sequence;
-    if (action == 7) FATAL("[title-exit] exit action escaped native confirmation\n");
+    if (action == TITLE_EXIT_ACTION || action == TITLE_MONADO_OPTIONS_ACTION)
+        FATAL("[title-exit] authored title action escaped native confirmation\n");
 }
 
 RT_ON_RESET(title_exit_reset) {
