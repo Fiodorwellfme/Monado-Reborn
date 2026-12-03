@@ -40,8 +40,9 @@ class GamebuildCacheTests(unittest.TestCase):
 
     def same_size_edit(self, file, text):
         st = file.stat()
-        self.assertEqual(st.st_size, len(text))
         self.write(file, text)
+        # Compare on-disk sizes: Windows text writes translate LF to CRLF.
+        self.assertEqual(st.st_size, file.stat().st_size)
         os.utime(file, ns=(st.st_atime_ns, st.st_mtime_ns))
 
     def fingerprint(self):
