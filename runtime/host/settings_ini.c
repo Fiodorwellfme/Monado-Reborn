@@ -320,6 +320,8 @@ void settings_load(void) {
         else if (!gfx_load_key(&g_settings.graphics, k, v)) bind_settings_load(k, v);  // [XCDE] graphics options
     }
     fclose(f);
+    g_settings.hotkey_hud_config = xcde_hotkey_hud_config_resolve(g_settings.hotkey_hud_config, g_settings.hotkey_menu,
+        g_settings.hotkey_party, g_settings.hotkey_screenshot, g_settings.hotkey_hud);
     gfx_fold_effects_off(&g_settings.graphics, &g_settings.effects_off);  // [XCDE] old checkboxes -> the Off choices
     xcde_foliage_configure(g_settings.grass_lod);  // [XCDE] the saved grass preset
     xcde_graphics_publish(&g_settings.graphics);

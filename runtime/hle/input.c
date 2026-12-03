@@ -326,6 +326,9 @@ static void recompute_pad(void) {
     const uint32_t options_chord = (1u << SDL_GAMEPAD_BUTTON_START) | (1u << SDL_GAMEPAD_BUTTON_BACK);
     if (g_settings.menu_pad_combo && (host & options_chord) == options_chord)
         host &= ~options_chord;
+    // Likewise L3 + R3, the HUD Scaling shortcut (runtime/ui/menu_vk.cpp menu_handle_event).
+    const uint32_t hud_chord = (1u << SDL_GAMEPAD_BUTTON_LEFT_STICK) | (1u << SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+    if ((host & hud_chord) == hud_chord) host &= ~hud_chord;
     uint64_t b = 0;
     for (int i = 0; i < BIND_PAD_COUNT; i++)
         if (g_bind_pad[i] >= 0 && g_bind_pad[i] < PADB_HOST_COUNT && (host >> g_bind_pad[i] & 1)) b |= 1ull << i;

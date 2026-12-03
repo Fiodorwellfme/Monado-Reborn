@@ -154,7 +154,9 @@ class VulkanSourceContracts(unittest.TestCase):
 
     def test_gpu_menu_exposes_restart_scoped_controls_and_diagnostics(self):
         menu = (ROOT / "runtime/ui/menu_vk.cpp").read_text(encoding="utf-8")
-        self.assertIn('BeginTabItem(T("GPU / Vulkan"))', menu)
+        # The GPU / Vulkan controls live in the Options overlay's Advanced section.
+        self.assertIn('g_settings.ui_lang ? "Advanced" : "Avanzado"', menu)
+        self.assertIn('T("Adaptador Vulkan activo")', menu)
         self.assertIn("g_vk.props.deviceName", menu)
         self.assertIn("g_settings.gpu_memory_budget", menu)
         self.assertIn("g_vk.driver_props.driverName", menu)

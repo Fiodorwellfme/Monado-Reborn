@@ -298,7 +298,7 @@ struct Cfg {
     bool show_fps = false;
     int fps = 30;           // target FPS (15..1000, 0 = unlimited)
     int fps_limiter = FPS_LIMITER_DEFAULT;  // [XCDE] default (game) or early (RTSS / MangoHud style)
-    int bg_fps = 0;         // [XCDE] background FPS cap when unfocused: 0 = off, 15, 30
+    int bg_fps = 15;        // [XCDE] background FPS cap when unfocused: 0 = off, 15 (default), 30
     int volume = 100;
     int audio_channels = AUDIO_OUT_AUTO;  // [XCDE] AUDIO_OUT_*: auto / stereo / 5.1
     char audio_device[128] = "";  // [XCDE] SDL3 playback device name (empty = system default)
@@ -925,6 +925,8 @@ static void load() {
         else if (!strcmp(k, "gamebuild_in_dump")) g.gamebuild_in_dump = atoi(v) != 0;
     }
     fclose(f);
+    g.hotkey_hud_config = xcde_hotkey_hud_config_resolve(g.hotkey_hud_config, g.hotkey_menu, g.hotkey_party,
+                                                         g.hotkey_screenshot, g.hotkey_hud);
     gfx_fold_effects_off(&g.graphics, &g.effects_off);  // [XCDE] the old effect checkboxes -> their Off choices
     if (layout < 2) for (int i = 0; i < NACT; i++) if (!joined[i]) g.key[i] = k_def_key[i], g.key2[i] = k_def_key2[i];
 }
@@ -2750,7 +2752,11 @@ static void tab_controls() {
                 for (int i = allow_none ? 0 : 1; i < XCDE_HOTKEY_COUNT; i++) {
                     const char *txt = i == 0 ? (en ? "None" : "Ninguna") : xcde_hotkey_choices[i].label;
                     bool sel = (*sc == xcde_hotkey_choices[i].scancode);
+                    const int *const all[] = {&g.hotkey_menu, &g.hotkey_party, &g.hotkey_screenshot,
+                                              &g.hotkey_hud_config, &g.hotkey_hud};
+                    ImGui::BeginDisabled(xcde_hotkey_taken(xcde_hotkey_choices[i].scancode, sc, all, 5));
                     if (ImGui::Selectable(txt, sel)) *sc = xcde_hotkey_choices[i].scancode;
+                    ImGui::EndDisabled();
                     if (sel) ImGui::SetItemDefaultFocus();
                 }
                 ImGui::EndCombo();

@@ -480,7 +480,7 @@
         { "label": "15", "set": { "bg_fps": "15" } },
         { "label": "30", "set": { "bg_fps": "30" } }
       ],
-      "defaults": { "bg_fps": "0" }
+      "defaults": { "bg_fps": "15" }
     },
     {
       "id": "grass_lod", "label": "Grass distance",
