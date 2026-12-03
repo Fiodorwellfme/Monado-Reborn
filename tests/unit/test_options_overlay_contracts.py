@@ -11,12 +11,17 @@ def read(path):
 class OptionsOverlayContracts(unittest.TestCase):
     def test_system_menu_row_opens_the_overlay(self):
         system = read("runtime/hle/system_exit.c")
-        self.assertIn('strcpy(text->options_node, "rect_bar_08_mc");', system)
+        self.assertIn('strcpy(text->node8, "rect_bar_08_mc");', system)
         self.assertIn("menu_open_request();", system)
-        # The Options row is only added after the Exit row, so the native rows stay contiguous.
-        self.assertIn("b->options = b->extra && system_add_row(", system)
+        # Options takes the seventh row only when the eighth is usable for Exit; otherwise Exit keeps the seventh.
+        self.assertIn("system_row_available(c, ui, s->node) && system_row_available(c, ui, s->node8)", system)
         patches = read("games/xcde/patches.py")
         self.assertIn("0x70003b5b30: (0x97f806c8, _system_options_sound,", patches)
+        self.assertIn("0x70003c49b4: (0x97f7cb27, _title_options_sound,", patches)
+        self.assertIn("goto L_70003c49ac;", patches)
+        title = read("runtime/hle/title_exit.c")
+        self.assertIn('"Monado Options"', title)
+        self.assertIn("menu_open_request();", title)
         self.assertIn('extern "C" void menu_open_request(void)', read("runtime/ui/menu_vk.cpp"))
         self.assertIn("void menu_open_request(void) {}", read("runtime/host/stubs.c"))
 

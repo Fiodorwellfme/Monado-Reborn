@@ -1378,7 +1378,7 @@ extern "C" void menu_preload_skin(void) { overlay_preload_romfs(); }
 
 // Options over a setting that changes the picture: after a short dwell the menu fades to a faint outline and the
 // presentation (post.c present_composite) draws the scene sharp behind it; the row being adjusted stays readable.
-static constexpr uint64_t OPTIONS_PREVIEW_DWELL_NS = 250000000ull;
+static constexpr uint64_t OPTIONS_PREVIEW_DWELL_NS = 1000000000ull;  // (1 s: passing over a row does nothing)
 static constexpr float OPTIONS_PREVIEW_FADE_S = .15f, OPTIONS_PREVIEW_MIN_ALPHA = .12f;
 static std::atomic<bool> options_scene_preview;
 static float options_preview_t;

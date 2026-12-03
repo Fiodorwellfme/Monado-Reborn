@@ -562,8 +562,10 @@ def _title_rows(gen, addr):
 
 
 def _title_render_action(gen, addr):
-    return (_plain(gen, addr) + ' { extern _Bool xcde_title_exit_row_is_exit(uint64_t ui, uint64_t row); '
-            'if ((uint32_t)c->x[8] == 7 && xcde_title_exit_row_is_exit(c->x[19], c->x[25])) c->x[8] = 4; }')
+    # Exit (7) and Monado Options (8) render as the game's Options row (4).
+    return (_plain(gen, addr) + ' { extern _Bool xcde_title_exit_row_is_authored(uint64_t ui, uint64_t row); '
+            'if (((uint32_t)c->x[8] == 7 || (uint32_t)c->x[8] == 8) && '
+            'xcde_title_exit_row_is_authored(c->x[19], c->x[25])) c->x[8] = 4; }')
 
 
 def _title_label(gen, addr):
@@ -576,8 +578,18 @@ def _title_label(gen, addr):
 
 
 def _title_confirm_action(gen, addr):
+    # UINT32_MAX (Monado Options) leaves through the native rejected-selection path: the title menu stays put.
     return ('{ extern uint32_t xcde_title_exit_action(uint64_t sequence, uint32_t action); '
-            'c->x[0] = xcde_title_exit_action(c->x[19], (uint32_t)c->x[0]); } ' + _plain(gen, addr))
+            'uint32_t action = xcde_title_exit_action(c->x[19], (uint32_t)c->x[0]); '
+            'if (action == 0xffffffffu) goto L_70003c49ac; c->x[0] = action; } ' + _plain(gen, addr))
+
+
+def _title_options_sound(gen, addr):
+    # After the Monado Options row, the rejected-selection path plays the title's confirm sound (4) instead.
+    native = _native_call(gen, addr, 0x70001b7650)
+    return ('{ extern _Bool xcde_title_options_take_sound(void); '
+            'if (xcde_title_options_take_sound()) { extern void f_70001b7610(Cpu *c); '
+            f'c->x[30] = 0x{addr + 4:x}ull; f_70001b7610(c); }} else {{ ' + native + '} }')
 
 
 def _title_force_prompt(gen, addr):
@@ -612,6 +624,7 @@ TITLE_EXIT_PATCHES = {
     0x70003c4c54: (0x12800014, _title_prompt_label, 'native confirmation construction after original bypass conditions'),
     0x70003c4ff8: (0x97f4bd4a, _title_dialog_text, 'native dialog call; authored prompt with original localized choices'),
     0x70003c5ef0: (0xf9400408, _prefix('xcde_title_exit_reply', True), 'native reply entry; Cancel bookkeeping then host exit on Yes'),
+    0x70003c49b4: (0x97f7cb27, _title_options_sound, 'native rejected-selection sound; Monado Options row plays the confirm sound'),
     0x70003c5248: (0x7100181f, _title_dispatch_guard, 'native action dispatch; Exit must not become a story-mode transition'),
 }
 for _site, (_word, _emit, _note) in TITLE_EXIT_PATCHES.items():
