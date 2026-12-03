@@ -13,6 +13,8 @@ variables and output formats. This page lists them so a change to one of those p
 | Play: `--game <copy>` with `MONADO_DATA_ROOT={install}` | `start` | Windows `build/xcde.exe`; Linux the unpacked AppImage's `AppRun`, or `AppRun` from the tarball. |
 | Setup step: builds the game code, optionally precompiles the shaders | `prepare`, `tools/gamebuild/gamebuild.py` | Prints `progress <0..1> <text>` and `progress 1 Already built`, and `wrong-input game <reason>` for a copy it can't use (exit 2). |
 | Settings on the game's page | `config`, `settings`, `groups` | Edits `xcde.ini`. Grouped like Monado's own launcher; the Cheats and Troubleshooting groups and the finer graphics and HDR options sit behind Show Advanced Options. |
+| Quality preset | `settings` `gpu_preset` | Each preset choice writes every key that preset sets (`xcde_quality_apply`), so the row shows a preset only while all of them still match, else Custom (its first choice: the launcher falls back to the first). The unit test regenerates them from `quality_policy.h` and fails on drift. |
+| Keyboard and mouse bindings | `settings` `keys`, `runtime/hle/bindings.c`, `runtime/key_names.h` | One line per input, `bind_keys_<input> = F\|Return`, written next to the older two-line form (`bind_key_` / `bind_key2_`), which older builds still read. `bind_keys_` wins wherever it sits; a line with a name it can't read is skipped. The launcher's key names (`Shift`, `Numpad 4`, `Semicolon`...) are read as aliases, and names with `;` `#` `\|` or a quote are written by alias, because the launcher's INI reader would cut them. Monado's own launcher reads and writes the same lines. |
 | Saves, logs, crash reports | `folders`, `saves`, `actions` | `save/`, `xcde.ini`, `xcde_env.ini` are backed up. |
 | Big Picture mode | `runtime/nvn/vulkan/device.c` | `RECOMPLAUNCHER_MODE=bigpicture` opens full screen without changing the saved setting. |
 | Controller prompts | `runtime/host/settings_ini.c` | With `button_icons = auto`, `RECOMPLAUNCHER_PAD` (`xbox` / `playstation`) picks the prompt pack. Nothing is saved. The packs are user-installed mods (`mods/icons_xbox`, `mods/icons_playstation`). |
@@ -67,11 +69,10 @@ launchers (section 3).
 
 ## Not done on purpose
 
-- **Settings the launcher's page can't hold.** Per-PC lists (graphics adapter, monitor, audio device), the quality
-  preset (one choice would have to write some twenty keys, and any later change would leave it matching nothing),
-  the RCAS sharpness (its default is the word `default`, not a number), the hotkeys and key bindings (Monado keeps two
-  keys per action on separate lines, `bind_key_*` / `bind_key2_*`; the launcher's `bindings` joins them on one line),
-  and Monado's own launcher options (`launcher_lang`, `skip_launcher`). They stay in Monado's launcher and the F1 menu.
+- **Settings the launcher's page can't hold.** Per-PC lists (graphics adapter, monitor, audio device), the RCAS
+  sharpness (its default is the word `default`, not a number), the controller buttons (`bind_pad_*`: the launcher's
+  `bindings` would write pad names into the keyboard line), the hotkeys, and Monado's own launcher options
+  (`launcher_lang`, `skip_launcher`). They stay in Monado's launcher and the F1 menu.
   `tests/unit/test_recomplauncher_achievements.py` loads and saves every value the manifest writes through
   `settings_ini.c`, so a key or format change on either side fails there.
 
