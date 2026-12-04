@@ -276,13 +276,24 @@ class VulkanSourceContracts(unittest.TestCase):
         gpu_acc = exec_c.split("static void cw_gpu_access(const Prog *pr, bool xfb) {", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("si->uses_gmem_store && !(stage == 0 && xfb && si->xfb_only_store)", gpu_acc)
         self.assertIn("pr->point_writer != WRITER_UNKNOWN", gpu_acc)
-        # #337: stores and transform feedback into a hoisted writer's window go to its slot instead of dropping it
-        # (the heap never received the hoisted bytes, so readers sent back to it saw stale bone matrices).
-        self.assertIn("(CwOverride){base, n, slot, true}", exec_c)
-        self.assertIn("if (cw_gw_window_for_store(a, 0) < 0) cw_invalidate_gpu_write(a, a + n, pr->code[0]);", gpu_acc)
-        self.assertIn("cw_gw_window_for_store(a, 0) < 0) cw_invalidate_gpu_write(a, a + n, st.program->stages[5].code_addr)", exec_c)
-        self.assertIn("int w = cw_gw_window_for_store(at, bytes);", exec_c)
-        self.assertIn("if (!xfb_gw && (cw_novr || cw_npend || cw_ndone)) {", exec_c)
+        # #337: a hoisted window is the only copy of its bytes. GPU stores and partial captures spill it to the heap
+        # before dropping it, a later hoisted run over part of it merges (copy-on-write), and it outlives one frame
+        # boundary (the next frame's first draws read the previous pose).
+        self.assertIn("(CwOverride){base, n, slot, true, cw_frame}", exec_c)
+        self.assertNotIn("cw_gw_window_for_store", exec_c)
+        self.assertIn("gw_spill_overlapping(a, a + n, false);  // (#337: what the store really writes is unknown)\n"
+                      "                cw_invalidate_gpu_write(a, a + n, pr->code[0]);", gpu_acc)
+        dispatch_c = exec_c.split("static void dispatch_compute(", 1)[1].split("stat_dispatches++;", 1)[0]
+        self.assertIn("gw_spill_overlapping(a, a + n, false);", dispatch_c)
+        self.assertIn("if (at < end) gw_spill_overlapping(at, hi < end ? hi : end, true);", exec_c)
+        gw = exec_c.split("static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("uint64_t u = gw_merge(s0.addr, need, &wlo, &wsz, snap);", gw)
+        self.assertIn("uint64_t u = gw_merge(s0.addr, need, &win_lo, &win_sz, 0);", gw)
+        self.assertIn("gw_install(win_lo, win_sz, win_slot);", gw)
+        new_frame = exec_c.split("static void cw_new_frame(void) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("if (cw_ovr[i].gw && cw_ovr[i].frame + 1 == f && cw_frame + 1 == f) cw_ovr[keep++] = cw_ovr[i];", new_frame)
+        note_sub2 = exec_c.split("static void cw_note_submit(uint64_t seq) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("cw_third_seq[cw_ovr[i].frame % 3] = seq;", note_sub2)
 
         # 4. Compute dispatches and buffer commands invalidate snapshots and track GPU stores.
         dispatch = exec_c.split("static void dispatch_compute(", 1)[1].split("stat_dispatches++;", 1)[0]
