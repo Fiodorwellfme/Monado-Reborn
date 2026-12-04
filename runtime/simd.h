@@ -9,6 +9,9 @@
 #pragma once
 #include <fenv.h>
 #include <math.h>
+#if defined(__SSSE3__)
+#include <tmmintrin.h>
+#endif
 
 #include "cpu.h"
 
@@ -690,6 +693,28 @@ SI void sv_fcvtn(Cpu *c, int sz, int part, int odd, int d, int n) {
 
 // TBL / TBX with len+1 table registers
 SI void sv_tbl(Cpu *c, int Q, int len, int tbx, int d, int n, int m) {
+#if defined(__SSSE3__)
+    if (len == 0) {
+        __m128i indices = (__m128i)c->v[m];
+        if (!tbx) {
+            // Adding 112 keeps the low nibble for indices 0–15 and
+            // sets PSHUFB's zeroing bit for every other index.
+            indices = _mm_adds_epu8(indices, _mm_set1_epi8(112));
+            __m128i result = _mm_shuffle_epi8((__m128i)c->v[n], indices);
+            c->v[d] = Q ? (u128)result : (u128)(uint64_t)(u128)result;
+            return;
+        }
+
+        __m128i valid = _mm_cmpeq_epi8(_mm_and_si128(indices, _mm_set1_epi8((char)0xf0)),
+                                      _mm_setzero_si128());
+        // PSHUFB wraps indices 16–127. ARM treats all of them as out of range.
+        __m128i shuffled = _mm_shuffle_epi8((__m128i)c->v[n], indices);
+        __m128i result = _mm_and_si128(shuffled, valid);
+        result = _mm_or_si128(result, _mm_andnot_si128(valid, (__m128i)c->v[d]));
+        c->v[d] = Q ? (u128)result : (u128)(uint64_t)(u128)result;
+        return;
+    }
+#endif
     uint8_t tab[64];
     for (int i = 0; i <= len; i++) memcpy(tab + 16 * i, &c->v[(n + i) & 31], 16);
     u128 idx = c->v[m], o = c->v[d], r = 0;

@@ -127,6 +127,7 @@ typedef struct {
     int gpu_gpl;         // GPU_GPL_*; explicit graphics-pipeline-library override, restart required
     int occlusion;       // OCCL_*; occlusion-culling override (restart): auto = on, GitHub #14
     int grass_lod;       // [XCDE] GRASS_*: grass draw distance, applied on the next guest foliage pass (no restart)
+    int environment_draw_distance;  // Percent. Published separately for the guest renderer.
     GraphicsOptions graphics;  // [XCDE] T-GRAPHICS-SCALABILITY: 0 = original everywhere; most apply live
     bool gpu_memory_budget; // use VK_EXT_memory_budget when exposed; informational allocator support
     bool input_rumble;   // [XCDE] hand rumble through to SDL when the game vibrates (hid cmds 201+hid_set.c)

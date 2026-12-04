@@ -132,5 +132,25 @@ int main(void) {
     b = vk_cliff_batch_scan(first, (VkCliffRange){base, 1000}, streams, 64);
     assert(b.draws == 3 && b.instances == 12 && b.next == d_end && b.last.addr == base + 52 * 8);
 
+    // Existing program and static vertex bindings may repeat between foliage draws.
+    used = 0;
+    first = draw(100);
+    CmdRec *program = append(CMD_BIND_PROGRAM, 0);
+    program->x[0] = 123;
+    CmdRec *combined = append(CMD_BIND_VERTEX_BUFFERS, 2 * sizeof(VkCliffRange));
+    combined->x[1] = 2;
+    const VkCliffRange bindings[] = {{base + 0x10000, 256}, {base, 1000}};
+    VkCliffRange next_bindings[] = {bindings[0], {base + 52, 948}};
+    memcpy(combined->extra, next_bindings, sizeof next_bindings);
+    draw(100);
+    append(CMD_END, 0);
+    b = vk_inst_batch_scan_state(first, bindings[1], streams, 2, 1, 64, bindings, 123);
+    assert(b.draws == 2 && b.instances == 2 && b.last.addr == base + 52);
+    next_bindings[0].addr++;
+    memcpy(combined->extra, next_bindings, sizeof next_bindings);
+    b = vk_inst_batch_scan_state(first, bindings[1], streams, 2, 1, 64, bindings, 123);
+    assert(b.draws == 1 && b.next == program);
+    b = vk_inst_batch_scan_state(first, bindings[1], streams, 2, 1, 64, bindings, 124);
+    assert(b.draws == 1 && b.next == program);
     printf("PASS: %llu source instance fetches, state/sync boundaries, index changes, bounds and final state\n", (unsigned long long)checked);
 }

@@ -3,7 +3,18 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+enum { XCDE_DRAW_DISTANCE_MIN_PERCENT = 50, XCDE_DRAW_DISTANCE_MAX_PERCENT = 1000 };
+
+static inline int xcde_environment_distance_parse(const char *text) {
+    char *end;
+    long percent = strtol(text, &end, 10);
+    if (*end || percent < XCDE_DRAW_DISTANCE_MIN_PERCENT || percent > XCDE_DRAW_DISTANCE_MAX_PERCENT)
+        return 100;
+    return (int)percent;
+}
 
 // [XCDE] T275: timestamped diagnostics log (runtime/log.c). The launcher, which shares this header, provides a
 // plain passthrough so the two retired-value warnings below keep their destination.
@@ -16,7 +27,7 @@ void rt_logf(const char *fmt, ...);
 #endif
 enum { GFX_SHADOWS, GFX_SHADOW_MASK, GFX_EFFECTS_RES, GFX_CLOUD, GFX_AO,
        GFX_REFLECTIONS, GFX_BLOOM, GFX_GODRAYS, GFX_SHAFTS, GFX_MOTION_BLUR,
-       GFX_FUR_BLUR, GFX_FILTERING, GFX_SHADOW_MAPS, GFX_PROP_LOD, GFX_COUNT };
+       GFX_FUR_BLUR, GFX_FILTERING, GFX_SHADOW_MAPS, GFX_PROP_LOD, GFX_ACTOR_DISTANCE, GFX_COUNT };
 typedef struct { int value[GFX_COUNT]; } GraphicsOptions;
 static inline GraphicsOptions gfx_defaults(void) {
     GraphicsOptions o = {{0}};
@@ -25,9 +36,9 @@ static inline GraphicsOptions gfx_defaults(void) {
     return o;
 }
 static const char *const gfx_keys[GFX_COUNT] = {"shadows", "shadow_mask", "effects_resolution", "cloud_shadows", "ambient_occlusion",
-    "reflections", "bloom", "godrays", "light_shafts", "motion_blur", "fur_blur", "texture_filtering", "shadow_map_resolution", "prop_lod"};
+    "reflections", "bloom", "godrays", "light_shafts", "motion_blur", "fur_blur", "texture_filtering", "shadow_map_resolution", "prop_lod", "actor_distance"};
 static const char *const gfx_labels[GFX_COUNT] = {"Shadows", "Shadow mask (restart)", "Effects resolution (restart)", "Cloud shadows", "Ambient occlusion",
-    "Screen-space reflections", "Bloom", "God rays", "Light shafts", "Motion blur", "Fur blur", "Texture filtering", "Shadow maps (restart)", "Tree / rock LOD (restart)"};
+    "Screen-space reflections", "Bloom", "God rays", "Light shafts", "Motion blur", "Fur blur", "Texture filtering", "Shadow maps (restart)", "Tree / rock LOD (restart)", "NPC / Monster Draw Distance"};
 // Retired effects-resolution Full (2026-11-12): it set TransReduction=off, which the game never shipped. The
 // occlusion boxes then test a full-size depth whose only content is a 640x360 quarter: field objects popped in and
 // out on camera pans (prologue). Only Original remains; the slot stays so indices and live packing are unchanged.
@@ -36,16 +47,20 @@ static const char *const gfx_labels[GFX_COUNT] = {"Shadows", "Shadow mask (resta
 enum { GFX_AO_CLASSIC = 3 };
 // [XCDE] T283: bloom modes retain the previous packed setting values.
 enum { GFX_BLOOM_ORIGINAL, GFX_BLOOM_OFF, GFX_BLOOM_ENHANCED };
-static inline int gfx_count(int i) { return i==GFX_EFFECTS_RES ? 1 : i==GFX_PROP_LOD || i==GFX_AO ? 4 : i==GFX_FILTERING ? 5 : i==GFX_SHADOWS || i==GFX_SHADOW_MASK || i==GFX_SHADOW_MAPS ? 2 : 3; }
+static inline int gfx_count(int i) { return i==GFX_EFFECTS_RES ? 1 : i==GFX_PROP_LOD || i==GFX_AO || i==GFX_ACTOR_DISTANCE ? 4 : i==GFX_FILTERING ? 5 : i==GFX_SHADOWS || i==GFX_SHADOW_MASK || i==GFX_SHADOW_MAPS ? 2 : 3; }
 // Retired 4096 choice (index 2) exceeded the native render-pool layout.
 // Normalize persisted/in-memory legacy choices to the supported 2048 mode.
 static inline int gfx_normalize(int i,int v) {
     if(i==GFX_SHADOW_MAPS && v==2)return 1;
     return v>=0 && v<gfx_count(i) ? v : 0;
 }
+// Keep 1x at zero so existing INIs and default graphics profiles stay native.
+static const int gfx_actor_distance_percent[] = {100, 50, 200, 300};
+static const char *const gfx_actor_distance_choices[] = {"1x", "0.5x", "2x", "3x"};
 static inline const char *gfx_choice(int i,int v) {
     static const char *const tri[]={"original","off","on"}, *const full[]={"original","full"}, *const af[]={"original","2x","4x","8x","16x"};
     v=gfx_normalize(i,v);
+    if(i==GFX_ACTOR_DISTANCE) return gfx_actor_distance_choices[v];
     if(i==GFX_SHADOW_MAPS) { static const char *const x[]={"original","2048"};return x[v]; }
     if(i==GFX_PROP_LOD) { static const char *const x[]={"original","low","high","ultra"};return x[v]; }
     if(i==GFX_AO) { static const char *const x[]={"original","off","on","classic"};return x[v]; }
@@ -55,6 +70,7 @@ static inline const char *gfx_choice(int i,int v) {
 static inline const char *gfx_display(int i,int v) {
     static const char *const tri[]={"Original","Off","On"}, *const full[]={"Original","Full resolution"}, *const af[]={"Original","2x","4x","8x","16x"};
     v=gfx_normalize(i,v);
+    if(i==GFX_ACTOR_DISTANCE) return gfx_actor_distance_choices[v];
     if(i==GFX_SHADOW_MAPS) { static const char *const x[]={"Original (1024 px)","High (2048 px)"};return x[v]; }
     if(i==GFX_PROP_LOD) { static const char *const x[]={"Original (1x)","Low (0.5x)","High (1.5x)","Ultra (2x)"};return x[v]; }
     if(i==GFX_AO) { static const char *const x[]={"Original","Off","On","Classic, no trails (restart)"};return x[v]; }
@@ -118,6 +134,8 @@ void xcde_graphics_begin(uint64_t destination);
 void xcde_graphics_finish(uint64_t destination);
 uint32_t xcde_shadow_map_size(void);
 void xcde_prop_lod(uint64_t data,uint32_t size);
+int xcde_prop_lod_percent(void);
+void xcde_set_prop_lod_percent(int value);
 #ifdef __cplusplus
 }
 #endif
@@ -126,7 +144,7 @@ void xcde_prop_lod(uint64_t data,uint32_t size);
 static const char *const gfx_labels_es[GFX_COUNT] = {"Sombras", "Máscara de sombras (al reiniciar)", "Resolución de efectos (al reiniciar)",
     "Sombras de nubes", "Oclusión ambiental", "Reflejos en pantalla", "Bloom", "Rayos de luz (god rays)", "Haces de luz",
     "Desenfoque de movimiento", "Desenfoque del pelo", "Filtrado de texturas", "Mapas de sombras (al reiniciar)",
-    "LOD de árboles / rocas (al reiniciar)"};
+    "LOD de árboles / rocas (al reiniciar)", "Distancia de dibujado de PNJ y monstruos"};
 static inline const char *gfx_label(int i, int en) { return en ? gfx_labels[i] : gfx_labels_es[i]; }
 static inline const char *gfx_display_lang(int i, int v, int en) {
     if (en) return gfx_display(i, v);
@@ -136,7 +154,7 @@ static inline const char *gfx_display_lang(int i, int v, int en) {
     if (i == GFX_PROP_LOD) { static const char *const x[] = {"Original (1x)", "Bajo (0,5x)", "Alto (1,5x)", "Ultra (2x)"}; return x[v]; }
     if (i == GFX_AO) { static const char *const x[] = {"Original", "Desactivado", "Activado", "Clásica, sin estelas (al reiniciar)"}; return x[v]; }
     if (i == GFX_BLOOM) { static const char *const x[] = {"Original", "Desactivado", "Mejorado"}; return x[v]; }
-    if (i == GFX_FILTERING) return gfx_display(i, v);
+    if (i == GFX_FILTERING || i == GFX_ACTOR_DISTANCE) return gfx_display(i, v);
     return i == GFX_SHADOW_MASK || i == GFX_EFFECTS_RES ? full[v] : tri[v];
 }
 // [XCDE] The launcher and F1 show every option once, grouped as below (Monado-Reborn's layout). The old
@@ -145,7 +163,7 @@ static inline const char *gfx_display_lang(int i, int v, int en) {
 // are folded into these choices at load (gfx_fold_effects_off). All five apply live (F1) in both directions: checked
 // in deterministic captures with XCDE_GRAPHICS_LIVE (hle/graphics.c), and Off skips the passes, not just their output.
 static const int gfx_ui_shadows[] = {GFX_SHADOWS, GFX_SHADOW_MAPS, GFX_SHADOW_MASK, GFX_CLOUD};
-static const int gfx_ui_detail[] = {GFX_PROP_LOD, GFX_FILTERING};
+static const int gfx_ui_detail[] = {GFX_PROP_LOD, GFX_FILTERING, GFX_ACTOR_DISTANCE};
 static const int gfx_ui_effects[] = {GFX_AO, GFX_REFLECTIONS, GFX_BLOOM, GFX_GODRAYS, GFX_SHAFTS, GFX_MOTION_BLUR, GFX_FUR_BLUR};
 // effects_off bit i -> the option it switched off (quality_policy.h EFFECT_* order).
 static const int gfx_effect_bits[5] = {GFX_AO, GFX_REFLECTIONS, GFX_BLOOM, GFX_GODRAYS, GFX_CLOUD};

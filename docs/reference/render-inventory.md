@@ -158,3 +158,33 @@ coverage equations, atlas, colors and vertical alignment. See `title_layers`
 in [pack_overlay_skin.py](../../tools/extract/pack_overlay_skin.py).
 
 The host overlay slider knob uses texture 4 of `common_window_menu.wilay` (see `overlay_romfs.h`). The 24×24 source alpha reaches all four sides. `overlay_skin.h` adds a transparent two-texel atlas gutter and expands the quad around the original footprint.
+
+## Live level-of-detail settings
+
+Environment Draw Distance scales the visibility cutoff and LOD transitions for recognized world props. The same setting drives single-LOD props through their final cutoff. Grass Distance drives MPF grid selection, authored placement cutoffs, and foliage material fade. The supported grass-only meshes in the Colony 9 and Tephra Cave prop streams use Grass Distance. The actor distance presets hook the known monster visibility thresholds.
+
+### Live grass distance changes
+
+The grid builders store their scaled radius in each new cell at +0x10
+(`0x7000659914`, `0x700065a2dc`, and `0x700065b14c`).
+Reselection keeps resident cells and their stored radii. The
+56-byte packer squares that radius at `0x70006601c4` before its
+placement visibility test. A live preset change previously updated
+the selection radius while the retained cells still used the old one.
+The refresh at `0x7000655d30` now recomputes those resident cutoffs
+from their group descriptors. It uses the native 50-unit base radius
+for default type-3 cells and preserves the zero-cutoff sentinel.
+
+In the stationary December 4 Gaur Plain replay, the 3× → 10× switch
+found 36,739 default type-3 cells still carrying a 150-unit cutoff.
+Updating it to 500 raised the affected 24-index, 56-byte grass
+batch from 195,093 to 206,951 submitted instances in each of the
+depth and color passes. Loading directly at 10× submitted 206,948.
+The corrected live run submitted 206,951 with the replay caches
+enabled as well. See the [capture index](render-captures.tsv) for the pass and draw identifiers.
+
+### Foliage CPU reuse
+
+The native 56-byte packer at `0x7000660194` walks 16-cell blocks and advances at `0x7000660a7c`. Block reuse preserves the native instance order and writes only the 52 output bytes defined by the guest. The reuse key checks cell metadata and live placement bytes, transform inputs, destination counters, and guest register state. Moved-view reuse requires the complete block to stay between the native squared distance limits. A worker captures up to 256 fresh blocks per presented frame. Existing cells use the native or per-cell fallback when a block cannot be reused.
+
+For grass submission in the Vulkan executor, the compatible draw scanner groups existing contiguous instance ranges for the grass depth, grass color, and shrub billboard programs listed above. Program, static vertex bindings, index data, and draw state constrain the grouping.

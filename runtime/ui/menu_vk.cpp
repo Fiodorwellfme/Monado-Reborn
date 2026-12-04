@@ -932,19 +932,23 @@ static void ui(void) {
                 if (overlay_field_combo(g_settings.ui_lang ? "Grass distance" : "Distancia de la hierba",
                                       grass_choice < 0 ? custom_grass : labels[grass_choice])) {
                     for (int i = 0; i < GRASS_PRESET_COUNT; ++i) {
+                        if (i == GRASS_RETIRED_EXTREME) continue;
                         if (ImGui::Selectable(labels[i], i == grass_choice)) { g_settings.grass_lod = i; xcde_foliage_set_preset(i); }
                         if (i == grass_choice) ImGui::SetItemDefaultFocus();
                     }
                     ImGui::EndCombo();
                 }
                 ImGui::SetItemTooltip("%s", g_settings.ui_lang
-                    ? "Applies while playing, without restarting. Higher settings keep grass visible farther away and cost FPS.\n"
-                      "Original keeps High's nearby detail at the game's original distance. Low halves grass reach.\n"
-                      "Ultra (3x) draws much more grass and is the maximum."
-                    : "Se aplica mientras juegas, sin reiniciar. Los valores altos mantienen la hierba visible más lejos y cuestan FPS.\n"
-                      "Original conserva el detalle cercano de Alta a la distancia original del juego. Baja reduce el alcance a la mitad.\n"
-                      "Ultra (3x) dibuja mucha más hierba y es el máximo.");
+                    ? "Scales grass, flowers, and other foliage while playing. Higher settings increase rendering cost."
+                    : "Escala la distancia de la hierba, las flores y el resto de la vegetación durante el juego. Los valores más altos aumentan el coste de renderizado.");
             }
+            if (overlay_slider<int>(en ? "Environment Draw Distance" : "Distancia de dibujado del entorno",
+                               &g_settings.environment_draw_distance, XCDE_DRAW_DISTANCE_MIN_PERCENT,
+                               XCDE_DRAW_DISTANCE_MAX_PERCENT, "%d%%", ImGuiSliderFlags_AlwaysClamp))
+                xcde_set_prop_lod_percent(g_settings.environment_draw_distance);
+            ImGui::SetItemTooltip("%s", en
+                ? "Scales visibility and LOD transitions for environment props while playing."
+                : "Escala la visibilidad y las transiciones LOD de los objetos del entorno durante el juego.");
             if (monado_gfx_group(&g_settings.graphics, gfx_ui_detail, en)) xcde_graphics_publish(&g_settings.graphics);
             ImGui::SeparatorText(en ? "Effects" : "Efectos");
             bool dof = !g_settings.dof_off;
@@ -955,6 +959,8 @@ static void ui(void) {
             overlay_preview_zone = false;
             if (overlay_button(g_settings.ui_lang ? "Restore graphics" : "Restaurar gráficos")) {
                 xcde_quality_apply(&g_settings,QUALITY_BALANCED);
+                g_settings.environment_draw_distance = 100;
+                xcde_set_prop_lod_percent(g_settings.environment_draw_distance);
                 if (g_settings.upscaler_auto) g_settings.upscaler = g_upscaler_auto_choice;
                 g_settings.upscale_sharpness = -1.0f;
                 xcde_graphics_publish(&g_settings.graphics);
