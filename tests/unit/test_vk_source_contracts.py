@@ -314,6 +314,42 @@ class VulkanSourceContracts(unittest.TestCase):
         self.assertIn("cw_reset();", reset)
         self.assertIn("gw_reset();", reset)
 
+    # ---- memory plan vs the vertex cache (Windows vertex explosions: T-VCACHE-ASYNC, T-FRAME-LAG-VCACHE)
+    def test_out_of_memory_submit_never_drops_its_commands(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        body = draw.split("void vk_submit_extra(VkSemaphore wait", 1)[1].split("submit_seq++;", 1)[0]
+        # vc_flush has already marked the cache entries refreshed by this batch's copies
+        self.assertLess(body.index("vc_flush();"), body.index("vkQueueSubmit2("))
+        self.assertNotIn("commandBufferInfoCount = 0", body)
+
+    def test_pressure_trims_only_evict_entries_the_gpu_finished(self):
+        mem = (ROOT / "runtime/nvn/vulkan/vkmem.inc").read_text(encoding="utf-8")
+        trim = mem.split("static void vc_trim(uint64_t target) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("vk_completed_seq() + 1", trim)
+        self.assertIn("used_seq < lim", trim)
+        self.assertIn("vc_drop(", trim)  # (deferred free, not vmaDestroyBuffer)
+        self.assertNotIn("vmaDestroyBuffer", trim)
+        relieve = mem.split("static void mem_relieve(int level) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertNotIn("vc_free_dead(true)", relieve)  # (the unsubmitted batch may still reference them)
+        self.assertIn("if (!mem_on_render_thread()) return;", relieve)
+
+    def test_async_eviction_waits_for_gpu_completion(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        lookup = draw.split("static bool vcache_lookup(uint64_t addr", 1)[1].split("static int vc_pend_cmp", 1)[0]
+        self.assertIn("backend_async() ? vk_completed_seq() + 1 : pend", lookup)
+        self.assertIn("used_seq < evict_lim", lookup)
+
+    def test_frame_lag_copies_ranges_the_cache_refuses(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        direct = draw.split("static inline bool guest_direct_with_cache(", 1)[1].split("*buf = gmem_buf;", 1)[0]
+        self.assertIn("vcache_lookup(addr, size, buf, off)", direct)
+        self.assertRegex(direct, r"vc_lag.*\n.*!vc_range_gpu\(addr, size\)\)\s+return false;")
+
+    def test_frame_lag_vertex_refresh_still_stages(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        flush = draw.split("void vc_flush(void) {", 1)[1].split("vc_npend = 0;", 1)[0]
+        self.assertIn("bool stage = atomic_load(&vc_lag) && vc_stage_on();", flush)
+
 
 if __name__ == "__main__":
     unittest.main()

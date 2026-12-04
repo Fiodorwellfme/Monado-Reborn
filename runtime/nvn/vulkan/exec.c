@@ -1054,10 +1054,17 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
             mem_relieve(XCDE_MEM_CRITICAL);
             sr = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
             if (sr == VK_ERROR_OUT_OF_DEVICE_MEMORY || sr == VK_ERROR_OUT_OF_HOST_MEMORY) {
-                LOG("[mem] submission %llu dropped: out of memory twice; the frame's drawing is skipped\n",
+                // Never submit this batch without its commands: vc_flush has already marked the vertex cache's entries
+                // as refreshed by the copies in it, so skipping them would leave stale or uninitialised vertices drawn
+                // on every later frame (an explosion). Wait for the GPU to finish everything, free it all, try again.
+                LOG("[mem] submission %llu failed again: waiting for the GPU and freeing everything it finished\n",
                     (unsigned long long)submit_seq + 1);
-                si.commandBufferInfoCount = 0;
+                vkQueueWaitIdle(g_vk.queue);
+                mem_relieve(XCDE_MEM_CRITICAL);
                 sr = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
+                if (sr == VK_ERROR_OUT_OF_DEVICE_MEMORY || sr == VK_ERROR_OUT_OF_HOST_MEMORY)
+                    FATAL("[mem] out of video and system memory: the GPU could not accept frame work even after freeing "
+                          "every cache (%d). Close other programs or lower the internal resolution.\n", sr);
             }
         }
         if (sr == VK_ERROR_DEVICE_LOST) vk_devlost_dump();
@@ -8206,6 +8213,13 @@ static void vc_mark_sbufs(int stage) {
 }
 
 bool backend_async(void);
+// Has guest range [addr, addr + size) pages the GPU writes? (only the heap holds their current bytes)
+static bool vc_range_gpu(uint64_t addr, uint64_t size) {
+    if (!vc_page_gpu || addr < HEAP_BASE || addr - HEAP_BASE + size > HEAP_MAX) return true;  // (unknown: in place)
+    uint64_t lo = (addr - HEAP_BASE) / VC_PAGE, hi = (addr - HEAP_BASE + size + VC_PAGE - 1) / VC_PAGE;
+    for (uint64_t p = lo; p < hi; p++) if (vc_page_gpu[p]) return true;
+    return false;
+}
 static bool vcache_lookup(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
     if (vc_on < 0) {
         const char *e = getenv("LARECOMP_VK_VCACHE");
@@ -9535,7 +9549,16 @@ static inline bool guest_direct_with_cache(uint64_t addr, uint64_t size, VkBuffe
         }
         if (s) { *buf = s->buf; *off = addr - s->base; g_direct_limit = s->base + s->size - addr; return true; }
     }
-    if (use_cache && __builtin_expect(vc_on != 0, 0) && vcache_lookup(addr, size, buf, off)) return true;
+    if (use_cache && __builtin_expect(vc_on != 0, 0)) {
+        if (vcache_lookup(addr, size, buf, off)) return true;
+        // [XCDE] memory plan / T-FRAME-LAG: with one frame in flight an in-place read runs after the game rewrote the
+        // pages (stretched / exploding geometry). A range the cache refused - over its budget under memory pressure,
+        // table full, nothing evictable - is copied at record time instead, like a range outside the heap. Pages the
+        // GPU writes stay in place: only the heap holds their current bytes.
+        if (__builtin_expect(atomic_load_explicit(&vc_lag, memory_order_relaxed), 0) && vc_on > 0 &&
+            size <= VC_MAX_RANGE && !vc_range_gpu(addr, size))
+            return false;
+    }
     if (__builtin_expect(pt_state == 1, 0) && vc_page_gpu[(addr - HEAP_BASE) / VC_PAGE] && xsh_store_on()) {  // (T197)
         bool k = false;
         for (int i = 0; i < nwant; i++) k |= xsh_want[i] == addr;
