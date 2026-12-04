@@ -14537,7 +14537,14 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
                 bool any_blend = false;
                 for (uint32_t i = 0; i < nc; i++) {
                     if (i >= (uint32_t)st.rt.ncolor || !st.rt.color[i] || pass_color[i] == VK_FORMAT_UNDEFINED) {
-                        wm[i] = 0; be[i] = VK_FALSE; continue;
+                        wm[i] = 0; be[i] = VK_FALSE;
+                        // [XCDE] eq[] is passed to vkCmdSetColorBlendEquationEXT in full: leave no element
+                        // uninitialized (igvk64 used a garbage colorBlendOp as a static-table index and crashed).
+                        eq[i] = (VkColorBlendEquationEXT){.srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
+                            .dstColorBlendFactor = VK_BLEND_FACTOR_ZERO, .colorBlendOp = VK_BLEND_OP_ADD,
+                            .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO,
+                            .alphaBlendOp = VK_BLEND_OP_ADD};
+                        continue;
                     }
                     wm[i] = pr->no_fs ? 0 : (((pr->fi->out_mask >> (i * 4)) & 0xF) ? ((st.channel_mask >> (i * 4)) & 0xF) : 0);
                     bool on = ((st.color_state[0] >> i) & 1) && !rt_kind(st.rt.color[i]->format);
