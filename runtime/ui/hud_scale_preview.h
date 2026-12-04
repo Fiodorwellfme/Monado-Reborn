@@ -4,9 +4,13 @@
 struct HudPreviewHit {
     float box[4];
     HudScaleGroup group;
+    const char *label = nullptr;
 };
 
+enum class HudPreviewMode { Live, Exploration, ExplorationNotices, Fight, FightTargeting };
+static HudPreviewMode hud_preview_mode;
 static bool hud_preview_open;
+static std::atomic<bool> hud_preview_fullscreen;
 static float hud_preview_scale;
 static uint32_t hud_preview_disabled;
 static uint64_t hud_hit_frame, hud_present_frame;
@@ -24,6 +28,8 @@ static char hud_preset_name[HUD_PRESET_NAME_CAP];
 static bool hud_preset_save_failed;
 
 extern "C" bool menu_hud_preview_active(void) { return open_ && hud_preview_open; }
+extern "C" bool menu_hud_preview_live(void) { return menu_hud_preview_active() && hud_preview_mode == HudPreviewMode::Live; }
+extern "C" bool menu_hud_preview_fullscreen(void) { return menu_hud_preview_active() && hud_preview_fullscreen; }
 extern "C" float menu_hud_preview_scale(void) { return hud_preview_scale; }
 extern "C" uint32_t menu_hud_preview_disabled(void) { return hud_preview_disabled; }
 
@@ -51,6 +57,7 @@ extern "C" void menu_hud_preview_present(uint64_t frame, float x, float y, float
 }
 
 static void hud_preview_begin() {
+    hud_preview_fullscreen = false;
     hud_preview_scale = ui_scale_percent(g_settings.ui_scale);
     hud_preview_disabled = g_settings.hud_scale_disabled;
     hud_hit_count = 0;
@@ -124,16 +131,14 @@ static const char *const hud_preview_names[][2] = {
 };
 static_assert(IM_ARRAYSIZE(hud_preview_names) == HUD_SCALE_GROUP_COUNT);
 
-static void hud_preview_pick(bool en, float top, float bottom, bool over_controls = false) {
-    if (!hud_visible || hud_present_frame != hud_hit_frame || !hud_hit_count ||
-        hud_crop[2] <= 0 || hud_crop[3] <= 0 || hud_view[2] <= 0 || hud_view[3] <= 0) {
-        hud_selecting = false;
-        return;
-    }
+static void hud_preview_set_scale(uint32_t groups, bool custom);
+
+static void hud_preview_pick(bool en, ImVec2 scene_min, ImVec2 scene_max,
+                             const HudPreviewHit *hits, unsigned hit_count,
+                             const float view[4], const float crop[4], bool flip,
+                             bool over_controls) {
     const ImGuiIO &io = ImGui::GetIO();
     const ImVec2 mouse = io.MousePos;
-    const ImVec2 scene_min(hud_view[0], fmaxf(hud_view[1], top));
-    const ImVec2 scene_max(hud_view[0] + hud_view[2], fminf(hud_view[1] + hud_view[3], bottom));
     const bool inside = !over_controls && mouse.x >= scene_min.x && mouse.x <= scene_max.x &&
                         mouse.y >= scene_min.y && mouse.y <= scene_max.y;
     if (inside && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
@@ -152,25 +157,32 @@ static void hud_preview_pick(bool en, float top, float bottom, bool over_control
                           fminf(scene_max.y, fmaxf(mouse.y, hud_select_start.y)));
     ImDrawList *draw = ImGui::GetWindowDrawList();
     const HudPreviewHit *best = nullptr;
-    float best_area = 2.0f;
+    float best_area = FLT_MAX;
     uint32_t covered = 0;
-    for (unsigned i = 0; i < hud_hit_count; ++i) {
-        const HudPreviewHit &hit = hud_hits[i];
-        const float x0 = hud_view[0] + (hit.box[0] - hud_crop[0]) * hud_view[2] / hud_crop[2];
-        const float x1 = hud_view[0] + (hit.box[2] - hud_crop[0]) * hud_view[2] / hud_crop[2];
-        const float y0 = (hit.box[1] - hud_crop[1]) / hud_crop[3];
-        const float y1 = (hit.box[3] - hud_crop[1]) / hud_crop[3];
+    for (unsigned i = 0; i < hit_count; ++i) {
+        const HudPreviewHit &hit = hits[i];
+        const float x0 = view[0] + (hit.box[0] - crop[0]) * view[2] / crop[2];
+        const float x1 = view[0] + (hit.box[2] - crop[0]) * view[2] / crop[2];
+        const float y0 = (hit.box[1] - crop[1]) / crop[3];
+        const float y1 = (hit.box[3] - crop[1]) / crop[3];
         const ImVec2 lo(fmaxf(scene_min.x, x0),
-                        fmaxf(scene_min.y, hud_view[1] + (hud_flip ? 1 - y1 : y0) * hud_view[3]));
+                        fmaxf(scene_min.y, view[1] + (flip ? 1 - y1 : y0) * view[3]));
         const ImVec2 hi(fminf(scene_max.x, x1),
-                        fminf(scene_max.y, hud_view[1] + (hud_flip ? 1 - y0 : y1) * hud_view[3]));
+                        fminf(scene_max.y, view[1] + (flip ? 1 - y0 : y1) * view[3]));
         if (hi.x <= lo.x || hi.y <= lo.y) continue;
         const uint32_t bit = 1u << hit.group;
         const bool intersects = marquee && lo.x <= drag_max.x && hi.x >= drag_min.x &&
                                 lo.y <= drag_max.y && hi.y >= drag_min.y;
         if (intersects) covered |= bit;
-        if (intersects || ((hud_selected & bit) && (!marquee || hud_select_add)))
-            overlay_outline(draw, lo, hi);
+        if (intersects || ((hud_selected & bit) && (!marquee || hud_select_add))) {
+            if (hud_preview_mode == HudPreviewMode::Live) {
+                overlay_outline(draw, lo, hi);
+            } else {
+                const float pad = ImMax(3.f, ImGui::GetFontSize() * .10f);
+                draw->AddRect(ImVec2(lo.x - pad, lo.y - pad), ImVec2(hi.x + pad, hi.y + pad),
+                              IM_COL32(105, 207, 255, 220), pad, 0, ImMax(1.f, pad * .35f));
+            }
+        }
         if (!inside || mouse.x < lo.x || mouse.x > hi.x || mouse.y < lo.y || mouse.y > hi.y)
             continue;
         const float area = (hit.box[2] - hit.box[0]) * (hit.box[3] - hit.box[1]);
@@ -178,6 +190,12 @@ static void hud_preview_pick(bool en, float top, float bottom, bool over_control
             best = &hit;
             best_area = area;
         }
+    }
+    if (best && !marquee && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        const uint32_t bit = 1u << best->group;
+        hud_preview_set_scale(bit, !hud_scale_group_enabled(hud_preview_disabled, best->group));
+        hud_selected = bit;
+        hud_selecting = false;
     }
     if (marquee) {
         if (!overlay_font) draw->AddRectFilled(drag_min, drag_max, IM_COL32(105,207,255,35));
@@ -191,10 +209,23 @@ static void hud_preview_pick(bool en, float top, float bottom, bool over_control
     if (!best || marquee) return;
 
     const bool scaled = hud_scale_group_enabled(hud_preview_disabled, best->group);
-    ImGui::SetTooltip("%s\n%s", hud_preview_names[best->group][!en],
+    ImGui::SetTooltip("%s\n%s", best->label ? best->label : hud_preview_names[best->group][!en],
                       scaled ? (en ? "Follows HUD scale" : "Sigue la escala del HUD")
                              : (en ? "Native size" : "Tamaño original"));
 }
+
+static void hud_preview_pick_live(bool en, float top, float bottom, bool over_controls) {
+    if (!hud_visible || hud_present_frame != hud_hit_frame || !hud_hit_count ||
+        hud_crop[2] <= 0 || hud_crop[3] <= 0 || hud_view[2] <= 0 || hud_view[3] <= 0) {
+        hud_selecting = false;
+        return;
+    }
+    const ImVec2 lo(hud_view[0], ImMax(hud_view[1], top));
+    const ImVec2 hi(hud_view[0] + hud_view[2], ImMin(hud_view[1] + hud_view[3], bottom));
+    hud_preview_pick(en, lo, hi, hud_hits, hud_hit_count, hud_view, hud_crop, hud_flip, over_controls);
+}
+
+#include "hud_preview_samples.h"
 
 static void hud_preview_set_scale(uint32_t groups, bool custom) {
     const uint32_t previous = hud_preview_disabled;
@@ -283,6 +314,62 @@ static ImGuiLastItemData hud_preview_save_preset(bool en) {
     return save_item;
 }
 
+static float hud_preview_shortcut_width(const char *key, const char *label) {
+    return (overlay_font ? overlay_key_width(key) : ImGui::CalcTextSize(key).x) +
+        ImGui::GetStyle().ItemSpacing.x + ImGui::CalcTextSize(label).x;
+}
+
+static void hud_preview_shortcut_hint(const char *key, const char *label) {
+    if (overlay_font) overlay_key(key);
+    else {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(key);
+    }
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+}
+
+static void hud_preview_render_fullscreen(bool en, const ImGuiViewport &vp, const char *key) {
+    const ImGuiStyle &style = ImGui::GetStyle();
+    const float scene_height = ImMin(vp.Size.y, vp.Size.x * (720.f / 1280.f));
+    const float scene_width = scene_height * (1280.f / 720.f);
+    const bool live = hud_preview_mode == HudPreviewMode::Live && hud_visible;
+    const float left = live ? hud_view[0] : vp.Pos.x + (vp.Size.x - scene_width) * .5f;
+    const float right = live ? hud_view[0] + hud_view[2] : left + scene_width;
+    const float top = live ? hud_view[1] : vp.Pos.y + (vp.Size.y - scene_height) * .5f;
+    const float height = live ? hud_view[3] : scene_height;
+    const float frame = ImGui::GetFrameHeight();
+    const ImVec2 slider_min(left + style.WindowPadding.x, top + .38f * height);
+    const ImVec2 slider_size(frame, .50f * height);
+    const ImVec2 slider_max(slider_min.x + slider_size.x, slider_min.y + slider_size.y);
+    const bool over_slider = ImGui::IsMouseHoveringRect(slider_min, slider_max, false);
+
+    if (hud_preview_mode == HudPreviewMode::Live)
+        hud_preview_pick_live(en, vp.Pos.y, vp.Pos.y + vp.Size.y, over_slider);
+    else
+        hud_preview_draw_samples(en, vp.Pos, ImVec2(vp.Pos.x + vp.Size.x, vp.Pos.y + vp.Size.y), over_slider);
+
+    ImGui::SetCursorScreenPos(slider_min);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(48, 47, 43, 230));
+    if (ImGui::VSliderFloat("##fullscreen_hud_scale", slider_size, &hud_preview_scale,
+                           float(UI_SCALE_MIN), 100.f, "", ImGuiSliderFlags_NoRoundToFormat) && hud_debug_started)
+        hud_debug_refresh = true;
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemActive()) hud_selecting = false;
+    char value[16];
+    snprintf(value, sizeof value, "%.0f%%", hud_preview_scale);
+    const float value_width = ImGui::CalcTextSize(value).x;
+    ImGui::SetCursorScreenPos(ImVec2(slider_min.x + (frame - value_width) * .5f,
+                                   slider_min.y - frame));
+    ImGui::TextUnformatted(value);
+
+    const char *back = en ? "Exit Fullscreen" : "Salir de pantalla completa";
+    ImGui::SetCursorScreenPos(ImVec2(right - style.WindowPadding.x - hud_preview_shortcut_width(key, back),
+                                   top + height * .21f));
+    hud_preview_shortcut_hint(key, back);
+}
+
 static void hud_preview_render() {
     const bool en = g_settings.ui_lang == 1;
     const ImGuiViewport *vp = ImGui::GetMainViewport();
@@ -291,6 +378,18 @@ static void hud_preview_render() {
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground;
     if (ImGui::Begin("##hud_scale_preview", nullptr, flags)) {
+        const char *fullscreen_key = input_using_gamepad() ? "Select" : "Enter";
+        if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+            (ImGui::Shortcut(ImGuiKey_Enter, ImGuiInputFlags_RouteGlobal | ImGuiInputFlags_RouteOverFocused) ||
+             ImGui::IsKeyPressed(ImGuiKey_GamepadBack, false))) {
+            hud_preview_fullscreen = !hud_preview_fullscreen;
+            hud_selecting = false;
+        }
+        if (hud_preview_fullscreen) {
+            hud_preview_render_fullscreen(en, *vp, fullscreen_key);
+            ImGui::End();
+            return;
+        }
         const bool skinned = overlay_font != nullptr;
         const ImGuiStyle &style = ImGui::GetStyle();
         const float row = ImGui::GetFrameHeightWithSpacing();
@@ -312,7 +411,7 @@ static void hud_preview_render() {
         else ImGui::TextUnformatted(title);
 
         const ImVec2 header = ImGui::GetCursorScreenPos();
-        const float content_height = ImGui::GetFrameHeight() + (stacked_debug ? row : 0);
+        const float content_height = ImGui::GetFrameHeight() + row + (stacked_debug ? row : 0);
         const float header_height = content_height + (skinned ? 44.f : 0.f);
         if (skinned) {
             overlay_panel(ImGui::GetWindowDrawList(), header, ImVec2(ImGui::GetContentRegionAvail().x, header_height));
@@ -350,6 +449,29 @@ static void hud_preview_render() {
             focus_preset = gamepad_move && ImGui::IsItemFocused() && nav.NavMoveDir == ImGuiDir_Down;
             if (focus_preset) ImGui::NavMoveRequestCancel();
         }
+        const char *modes_en[] = {"Live preview", "Exploration 1", "Exploration 2", "Fight 1", "Fight 2"};
+        const char *modes_es[] = {"Vista en vivo", "Exploración 1", "Exploración 2", "Combate 1", "Combate 2"};
+        const char *const *modes = en ? modes_en : modes_es;
+        const char *fullscreen_label = en ? "Preview in fullscreen" : "Vista previa a pantalla completa";
+        const float fullscreen_width = hud_preview_shortcut_width(fullscreen_key, fullscreen_label);
+        const float header_right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - inset;
+        const float scene_picker_width = ImGui::GetContentRegionAvail().x -
+            fullscreen_width - inset - style.ItemSpacing.x;
+        ImGui::SetNextItemWidth(ImClamp(scene_picker_width, 1.f, 264.f));
+        if (overlay_begin_combo(en ? "##Preview scene" : "##Escena de vista previa",
+                                modes[static_cast<int>(hud_preview_mode)])) {
+            for (int i = 0; i < IM_ARRAYSIZE(modes_en); ++i) {
+                const auto mode = static_cast<HudPreviewMode>(i);
+                if (ImGui::Selectable(modes[i], mode == hud_preview_mode)) {
+                    hud_preview_mode = mode;
+                    hud_selected = 0;
+                    hud_selecting = false;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine(header_right - fullscreen_width);
+        hud_preview_shortcut_hint(fullscreen_key, fullscreen_label);
         if (skinned) ImGui::Unindent(style.FramePadding.x * 2);
         const float top = ImMax(ImGui::GetCursorScreenPos().y, header.y + header_height);
         ImGui::SetCursorPosY(ImMax(ImGui::GetCursorPosY(), vp->Size.y * .28f));
@@ -364,13 +486,6 @@ static void hud_preview_render() {
         ImGui::BeginChild("hud_controls", panel_size, ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground);
         if (skinned) ImGui::PushStyleColor(ImGuiCol_NavCursor, widget_cursor);
         hud_preview_preset_picker(en, ImGui::GetContentRegionAvail().x, focus_preset);
-        if (hud_selected) {
-            const char *selection = nullptr;
-            for (unsigned i = 0; i < HUD_SCALE_GROUP_COUNT; ++i) {
-                if (hud_selected == (1u << i)) selection = hud_preview_names[i][!en];
-            }
-            overlay_selection_label(selection ? selection : en ? "Multiple elements" : "Varios elementos");
-        }
         const char *custom = en ? "Custom scaling" : "Escala personalizada";
         const char *native = en ? "Native scaling" : "Escala nativa";
         const char *all = en ? "Scale everything" : "Escalar todo";
@@ -435,8 +550,15 @@ static void hud_preview_render() {
         const float bottom = vp->Pos.y + vp->Size.y - footer;
         const bool over_controls = ImGui::IsMouseHoveringRect(panel,
             ImVec2(panel.x + panel_size.x, panel.y + panel_size.y), false);
-        if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) hud_selecting = false;
-        else hud_preview_pick(en, top, bottom, over_controls);
+        const bool popup_open = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+        if (popup_open) hud_selecting = false;
+        if (hud_preview_mode != HudPreviewMode::Live) {
+            const ImVec2 sample_min(panel.x + panel_size.x + 24.f, top + 12.f);
+            const ImVec2 sample_max(vp->Pos.x + vp->Size.x - style.WindowPadding.x, bottom - 12.f);
+            hud_preview_draw_samples(en, sample_min, sample_max, popup_open || over_controls);
+        } else if (!popup_open) {
+            hud_preview_pick_live(en, top, bottom, over_controls);
+        }
 
         ImGui::SetCursorPosY(vp->Size.y - footer);
         if (skinned) {
