@@ -262,6 +262,7 @@ struct Cfg {
     int gpu_profile = 0, gpu_gpl = -1;
     int occlusion = -1;     // [XCDE] -1 automatic (on), 0 off, 1 on (xcde.ini occlusion)
     int grass_lod = GRASS_DEFAULT;  // [XCDE] grass draw distance preset (xcde.ini grass_lod)
+    int environment_draw_distance = 100;
     GraphicsOptions graphics = gfx_defaults();  // [XCDE] graphics options (xcde.ini keys in graphics_options.h)
     bool gpu_memory_budget = true, gpu_performance = false;
     bool fullscreen = false;
@@ -866,6 +867,7 @@ static void load() {
         else if (!strcmp(k, "gpu_gpl")) g.gpu_gpl = !strcmp(v, "on") ? 1 : !strcmp(v, "off") ? 0 : -1;
         else if (!strcmp(k, "gpu_memory_budget")) g.gpu_memory_budget = atoi(v) != 0;
         else if (!strcmp(k, "occlusion")) g.occlusion = !strcmp(v, "on") ? 1 : !strcmp(v, "off") ? 0 : -1;
+        else if (!strcmp(k, "environment_draw_distance")) g.environment_draw_distance = xcde_environment_distance_parse(v);
         else if (!strcmp(k, "grass_lod")) g.grass_lod = grass_lod_parse(v);
         else if (!strcmp(k, "rumble")) g.rumble = atoi(v) != 0;
         else if (gfx_load_key(&g.graphics, k, v)) {}  // [XCDE]
@@ -942,6 +944,7 @@ static bool save() {
         g.gpu_uuid, g.gpu_index, g.gpu_profile ? "compatibility" : "auto", g.gpu_gpl < 0 ? "auto" : g.gpu_gpl ? "on" : "off",
         g.gpu_memory_budget, xcde_quality_name(g.quality_preset));
     fprintf(f, "occlusion = %s\n", g.occlusion == 1 ? "on" : g.occlusion == 0 ? "off" : "auto");
+    fprintf(f, "environment_draw_distance = %d\n", g.environment_draw_distance);
     fprintf(f, "grass_lod = %s\n", grass_lod_ini[grass_lod_valid(g.grass_lod)]);
     gfx_save(f, &g.graphics);  // [XCDE]
     fprintf(f,"low_memory = %d\ndynamic_min_height = %d\ndynamic_max_height = %d\neffects_off = %u\n",g.gpu_performance,g.dynamic_min_height,g.dynamic_max_height,g.effects_off);
@@ -2324,6 +2327,9 @@ static void tab_diagnostics() {
     ImGui::SeparatorText(T("Variables de entorno"));
     ImGui::TextWrapped("%s", T("Se pasan al juego al iniciar. Ejemplo: XCDE_RSC_PIXEL=1 (se aplica la próxima vez que pulses JUGAR)."));
     ImGui::TextDisabled("%s", T("Se guardan en xcde_env.ini (también puedes editarlas ahí)."));
+    ImGui::TextWrapped("%s", en
+        ? "Grass optimizations are enabled by default. Set XCDE_FOLIAGE_BLOCK_REUSE, XCDE_FOLIAGE_CELL_BULK, or XCDE_FOLIAGE_BATCH to 0 to disable the corresponding optimization."
+        : "Las optimizaciones de la hierba están activadas por defecto. Pon XCDE_FOLIAGE_BLOCK_REUSE, XCDE_FOLIAGE_CELL_BULK o XCDE_FOLIAGE_BATCH a 0 para desactivar la optimización correspondiente.");
     int focus_row = -1;  // (an existing blank row is reused instead of adding another one)
     bool env_changed = false;
     ImGui::BeginDisabled(g.nenv >= NENV);
@@ -2618,12 +2624,27 @@ static void tab_graphics() {
     ImGui::SeparatorText(en ? "Shadows" : "Sombras");
     monado_gfx_group(&g.graphics, gfx_ui_shadows, en, 260 * g_scale);
     ImGui::SeparatorText(en ? "Detail" : "Detalle");
-    g.grass_lod = grass_lod_valid(g.grass_lod);  // [XCDE] grass draw distance (also live in F1)
-    monado_combo(g.ui_lang ? "Grass distance" : "Distancia de la hierba", &g.grass_lod,
-                 g.ui_lang ? grass_lod_labels : grass_lod_labels_es, GRASS_PRESET_COUNT);
-    ImGui::SetItemTooltip("%s", g.ui_lang
-        ? "Keeps grass visible farther away. Higher settings cost FPS. Original keeps High's nearby detail at the original distance; Low halves reach. Ultra (3x) draws much more grass and is the maximum. Also live in F1."
-        : "Mantiene la hierba visible más lejos. Los valores altos cuestan FPS. Original conserva el detalle cercano de Alta a la distancia original; Baja reduce el alcance a la mitad. Ultra (3x) dibuja mucha más hierba y es el máximo. También en vivo en F1.");
+    g.grass_lod = grass_lod_valid(g.grass_lod);
+    const char *const *grass_labels = en ? grass_lod_labels : grass_lod_labels_es;
+    ImGui::SetNextItemWidth(260 * g_scale);
+    if (monado_begin_combo(en ? "Grass distance" : "Distancia de la hierba", grass_labels[g.grass_lod])) {
+        for (int i = 0; i < GRASS_PRESET_COUNT; ++i) {
+            if (i == GRASS_RETIRED_EXTREME) continue;
+            if (ImGui::Selectable(grass_labels[i], i == g.grass_lod)) g.grass_lod = i;
+            if (i == g.grass_lod) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("%s", en
+        ? "Scales grass, flowers, and other foliage. Higher settings increase rendering cost."
+        : "Escala la distancia de la hierba, las flores y el resto de la vegetación. Los valores más altos aumentan el coste de renderizado.");
+    ImGui::SetNextItemWidth(260 * g_scale);
+    ImGui::SliderInt(en ? "Environment Draw Distance" : "Distancia de dibujado del entorno",
+                     &g.environment_draw_distance, XCDE_DRAW_DISTANCE_MIN_PERCENT,
+                     XCDE_DRAW_DISTANCE_MAX_PERCENT, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetItemTooltip("%s", en
+        ? "Scales visibility and LOD transitions for environment props."
+        : "Escala la visibilidad y las transiciones LOD de los objetos del entorno.");
     monado_gfx_group(&g.graphics, gfx_ui_detail, en, 260 * g_scale);
     ImGui::SeparatorText(en ? "Effects" : "Efectos");
     ImGui::Checkbox(T("Profundidad de campo (desenfoque del juego)"), &g.dof);
@@ -2679,6 +2700,7 @@ static void tab_graphics() {
     if (g.quality_preset==preset_before && !xcde_quality_equal(before,xcde_quality_current(&editable))) g.quality_preset=QUALITY_CUSTOM;
     if (ImGui::Button(g.ui_lang ? "Restore graphics" : "Restaurar gráficos")) {
         xcde_quality_apply(&editable,QUALITY_BALANCED); quality_from_settings(editable);
+        g.environment_draw_distance = 100;
         g.sharpness = -1.0f;
     }
 

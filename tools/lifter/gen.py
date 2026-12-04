@@ -20,7 +20,7 @@ from unicorn import arm64_const as A
 from analyze import eh_frame_functions
 from lifter import Insn, Lifter, Unsupported, bits, emit_asm_batch, hx, sext
 from nso import Nso, R_AARCH64_RELATIVE
-from patchfmt import JumpTable
+from patchfmt import CallPatch, JumpTable, LocalOpPatch, PatchMismatch, SyncedOpPatch
 import flags  # noqa: E402  (function-local NZCV, from TotK Recomp)
 import regs  # noqa: E402  (function-local general registers, from TotK Recomp)
 
@@ -396,6 +396,9 @@ class Module:
                 s = [t for x in jt for t in idx(x)] if jt and jt != 'all' else []
             else:
                 s = []   # ret, trap
+            patch = PATCHES.get(entry + 4 * i)
+            if isinstance(patch, SyncedOpPatch):
+                s += idx(patch.target)
             succ.append(s)
         succ.append([])
         return succ
@@ -421,7 +424,7 @@ class Module:
         """Record that the lines from `mark` on belong to instruction i (until the next mark)."""
         owner[mark] = i
 
-    def reg_locals(self, out, marks, decl_at, insns, entry, end, tables):
+    def reg_locals(self, out, marks, decl_at, insns, entry, end, tables, call_patches):
         """Rewrite a function's lines for the register plan (tools/lifter/regs.py): registers on locals, markers
         expanded into spills and reloads, the locals declared after the flags."""
         n = len(insns)
@@ -439,7 +442,8 @@ class Module:
         clean = {i for i, ins in enumerate(insns) if ins.kind in ('bl', 'blr') or regs.RELOAD in texts[i]}
         rp = regs.plan(texts, self.flow(insns, entry, end, tables), clean, REG_LOCALS,
                        regs.CALLEE_SAVED if CALLEE_TRUST else frozenset())
-        res = [rp.resolve(i, line) if i is not None else line for line, i in zip(out, own)]
+        res = [rp.resolve(i, line, rewrite=i not in call_patches) if i is not None else line
+               for line, i in zip(out, own)]
         if rp.regs:
             res.insert(decl_at, '    ' + rp.decl())
             self.stats['reg_local_functions'] += 1
@@ -500,11 +504,23 @@ class Module:
         # all-instruction dispatch, patched or randomizer sites and inline-asm batches keep them in c->nzcv.
         insns = [self.lift(a) for a in range(entry, end, 4)]
         rewritten = {}
-        eligible = (not all_labels and not rando_here and not any(i.kind == 'asm' for i in insns)
-                    and not any(a in PATCHES and not isinstance(PATCHES[a], JumpTable) for a in range(entry, end, 4)))
-        if eligible and REG_LOCALS:
+        patches = {i: PATCHES[a] for i, a in enumerate(range(entry, end, 4))
+                   if a in PATCHES and not isinstance(PATCHES[a], JumpTable)}
+        call_patches = {i for i, patch in patches.items()
+                        if isinstance(patch, CallPatch) and insns[i].kind == 'bl'}
+        local_ops = {i for i, patch in patches.items()
+                     if isinstance(patch, LocalOpPatch) and insns[i].kind == 'op'}
+        synced_ops = {i: patch for i, patch in patches.items() if isinstance(patch, SyncedOpPatch)}
+        for i, patch in synced_ops.items():
+            if insns[i].kind != 'op' or (patch.target is not None and
+                    (patch.target % 4 or not entry <= patch.target < end)):
+                raise PatchMismatch(f'invalid synchronized op at {entry + 4*i:#x}')
+            if patch.target is not None:
+                labels.add(patch.target)
+        eligible = not all_labels and not rando_here and not any(i.kind == 'asm' for i in insns)
+        if eligible and REG_LOCALS and len(call_patches) + len(local_ops) + len(synced_ops) == len(patches):
             SP, RL, RC = regs.SPILL, regs.RELOAD, regs.RELOAD_CALL
-        if eligible:
+        if eligible and not patches:
             try:
                 plan = self.flag_plan(insns, entry, end, tables)
                 if plan.used:
@@ -550,7 +566,19 @@ class Module:
                 continue
             if a in PATCHES and not isinstance(PATCHES[a], JumpTable):
                 flush()
-                out.append('    ' + PATCHES[a].apply(self, a))
+                code = PATCHES[a].apply(self, a)
+                if i in synced_ops:
+                    patch = synced_ops[i]
+                    helper = f'{SP}{code}{RL}'
+                    if patch.target is not None:
+                        helper += f' if (take_patch_branch) goto L_{patch.target:x};'
+                    helper = '{ ' + helper + ' }'
+                    if patch.condition:
+                        helper = f'\n#if {patch.condition}\n{helper}\n#else\n{SP}{RL}\n#endif\n'
+                    code = ins.code + ' ' + helper
+                elif SP and i in call_patches:
+                    code = f'{SP}{code}{RL}'
+                out.append('    ' + code)
                 last = 'op'
                 continue
             k = ins.kind
@@ -606,7 +634,7 @@ class Module:
             out.append('    ' + jump(end, len(insns)) if end < self.hi else f'    rt_udf(c, {hx(end)});')
         if SP:
             self._own(owner, tail, len(insns))
-            out = self.reg_locals(out, owner, decl_at, insns, entry, end, tables)
+            out = self.reg_locals(out, owner, decl_at, insns, entry, end, tables, call_patches)
         if all_labels:
             out.append('L_dispatch:')
             cases = ' '.join(f'case {hx(t)}: goto L_{t:x};' for t in range(entry, end, 4))

@@ -6,22 +6,17 @@
 
 #define XCDE_FOLIAGE_DEFAULT_SCALE 1.7f
 #define XCDE_FOLIAGE_MIN_SCALE .5f
-/* Coverage grows with radius squared: 3x covers 9x the authored area and
- * overran the old 9x patch pool in dense areas, corrupting grass vertices
- * (GitHub #171). The private block below keeps 24x pool capacity (84 MiB) and
- * a 512 KiB bitmap so dense zones have generous headroom at the 1500-unit
- * endpoint. The diagnostic override is clamped to the same 3x maximum. */
-#define XCDE_FOLIAGE_MAX_SCALE 3.f
+#define XCDE_FOLIAGE_MAX_SCALE 20.f
 #define XCDE_FOLIAGE_AUTHORED_MAX_RADIUS 500.f
-#define XCDE_FOLIAGE_MAX_RADIUS 1500.f
-#define XCDE_FOLIAGE_BITMAP_BYTES 0x80000u
-#define XCDE_FOLIAGE_POOL_BYTES (0x380000u * 24u)
-#define XCDE_FOLIAGE_METADATA_BYTES 0x20000u
+#define XCDE_FOLIAGE_MAX_RADIUS 10000.f
+/* Five layers of 5-unit cells need about 10 MB at the largest radius.
+ * A 20x radius covers 400x the authored area, so reserve 512x patch capacity
+ * and keep the placement lists separate from the grid-selector scratch. */
+#define XCDE_FOLIAGE_BITMAP_BYTES 0x1000000u
+#define XCDE_FOLIAGE_POOL_BYTES (0x380000u * 512u)
+#define XCDE_FOLIAGE_METADATA_BYTES 0x4000000u
 
-/* Scale authored local ranges, preserving the broad 7000/8000 fallbacks.
- * Allocate for the largest live preset at map startup. A 512 KiB bitmap fits
- * five 5-unit layers at the full 1500-unit endpoint with headroom, including
- * the guest's extra 32-byte clear block. */
+/* Scale the fade interval and preserve the broad 7000/8000 fallbacks. */
 static inline float xcde_foliage_far_scaled(float near_r, float far_r, float scale) {
     if (!isfinite(near_r) || !isfinite(far_r) || near_r < 0.f ||
         far_r <= near_r || far_r > XCDE_FOLIAGE_AUTHORED_MAX_RADIUS || !isfinite(scale) ||
@@ -48,3 +43,10 @@ uint32_t xcde_foliage_pool_layout(int part);
 
 uint64_t xcde_foliage_pool_alloc(uint64_t owner);
 void xcde_foliage_pool_free(uint64_t address);
+
+enum { FOLIAGE_CPU_SELECT, FOLIAGE_CPU_PACK, FOLIAGE_CPU_COMMANDS, FOLIAGE_CPU_VULKAN, FOLIAGE_CPU_PHASES };
+bool xcde_foliage_cpu_profile_enabled(void);
+uint64_t xcde_foliage_cpu_stamp(void);
+void xcde_foliage_cpu_elapsed(unsigned phase, uint64_t start);
+void xcde_foliage_cpu_report(uint64_t frame);
+void xcde_foliage_replay_presented(uint64_t frame);
