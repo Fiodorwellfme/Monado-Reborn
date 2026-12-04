@@ -276,6 +276,13 @@ class VulkanSourceContracts(unittest.TestCase):
         gpu_acc = exec_c.split("static void cw_gpu_access(const Prog *pr, bool xfb) {", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("si->uses_gmem_store && !(stage == 0 && xfb && si->xfb_only_store)", gpu_acc)
         self.assertIn("pr->point_writer != WRITER_UNKNOWN", gpu_acc)
+        # #337: stores and transform feedback into a hoisted writer's window go to its slot instead of dropping it
+        # (the heap never received the hoisted bytes, so readers sent back to it saw stale bone matrices).
+        self.assertIn("(CwOverride){base, n, slot, true}", exec_c)
+        self.assertIn("if (cw_gw_window_for_store(a, 0) < 0) cw_invalidate_gpu_write(a, a + n, pr->code[0]);", gpu_acc)
+        self.assertIn("cw_gw_window_for_store(a, 0) < 0) cw_invalidate_gpu_write(a, a + n, st.program->stages[5].code_addr)", exec_c)
+        self.assertIn("int w = cw_gw_window_for_store(at, bytes);", exec_c)
+        self.assertIn("if (!xfb_gw && (cw_novr || cw_npend || cw_ndone)) {", exec_c)
 
         # 4. Compute dispatches and buffer commands invalidate snapshots and track GPU stores.
         dispatch = exec_c.split("static void dispatch_compute(", 1)[1].split("stat_dispatches++;", 1)[0]
