@@ -14,7 +14,90 @@ enum OverlayArt {
     TrackLeft, TrackRight, TrackCenter, FillLeft, FillRight, FillCenter,
     Divider, SwordBanner, MenuSelected, KeyPlate, BackIcon, ToggleCircle, ToggleGreen,
     OptionsTitleShadow, OptionsTitleFace, OptionsTitleShadowEs, OptionsTitleFaceEs,
-    HudTitleShadow, HudTitleFace, HudTitleShadowEs, HudTitleFaceEs, OverlayArtCount
+    HudTitleShadow, HudTitleFace, HudTitleShadowEs, HudTitleFaceEs, OverlayArtCount,
+    PreviewMap = OverlayArtCount, PreviewMapRim, PreviewMoon, PreviewMarker, PreviewEnemyMarker,
+    PreviewTalk, PreviewAutosave, PreviewChance, PreviewWarning, PreviewVision,
+    PreviewEnemy, PreviewEffect, PreviewDebuff, PreviewDigit1, PreviewDigit2, PreviewDigit8, PreviewDigit0,
+    PreviewCommandY, PreviewCommandA,
+    PreviewL,
+    PreviewR,
+    PreviewZL,
+    PreviewZR,
+    PreviewDpad,
+    PreviewSaveRim,
+    PreviewSaveGlow,
+    PreviewPromptDot,
+    PreviewSpeechTail,
+    PreviewSpeechNameLeft,
+    PreviewSpeechNameRight,
+    PreviewSpeechNameCenter,
+    PreviewSpeechLeft,
+    PreviewSpeechRight,
+    PreviewSpeechTop,
+    PreviewSpeechBottom,
+    PreviewSpeechCenter,
+    PreviewSpeechTL,
+    PreviewSpeechBL,
+    PreviewSpeechTR,
+    PreviewSpeechBR,
+    PreviewTimingDisk,
+    PreviewTimingRing,
+    PreviewTimingButton,
+    PreviewWarningPlate,
+    PreviewAttack,
+    PreviewArtDisk,
+    PreviewArtSelect,
+    PreviewArtUp,
+    PreviewArtDown,
+    PreviewArtEye,
+    PreviewArtSide,
+    PreviewArtBack,
+    PreviewArtTalent,
+    PreviewArtHeal,
+    PreviewArtBreak,
+    PreviewArtThrust,
+    PreviewLandmark,
+    PreviewToast,
+    PreviewNight,
+    PreviewNightGlow,
+    PreviewTarget,
+    PreviewTargetDot,
+    PreviewEnemyPin,
+    PreviewEnemyDots,
+    PreviewShulk,
+    PreviewReyn,
+    PreviewSharla,
+    PreviewGauge, PreviewGaugeDisk, PreviewGaugeIcon,
+    PreviewGaugeGlint,
+    PreviewPartyEXP,
+    PreviewPartyHP,
+    PreviewPartyHPBack,
+    PreviewPartyUp,
+    PreviewPartyDown,
+    PreviewPartyBarrier,
+    PreviewPartyDefense,
+    PreviewPartyAura,
+    PreviewPartyPoison,
+    PreviewAffinityRing,
+    PreviewAffinityHeart, PreviewAffinityShulk, PreviewAffinitySharla,
+    PreviewAggro,
+    PreviewSpellRing,
+    PreviewNpcTriangle,
+    PreviewItemsPlate,
+    PreviewWarningGlow,
+    PreviewVisionRim,
+    PreviewVisionBand,
+    PreviewVisionAttack,
+    PreviewVisionKO,
+    PreviewVisionTimer,
+    PreviewVisionTimerFill,
+    PreviewVisionEnemy,
+    PreviewVisionReyn,
+    PreviewVisionTimerRim,
+    PreviewArtCooldownBase,
+    PreviewArtCooldownArc,
+    PreviewArtRun,
+    OverlayArtWithPreviewCount
 };
 
 struct OverlaySprite {
@@ -24,8 +107,9 @@ struct OverlaySprite {
     std::vector<unsigned char> rgba;
 };
 
-static std::array<OverlaySprite, OverlayArtCount> overlay_art;
+static std::array<OverlaySprite, OverlayArtWithPreviewCount> overlay_art;
 static ImFont *overlay_font;
+static ImFont *overlay_mincho;
 // Distinguishes sprite vertices from glyphs and solid-color widgets in the HDR pass.
 static constexpr ImU32 overlay_sprite_rgb = IM_COL32(254,255,255,0);
 
@@ -93,12 +177,16 @@ static std::vector<overlay_romfs::Record> overlay_load_pack() {
 
 static std::vector<overlay_romfs::Record> overlay_preloaded;
 static bool overlay_romfs_attempted;
+static std::vector<overlay_romfs::Record> overlay_mincho_preloaded;
+static std::vector<overlay_romfs::Record> overlay_preview_preloaded;
 
 static void overlay_preload_romfs() {
     if (overlay_romfs_attempted) return;
     overlay_romfs_attempted = true;
     const uint64_t start = SDL_GetTicksNS();
     overlay_preloaded = overlay_romfs::load();
+    overlay_preview_preloaded = overlay_romfs::load_preview_art();
+    overlay_mincho_preloaded = overlay_romfs::load(true);
     rt_logf("[overlay-skin] RomFS decoded %zu records in %.2f ms\n",
             overlay_preloaded.size(), (SDL_GetTicksNS() - start) / 1e6);
 }
@@ -139,6 +227,10 @@ static void overlay_load_skin(ImFontAtlas &atlas, float font_size) {
     const bool native = !records.empty();
     if (!native) records = overlay_load_pack();
     if (records.empty()) return;
+    const unsigned base_count = records.size();
+    records.insert(records.end(), overlay_preview_preloaded.begin(), overlay_preview_preloaded.end());
+    const unsigned mincho_start = records.size();
+    records.insert(records.end(), overlay_mincho_preloaded.begin(), overlay_mincho_preloaded.end());
     const unsigned count = records.size();
     // Give bilinear filtering transparent texels around the original knob.
     Record &knob = records[Knob];
@@ -164,20 +256,23 @@ static void overlay_load_skin(ImFontAtlas &atlas, float font_size) {
     static const ImWchar seed_range[] = {0xFFFD, 0xFFFD, 0};
     cfg.GlyphRanges = seed_range;
     ImFont *font = atlas.AddFontDefault(&cfg);
+    ImFont *mincho = mincho_start < count ? atlas.AddFontDefault(&cfg) : nullptr;
     std::vector<int> rects;
-    const float scale = font_size / 30.f;  // (the game font's cell is drawn for ~30 px text)
-    for (Record &r : records) {
-        if (!r.code) {
+    const float scale = font_size / 30.f;
+    for (unsigned i = 0; i < count; ++i) {
+        Record &r = records[i];
+        if (!r.width || !r.height) {
+            rects.push_back(-1);
+        } else if (!r.code) {
             rects.push_back(atlas.AddCustomRectRegular(r.width, r.height));
         } else {
-            // Render the glyph at the size it is drawn (font_size is in window pixels: menu_vk.cpp
-            // overlay_build_fonts), not at its native cell size.
             const unsigned out_w = ImMax(1u, unsigned(lroundf(r.width * scale)));
             const unsigned out_h = ImMax(1u, unsigned(lroundf(r.height * scale)));
             r.pixels = overlay_glyph_pixels(r, out_w, out_h);
             r.width = out_w;
             r.height = out_h;
-            rects.push_back(atlas.AddCustomRectFontGlyph(font, ImWchar(r.code),
+            ImFont *face = i < mincho_start ? font : mincho;
+            rects.push_back(atlas.AddCustomRectFontGlyph(face, ImWchar(r.code),
                 r.width, r.height, r.advance * scale, ImVec2(0, (float(r.top) - 7) * scale)));
         }
     }
@@ -187,6 +282,7 @@ static void overlay_load_skin(ImFontAtlas &atlas, float font_size) {
     atlas.GetTexDataAsRGBA32(&pixels, &width, &height);
     for (unsigned i = 0; i < count; ++i) {
         Record &r = records[i];
+        if (rects[i] < 0) continue;
         const ImFontAtlasCustomRect *rect = atlas.GetCustomRectByIndex(rects[i]);
         if (!rect->IsPacked()) return;
         for (unsigned y = 0; y < r.height; ++y) {
@@ -201,7 +297,7 @@ static void overlay_load_skin(ImFontAtlas &atlas, float font_size) {
             }
         }
         if (!r.code) {
-            OverlaySprite &sprite = overlay_art[i];
+            OverlaySprite &sprite = overlay_art[i < base_count ? i : OverlayArtCount + i - base_count];
             sprite.width = r.width;
             sprite.height = r.height;
             sprite.rect = rects[i];
@@ -213,15 +309,17 @@ static void overlay_load_skin(ImFontAtlas &atlas, float font_size) {
             sprite.max.x -= .5f / width;
             sprite.max.y -= .5f / height;
         } else {
-            const int index = font->IndexLookup[r.code];
-            if (index >= font->Glyphs.Size) continue;
-            ImFontGlyph &glyph = font->Glyphs[index];
-            glyph.X1 = glyph.X0 + r.width;  // (already at its drawn size)
+            ImFont *face = i < mincho_start ? font : mincho;
+            const int index = face->IndexLookup[r.code];
+            if (index >= face->Glyphs.Size) continue;
+            ImFontGlyph &glyph = face->Glyphs[index];
+            glyph.X1 = glyph.X0 + r.width;
             glyph.Y1 = glyph.Y0 + r.height;
         }
     }
     atlas.TexPixelsUseColors = true;
     overlay_font = font;
+    overlay_mincho = mincho;
     rt_logf("[overlay-skin] %s loaded in %.2f ms (%u records)\n",
             native ? "RomFS" : "local pack", (SDL_GetTicksNS() - start) / 1e6, count);
 }
