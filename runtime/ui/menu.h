@@ -17,6 +17,8 @@ typedef union SDL_Event SDL_Event;
 bool menu_handle_event(const SDL_Event *e);
 bool menu_is_open(void);
 bool menu_hud_preview_active(void);
+bool menu_hud_preview_live(void);
+bool menu_hud_preview_fullscreen(void);
 // Render thread: while a setting that changes the picture is hovered or adjusted, the Options overlay turns
 // see-through and the presentation draws the game sharp behind it.
 bool menu_options_scene_preview(void);

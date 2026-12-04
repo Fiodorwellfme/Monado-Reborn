@@ -114,3 +114,5 @@ Monado HDR frame 189242	Draw	Transparent menu feedback fade	109121	193		pass_189
 Vanilla Options title frame 1130	Draw	Options sword banner	1697	69	69	pass_069.png	2560x1440	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	496x88/0x4d
 Vanilla Options title frame 1130	Draw	Options title shadow	1710	70	70	pass_070.png	2560x1440	72d7be7800	72d7be7b00	1ab787fcb8842a77	ccc3653e158b51c9		yes	7	4	7	2052x2144/0x1
 Vanilla Options title frame 1130	Draw	Options title face	1723	71	71	pass_071.png	2560x1440	72d7be6d00	72d7be7000	1ab787fcb8842a77	01d12398c94b9eef		yes	7	4	7	2052x2144/0x1
+Barren Moor frame 50505	Draw	Full-frame scene tint	26165	153		pass_50505_194.png	2560x1440	72d764f900	72d764fc00	6471a01cb01ab300	e5045f7ea32dd918		yes	7	4	1	64x64/25
+Aqua Nebula HUD preview	Draw	Distant target center dot	10798	192		pass_197.png	2560x1440	72d7bcba00	72d7bcbd00	667acba11fccef3f	2f27feadc02db328		yes	4	6	1	40x40/4d

@@ -869,7 +869,7 @@ static uint64_t rp_frame;
 
 static void present_composite(VkCommandBuffer cb, VkImageView src, VkViewport scene,
                               const float pv[8], const float sdr_map[3], bool pq, uint64_t frame) {
-    const bool preview = menu_hud_preview_active();
+    const bool preview = menu_hud_preview_live();
     const bool options = menu_is_open() && !preview;
     // Options over a visual setting: the scene is drawn sharp in its own place, as in play (menu_vk.cpp fades the menu).
     const bool show_scene = !options || menu_options_scene_preview();
@@ -878,7 +878,8 @@ static void present_composite(VkCommandBuffer cb, VkImageView src, VkViewport sc
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     post_bind_samplers(cb, present_layout, present_set_layout, &src, 1);
     vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 32, pv);
-    if ((preview || options) && scene.width > 0 && scene.height > 0) {
+    const bool fullscreen = preview && menu_hud_preview_fullscreen();
+    if (((preview && !fullscreen) || options) && scene.width > 0 && scene.height > 0) {
         // Cover the window with the scene's own aspect ratio (cropped, never stretched) under the blur.
         const float cover = fmaxf(full.width / scene.width, full.height / scene.height);
         const VkViewport backdrop_vp = {(full.width - scene.width * cover) * .5f, (full.height - scene.height * cover) * .5f,
@@ -890,14 +891,16 @@ static void present_composite(VkCommandBuffer cb, VkImageView src, VkViewport sc
     }
     if (preview) {
         const float scale = overlay_pixel_scale(full.width, full.height);
-        const float left = OVERLAY_PREVIEW_LEFT * scale, top = OVERLAY_PREVIEW_TOP * scale;
-        const float available_w = full.width - left - OVERLAY_PREVIEW_RIGHT * scale;
-        const float available_h = full.height - top - OVERLAY_PREVIEW_BOTTOM * scale;
-        const float fit = fminf(available_w / scene.width, available_h / scene.height);
-        scene.width *= fit;
-        scene.height *= fit;
-        scene.x = left + (available_w - scene.width) * .5f;
-        scene.y = top + (available_h - scene.height) * .5f;
+        if (!fullscreen) {
+            const float left = OVERLAY_PREVIEW_LEFT * scale, top = OVERLAY_PREVIEW_TOP * scale;
+            const float available_w = full.width - left - OVERLAY_PREVIEW_RIGHT * scale;
+            const float available_h = full.height - top - OVERLAY_PREVIEW_BOTTOM * scale;
+            const float fit = fminf(available_w / scene.width, available_h / scene.height);
+            scene.width *= fit;
+            scene.height *= fit;
+            scene.x = left + (available_w - scene.width) * .5f;
+            scene.y = top + (available_h - scene.height) * .5f;
+        }
         menu_hud_preview_present(frame, scene.x / scale, scene.y / scale, scene.width / scale,
                                  scene.height / scale, pv + 4, pv[0] > .5f, true);
     }

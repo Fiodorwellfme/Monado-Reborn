@@ -315,7 +315,7 @@ static uint8_t *decode(const uint8_t *src, size_t len, int w, int h, int fmt, bo
 
 // Host overlays use the same block-linear resources as the keyboard icon patcher.
 uint8_t *xcde_decode_ui_rgba(const uint8_t *src, size_t len, int w, int h, int format) {
-    if (w <= 0 || h <= 0 || w > 1024 || h > 1024 || (w % 4) || (h % 4)) return NULL;
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || (w % 4) || (h % 4)) return NULL;
     return decode(src, len, w, h, format, true);
 }
 

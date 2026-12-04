@@ -179,6 +179,7 @@ extern "C" bool menu_handle_event(const SDL_Event *e) {
         return true;
     }
     if (open_ && key_pressed && e->key.scancode == SDL_SCANCODE_ESCAPE) {
+        if (menu_hud_preview_active() && hud_preview_fullscreen.exchange(false)) return true;
         open_ = false;
         input_reset();
         return true;
@@ -303,6 +304,7 @@ static ImGuiKey pad_key(Uint8 b) {
     case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return ImGuiKey_GamepadL1;
     case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return ImGuiKey_GamepadR1;
     case SDL_GAMEPAD_BUTTON_START: return ImGuiKey_GamepadStart;
+    case SDL_GAMEPAD_BUTTON_BACK: return ImGuiKey_GamepadBack;
     default: return ImGuiKey_None;
     }
 }
@@ -328,6 +330,10 @@ static void overlay_controller_back() {
     if (g.ActiveId) ImGui::ClearActiveID();
     if (g.OpenPopupStack.Size > 0) {
         ImGui::ClosePopupToLevel(g.OpenPopupStack.Size-1, true);
+        return;
+    }
+    if (menu_hud_preview_active() && hud_preview_fullscreen.exchange(false)) {
+        hud_selecting = false;
         return;
     }
     ImGuiWindow *child = g.NavWindow ? g.NavWindow->RootWindowForNav : nullptr;
