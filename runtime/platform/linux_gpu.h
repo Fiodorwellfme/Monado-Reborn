@@ -14,8 +14,39 @@ static int gpu_heap_fd = -1;
 static uintptr_t gpu_heap_base;
 static size_t gpu_heap_size;
 
+// [XCDE] memory plan: the heap BO is populated in full at boot and takes its whole size out of the GTT pool that the
+// driver also needs for the renderer's own host-visible memory. Use it only with room to spare on both counts; the
+// anonymous heap it replaces is populated as the game touches it. A 0 return: unknown (then allowed, as before).
+static uint64_t linux_gpu_read_mb(unsigned major, unsigned minor, const char *file) {
+    char path[96];
+    snprintf(path, sizeof path, "/sys/dev/char/%u:%u/device/%s", major, minor, file);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    unsigned long long v = 0;
+    if (fscanf(f, "%llu", &v) != 1) v = 0;
+    fclose(f);
+    return v >> 20;
+}
+
+static bool linux_gpu_heap_fits(size_t size, unsigned render_major, unsigned render_minor) {
+    uint64_t need = (uint64_t)(size >> 20), gtt = linux_gpu_read_mb(render_major, render_minor, "mem_info_gtt_total");
+    if (gtt && need + 1024 > gtt) {
+        rt_logf("[gpu] guest heap stays in ordinary memory: %llu MiB heap leaves too little of the %llu MiB GTT pool\n",
+                (unsigned long long)need, (unsigned long long)gtt);
+        return false;
+    }
+    uint64_t total, avail, commit;
+    if (plat_mem_status(&total, &avail, &commit) && avail && (avail >> 20) < need + 1536) {
+        rt_logf("[gpu] guest heap stays in ordinary memory: %llu MiB RAM free, %llu MiB heap would be populated at once\n",
+                (unsigned long long)(avail >> 20), (unsigned long long)need);
+        return false;
+    }
+    return true;
+}
+
 static int linux_gpu_heap_map(void *address, size_t size, unsigned render_major, unsigned render_minor) {
     if (!size || ((uintptr_t)address & 4095) || (size & 4095) || gpu_heap_fd >= 0) return -1;
+    if (!linux_gpu_heap_fits(size, render_major, render_minor)) return -1;
     char path[40];
     snprintf(path, sizeof path, "/dev/dri/renderD%u", render_minor);
     int amd = open(path, O_RDWR | O_CLOEXEC);

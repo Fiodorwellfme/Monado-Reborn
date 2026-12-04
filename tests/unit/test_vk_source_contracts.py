@@ -314,6 +314,90 @@ class VulkanSourceContracts(unittest.TestCase):
         self.assertIn("cw_reset();", reset)
         self.assertIn("gw_reset();", reset)
 
+    # ---- memory plan vs the vertex cache (Windows vertex explosions: T-VCACHE-ASYNC, T-FRAME-LAG-VCACHE)
+    def test_out_of_memory_submit_never_drops_its_commands(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        body = draw.split("void vk_submit_extra(VkSemaphore wait", 1)[1].split("submit_seq++;", 1)[0]
+        # vc_flush has already marked the cache entries refreshed by this batch's copies
+        self.assertLess(body.index("vc_flush();"), body.index("vkQueueSubmit2("))
+        self.assertNotIn("commandBufferInfoCount = 0", body)
+
+    def test_pressure_trims_only_evict_entries_the_gpu_finished(self):
+        mem = (ROOT / "runtime/nvn/vulkan/vkmem.inc").read_text(encoding="utf-8")
+        trim = mem.split("static void vc_trim(uint64_t target) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("vk_completed_seq() + 1", trim)
+        self.assertIn("used_seq < lim", trim)
+        self.assertIn("vc_drop(", trim)  # (deferred free, not vmaDestroyBuffer)
+        self.assertNotIn("vmaDestroyBuffer", trim)
+        relieve = mem.split("static void mem_relieve(int level) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertNotIn("vc_free_dead(true)", relieve)  # (the unsubmitted batch may still reference them)
+        self.assertIn("if (!mem_on_render_thread()) return;", relieve)
+
+    def test_async_eviction_waits_for_gpu_completion(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        lookup = draw.split("static bool vcache_lookup(uint64_t addr", 1)[1].split("static int vc_pend_cmp", 1)[0]
+        self.assertIn("backend_async() ? vk_completed_seq() + 1 : pend", lookup)
+        self.assertIn("used_seq < evict_lim", lookup)
+
+    def test_frame_lag_copies_ranges_the_cache_refuses(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        direct = draw.split("static inline bool guest_direct_with_cache(", 1)[1].split("*buf = gmem_buf;", 1)[0]
+        self.assertIn("vcache_lookup(addr, size, buf, off)", direct)
+        self.assertRegex(direct, r"vc_lag.*\n.*!vc_range_gpu\(addr, size\)\)\s+return false;")
+
+    def test_frame_lag_vertex_refresh_still_stages(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        flush = draw.split("void vc_flush(void) {", 1)[1].split("vc_npend = 0;", 1)[0]
+        self.assertIn("bool stage = atomic_load(&vc_lag) && vc_stage_on();", flush)
+
+    # ---- memory plan: guest heap in windows (low-RAM PCs only)
+    def test_heap_windows_only_on_the_low_ram_plan(self):
+        dev = DEVICE
+        block = dev.split('const char *e = getenv("XCDE_HEAP_WINDOWS");', 1)[1].split("LOG(", 1)[0]
+        self.assertIn("vk_mem_plan()->heap_windows", block)
+        self.assertIn("residencyNonResidentStrict", block)  # unbound windows must read zero, not garbage
+        self.assertIn("VK_QUEUE_SPARSE_BINDING_BIT", block)
+        # the sparse features are enabled only inside `if (ok)` - never on the whole-heap PCs
+        self.assertRegex(block, r"if \(ok\) \{\s+b->sparseBinding = VK_TRUE;")
+        prep = dev.split("void ui_prepare_guest_heap(void) {", 1)[1]
+        # windows replace the whole-heap GTT buffer (a memfd heap instead), before the dma-buf heap is made
+        self.assertLess(prep.index("if (g_vk.sparse_heap) {"), prep.index("plat_gpu_heap_prepare((unsigned)"))
+
+    def test_heap_windows_are_released_on_reboot(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        reset = draw.split("void vk_exec_reset(void) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("hw_reset();", reset)
+
+    def test_merged_heap_buffers_freed_after_the_gpu(self):
+        hw = (ROOT / "runtime/nvn/vulkan/heapwin.inc").read_text(encoding="utf-8")
+        merge = hw.split("// regions now mostly in use", 1)[1].split("hw_nqueue = 0;", 1)[0]
+        self.assertIn("hw_retired[hw_nretired++].seq = seq", merge)  # (not vkFreeMemory of a bound buffer)
+        self.assertIn("uint64_t seq = vk_pending_seq();", merge)
+        free = hw.split("static void hw_free_retired(void) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("hw_retired[i].seq <= done", free)
+
+    def test_heap_window_hooks_are_free_when_off(self):
+        hw = (ROOT / "runtime/nvn/vulkan/heapwin.inc").read_text(encoding="utf-8")
+        need = hw.split("static inline void hw_need(uint64_t addr, uint64_t size) {", 1)[1].split("}", 1)[0]
+        self.assertIn("__builtin_expect(hw_on, 0)", need)
+        flush = hw.split("static VkSemaphore hw_flush(void) {", 1)[1]
+        self.assertTrue(flush.lstrip().startswith("if (!hw_nqueue) return VK_NULL_HANDLE;"))
+
+    def test_heap_windows_bound_before_the_gpu_uses_them(self):
+        draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
+        submit = draw.split("void vk_submit_extra(VkSemaphore wait", 1)[1].split("submit_seq++;", 1)[0]
+        self.assertLess(submit.index("vc_flush();"), submit.index("hw_flush()"))
+        self.assertLess(submit.index("hw_flush()"), submit.index("vkQueueSubmit2("))
+        self.assertIn(".pWaitSemaphoreInfos = wt", submit)
+        direct = draw.split("static inline bool guest_direct_with_cache(", 1)[1].split("return true;\n}", 1)[0]
+        self.assertLess(direct.rindex("hw_need("), direct.rindex("*buf = gmem_buf;"))
+        lookup = draw.split("static bool vcache_lookup(uint64_t addr", 1)[1].split("static int vc_pend_cmp", 1)[0]
+        self.assertIn("hw_need(HEAP_BASE + e->lo, e->hi - e->lo);", lookup)
+        self.assertIn("hw_need(at, n);", draw.split("static void xsh_copy(", 1)[1].split("\n}\n", 1)[0])
+        self.assertIn("hw_need_sbufs(stage)", draw)
+        self.assertIn("hw_need(st.xfb_buf[0].addr, st.xfb_buf[0].size)", draw)
+        self.assertIn("hw_need(HEAP_BASE + top - CW_SLACK, CW_SLACK)", draw)
+
 
 if __name__ == "__main__":
     unittest.main()

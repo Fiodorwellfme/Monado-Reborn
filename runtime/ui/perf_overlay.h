@@ -538,7 +538,8 @@ static void perf_draw_simple(float s, float k, int target, uint32_t win_w, uint3
     ImGui::PopStyleVar(2);
 }
 
-static void perf_draw_detailed(float s, float k, int target, uint32_t win_w, uint32_t win_h) {
+// (win_w / win_h: the overlay's logical canvas, for placement; px_w / px_h: the real window in pixels, for the rows)
+static void perf_draw_detailed(float s, float k, int target, uint32_t win_w, uint32_t win_h, uint32_t px_w, uint32_t px_h) {
     PerfSys sys = perf_sys_get();
     perf_cols_frame();
     const float em = ImGui::GetFontSize() * k, width = std::max(em * 21.0f, em * perf_cols_prev.need + 28 * s);  // (+ the window's padding)
@@ -655,7 +656,9 @@ static void perf_draw_detailed(float s, float k, int target, uint32_t win_w, uin
 
     // ---- the render path
     perf_section(perf_l("RENDER", "RENDER"));
-    snprintf(a, sizeof a, "%ux%u", win_w, win_h);
+    // [XCDE] the real window size: win_w / win_h is the 1280x720 logical canvas the overlay lays out on (menu_vk.cpp),
+    // which showed a 4K window as "1280x720" and the native 4K scene as "300%"
+    snprintf(a, sizeof a, "%ux%u", px_w, px_h);
     perf_row(perf_l("Window", "Ventana"), a, "", -1, PERF_TEAL, s);
     if (perf_game_w > 0) {
         snprintf(a, sizeof a, "%dx%d", perf_game_w, perf_game_h);
@@ -675,7 +678,7 @@ static void perf_draw_detailed(float s, float k, int target, uint32_t win_w, uin
             pct = ow ? 100.0 * rw / ow : 0;
         } else {
             rw = (uint32_t)std::max(0, perf_game_w); rh = (uint32_t)std::max(0, perf_game_h);
-            pct = win_w && win_h ? 100.0 * std::max((double)rw / win_w, (double)rh / win_h) : 0;
+            pct = px_w && px_h ? 100.0 * std::max((double)rw / px_w, (double)rh / px_h) : 0;
             ups = pct >= 99.5 ? perf_l("Native", "Nativo")
                 : g_settings.upscaler == UPSCALE_FSR1 ? "AMD FSR 1.0" : perf_l("Bilinear", "Bilineal");
         }
@@ -713,7 +716,7 @@ static void perf_draw_detailed(float s, float k, int target, uint32_t win_w, uin
 }
 
 // Render thread, inside the ImGui frame.
-static void perf_overlay_draw(bool shown, float s, uint32_t win_w, uint32_t win_h) {
+static void perf_overlay_draw(bool shown, float s, uint32_t win_w, uint32_t win_h, uint32_t px_w, uint32_t px_h) {
     bool detailed = shown && g_settings.fps_overlay_style != FPS_OVERLAY_SIMPLE;
     vk_overlay_gpu_timing(detailed);
     perf_sys_wanted.store(detailed);
@@ -721,6 +724,6 @@ static void perf_overlay_draw(bool shown, float s, uint32_t win_w, uint32_t win_
     perf_update_view(SDL_GetTicksNS(), detailed);
     int target = perf_target_fps();
     float k = perf_overlay_scale_percent(g_settings.fps_overlay_scale) / 100.0f;  // GitHub #147
-    if (detailed) perf_draw_detailed(s * k, k, target, win_w, win_h);
+    if (detailed) perf_draw_detailed(s * k, k, target, win_w, win_h, px_w, px_h);
     else perf_draw_simple(s * k, k, target, win_w, win_h);
 }

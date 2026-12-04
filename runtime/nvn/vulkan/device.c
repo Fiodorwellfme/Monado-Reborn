@@ -614,6 +614,30 @@ static void create_device(void) {
     b->drawIndirectFirstInstance = h->drawIndirectFirstInstance;
     g_vk.multi_draw_indirect = b->multiDrawIndirect != VK_FALSE;
     g_vk.draw_indirect_first_instance = b->drawIndirectFirstInstance != VK_FALSE;
+    {   // [XCDE] memory plan: on low-RAM PCs the guest heap is shared with the GPU in 2 MiB windows bound into one sparse
+        // buffer as they come into use (exec.c hw_*), instead of one import that pins all 3.25 GB. Needs sparse residency
+        // with strict non-resident reads on the graphics queue and host-pointer import; otherwise the whole-heap import.
+        // XCDE_HEAP_WINDOWS=1 / 0 forces it either way. Larger PCs never enable the sparse features.
+        const char *e = getenv("XCDE_HEAP_WINDOWS");
+        bool want = e ? atoi(e) != 0 : vk_mem_plan()->heap_windows;
+        if (want) {
+            uint32_t nqf = 0;
+            vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nqf, NULL);
+            VkQueueFamilyProperties qfp[16];
+            if (nqf > 16) nqf = 16;
+            vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nqf, qfp);
+            bool queue_ok = g_vk.qfam < nqf && (qfp[g_vk.qfam].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT);
+            bool ok = g_vk.host_import && h->sparseBinding && h->sparseResidencyBuffer &&
+                      g_vk.props.sparseProperties.residencyNonResidentStrict && queue_ok;
+            if (ok) {
+                b->sparseBinding = VK_TRUE;
+                b->sparseResidencyBuffer = VK_TRUE;
+                g_vk.sparse_heap = true;
+            }
+            LOG("[mem] guest heap: %s\n", ok ? "shared with the GPU in windows as it is used (low-RAM plan)"
+                : "whole import (windows need host import + sparse residency with strict non-resident reads)");
+        }
+    }
 #if defined(__linux__) || defined(_WIN32)
     b->shaderStorageImageExtendedFormats = h->shaderStorageImageExtendedFormats;  // [XCDE] FSR 3 / FSR 4 FP storage images
     b->shaderInt16 = h->shaderInt16;
@@ -746,7 +770,18 @@ static void create_device(void) {
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.dev, .instance = g_vk.inst,
                                  .vulkanApiVersion = g_vk.api_version > VK_API_VERSION_1_3 ? VK_API_VERSION_1_3 : g_vk.api_version,
                                  .flags = budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0};
+    // [XCDE] memory plan test hook: XCDE_VRAM_LIMIT_MB=<n> caps the device-local heaps VMA may use, to exercise the
+    // out-of-VRAM fallbacks (system memory spill, cache trims) on a large card. Not a setting.
+    VkDeviceSize heap_limit[VK_MAX_MEMORY_HEAPS];
+    if (getenv("XCDE_VRAM_LIMIT_MB") && atoll(getenv("XCDE_VRAM_LIMIT_MB")) > 0) {
+        VkDeviceSize cap = (VkDeviceSize)atoll(getenv("XCDE_VRAM_LIMIT_MB")) << 20;
+        for (uint32_t i = 0; i < g_vk.memory_props.memoryHeapCount; i++)
+            heap_limit[i] = (g_vk.memory_props.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) ? cap : VK_WHOLE_SIZE;
+        ai.pHeapSizeLimit = heap_limit;
+        LOG("[mem] test: device-local heaps limited to %llu MB (XCDE_VRAM_LIMIT_MB)\n", (unsigned long long)(cap >> 20));
+    }
     VK_CHECK(vmaCreateAllocator(&ai, &g_vk.vma));
+    vk_mem_plan_init();  // [XCDE] size the RAM / VRAM pools for this machine (runtime/memory_policy.h)
 
     VkSemaphoreTypeCreateInfo st = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
                                     .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0};
@@ -1007,7 +1042,13 @@ static void create_swapchain(void) {
         old = VK_NULL_HANDLE;
         ci.oldSwapchain = VK_NULL_HANDLE;
     }
-    VK_CHECK(sc_create(g_vk.dev, &ci, NULL, &g_vk.swapchain));
+    VkResult scr = sc_create(g_vk.dev, &ci, NULL, &g_vk.swapchain);
+    if (scr == VK_ERROR_OUT_OF_DEVICE_MEMORY || scr == VK_ERROR_OUT_OF_HOST_MEMORY) {  // [XCDE] memory plan: make room once
+        LOG("[mem] swapchain creation failed (%d): freeing memory and retrying\n", scr);
+        vk_mem_relieve();
+        scr = sc_create(g_vk.dev, &ci, NULL, &g_vk.swapchain);
+    }
+    VK_CHECK(scr);
     for (uint32_t i = 0; i < g_vk.sc_count; i++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
     if (old) sc_destroy(g_vk.dev, old, NULL);
     static bool fg_tried;  // [XCDE] FSR 3 frame generation (temporal.c): AMD's swapchain replaces this one, once
@@ -2248,6 +2289,10 @@ void ui_prepare_guest_heap(void) {
         return;
 
     ui_window_init();
+    if (g_vk.sparse_heap) {  // [XCDE] memory plan: the heap in windows (exec.c hw_*), as udmabufs of a memfd heap
+        g_vk.sparse_udmabuf = g_vk.dmabuf_import && plat_gpu_heap_prepare_windows();
+        return;
+    }
     if (g_settings.gpu_profile == GPU_PROFILE_COMPATIBILITY || !g_vk.dmabuf_import ||
         !selected_gpu_has_drm || g_vk.props.vendorID != 0x1002)
         return;

@@ -523,11 +523,10 @@ static Dead *dead;
 static int ndead, cap_dead;
 static void views_forget(TexBackend *b);
 
-void vk_collect_dead(void) {
+static void collect_dead(int max_destroy) {
     if (!ndead) return;
     uint64_t done = vk_completed_seq();
     int k = 0, destroyed = 0;
-    const int max_destroy = 32;  // [XCDE] spread deferred destroys across submits to avoid movement/unload stutters
     for (int i = 0; i < ndead; i++) {
         if (dead[i].seq > done || destroyed >= max_destroy) { dead[k++] = dead[i]; continue; }
         if (dead[i].view) vkDestroyImageView(g_vk.dev, dead[i].view, NULL);
@@ -540,6 +539,11 @@ void vk_collect_dead(void) {
     }
     ndead = k;
 }
+
+// [XCDE] spread deferred destroys across submits to avoid movement/unload stutters
+void vk_collect_dead(void) { collect_dead(32); }
+// [XCDE] Memory pressure (vkmem.inc): a failed allocation needs everything finished freed now.
+void vk_collect_dead_all(void) { collect_dead(1 << 30); }
 
 static bool is_int_format(VkFormat f) {
     switch (f) {
@@ -693,7 +697,8 @@ static void create_image(NvnTexture *t, TexBackend *b, bool for_render) {
                             .samples = (VkSampleCountFlagBits)samples, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
                             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-    VkResult r = vmaCreateImage(g_vk.vma, &ci, &ai, &b->image, &b->mem, NULL);
+    // [XCDE] memory plan: out of VRAM, the image gets room or lands in system memory (vkm_image) - slower, no crash
+    VkResult r = vkm_image(&ci, &ai, VKM_ESSENTIAL, "texture", &b->image, &b->mem, NULL);
     if (r != VK_SUCCESS) {
         LOG("[vk] image creation failed (%d): nvn fmt %#x %ux%ux%u target %u\n", r, t->format, t->width, t->height, t->depth, t->target);
         ci.format = vf = VK_FORMAT_R8G8B8A8_UNORM;
@@ -702,7 +707,10 @@ static void create_image(NvnTexture *t, TexBackend *b, bool for_render) {
         ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         ci.flags &= ~VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-        VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &b->image, &b->mem, NULL));
+        r = vkm_image(&ci, &ai, VKM_ESSENTIAL, "texture (RGBA8 retry)", &b->image, &b->mem, NULL);
+        if (r != VK_SUCCESS)
+            FATAL("[vk] out of video and system memory: a %ux%u texture could not be created even in system memory (%d). "
+                  "Close other programs or lower the internal resolution.\n", tw, th, r);
         depthfmt = false;
     }
     b->format = vf;
@@ -1371,6 +1379,7 @@ static void upload_texture_(NvnTexture *t, TexBackend *b) {
                     astc_rgba_buf = malloc(rgba_sz);
                     astc_rgba_cap = astc_rgba_buf ? rgba_sz : 0;
                 }
+                if (!astc_blk_buf || !astc_rgba_buf) continue;  // [XCDE] out of RAM: this level stays as it was
                 if (linear) for (uint32_t y = 0; y < l.hb; y++) memcpy(astc_blk_buf + (size_t)y * l.wb * 16, src + (size_t)y * t->stride, l.wb * 16);
                 else tegra_deswizzle(src, astc_blk_buf, l.wb, l.hb, 1, 16, l.block_height_log2, l.block_depth_log2);
                 astc_decode_ldr(astc_blk_buf, l.w, l.h, b->astc_bw, b->astc_bh, b->astc_srgb, astc_rgba_buf);
@@ -1398,6 +1407,7 @@ static void upload_texture_(NvnTexture *t, TexBackend *b) {
             up_tr_ns += SDL_GetTicksNS() - tq;
             tq = SDL_GetTicksNS();
             uint8_t *lin = expand ? malloc(sz) : s.ptr;
+            if (!lin) continue;  // [XCDE] out of RAM for the RGB -> RGBA scratch: this level stays as it was
             if (on_gpu) {
             } else if (linear) {
                 for (uint32_t y = 0; y < l.hb; y++) memcpy(lin + (uint64_t)y * row, src + (uint64_t)y * t->stride, row);
@@ -1767,7 +1777,7 @@ VkImageView vk_dummy_view(int textype) {
                             .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                             .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-    VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &b->image, &b->mem, NULL));
+    VK_CHECK(vkm_image(&ci, &ai, VKM_ESSENTIAL, "placeholder texture", &b->image, &b->mem, NULL));
     VkCommandBuffer cb = vk_upload_cmd();
     vk_image_init_layout(cb, b->image, VK_IMAGE_ASPECT_COLOR_BIT);
     // [FIX-TEX] XCDE_DUMMY_COLOR: color of the substitute texture (empty / incompatible slots). Default 0,0,0,0 (as before).
@@ -2030,7 +2040,7 @@ VkImageView vk_dummy_storage_view(void) {
                             .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                             .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-    VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &dummy.image, &dummy.mem, NULL));
+    VK_CHECK(vkm_image(&ci, &ai, VKM_ESSENTIAL, "placeholder storage image", &dummy.image, &dummy.mem, NULL));
     vk_image_init_layout(vk_upload_cmd(), dummy.image, VK_IMAGE_ASPECT_COLOR_BIT);
     dummy.format = VK_FORMAT_R32G32B32A32_UINT;
     dummy.levels = 1;
