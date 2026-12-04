@@ -294,8 +294,17 @@ class VulkanSourceContracts(unittest.TestCase):
         self.assertIn("if (cw_ovr[i].gw && cw_ovr[i].frame + 1 == f && cw_frame + 1 == f) cw_ovr[keep++] = cw_ovr[i];", new_frame)
         note_sub2 = exec_c.split("static void cw_note_submit(uint64_t seq) {", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("cw_third_seq[cw_ovr[i].frame % 3] = seq;", note_sub2)
-        # #337: the hoist is opt-in (XCDE_SKIN_HOIST=1); it measured no faster than the ordinary draws.
-        self.assertIn('const char *e = getenv("XCDE_SKIN_HOIST"); on = e && atoi(e) != 0;', exec_c)
+        # #337: the hoist is on by default again (XCDE_SKIN_HOIST=0 turns it off) now that T-SKIN-COMPOSE queues the
+        # merge copies into one gw_compose per submission, recorded before the upload buffer ends.
+        self.assertIn('const char *e = getenv("XCDE_SKIN_HOIST"); on = !e || atoi(e) != 0;', exec_c)
+        merge = exec_c.split("static uint64_t gw_merge(", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("if (gw_defer_on()) {", merge)
+        self.assertIn("np[npc++] = (GwPiece){(uint32_t)(a - ulo), (uint32_t)(b - a), src};", merge)
+        compose = exec_c.split("static void gw_compose(void) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("vkCmdCopyBuffer(up, gmem_buf, gmem_buf, (uint32_t)gw_nq, gw_q);", compose)
+        self.assertIn("for (int i = 0; i < cw_novr; i++) cw_ovr[i].np = 0;", compose)
+        submit = exec_c.split("void vk_submit_extra(", 1)[1].split("\n}\n", 1)[0]
+        self.assertLess(submit.index("gw_compose();"), submit.index("vkEndCommandBuffer(s->upload)"))
 
         # 4. Compute dispatches and buffer commands invalidate snapshots and track GPU stores.
         dispatch = exec_c.split("static void dispatch_compute(", 1)[1].split("stat_dispatches++;", 1)[0]
