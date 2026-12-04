@@ -294,6 +294,8 @@ class VulkanSourceContracts(unittest.TestCase):
         self.assertIn("if (cw_ovr[i].gw && cw_ovr[i].frame + 1 == f && cw_frame + 1 == f) cw_ovr[keep++] = cw_ovr[i];", new_frame)
         note_sub2 = exec_c.split("static void cw_note_submit(uint64_t seq) {", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("cw_third_seq[cw_ovr[i].frame % 3] = seq;", note_sub2)
+        # #337: the hoist is opt-in (XCDE_SKIN_HOIST=1); it measured no faster than the ordinary draws.
+        self.assertIn('const char *e = getenv("XCDE_SKIN_HOIST"); on = e && atoi(e) != 0;', exec_c)
 
         # 4. Compute dispatches and buffer commands invalidate snapshots and track GPU stores.
         dispatch = exec_c.split("static void dispatch_compute(", 1)[1].split("stat_dispatches++;", 1)[0]

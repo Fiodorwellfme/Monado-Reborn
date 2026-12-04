@@ -10519,11 +10519,13 @@ static void slot_thumb_fix(void) {
 // a writer: no writer pass, no barrier, and the game's barriers around them keep the pass open (T-SKIN-BARRIER).
 // A repeat run with the same inputs this frame (T-SKIN-ONCE: the shadow views skin each mesh again) records nothing
 // and points the arena at the first run's slot. Inputs written by the GPU (mirrored ranges) fall back to the
-// ordinary draw. XCDE_SKIN_HOIST=0 turns it off.
+// ordinary draw. Off by default since #337: kept faithful to guest memory (gw_merge, gw_spill, windows outliving a
+// frame), it no longer gained anything - RX 6900 XT Banquet Hall, 1440p 206.6 vs 207.5 fps, 4K 163.6 vs 170.7 fps
+// (hoist on vs off). XCDE_SKIN_HOIST=1 turns it on.
 static uint64_t gw_stat_draws, gw_stat_points, gw_stat_dedup, gw_stat_fallback;
 static int gw_on(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("XCDE_SKIN_HOIST"); on = !e || atoi(e) != 0; }
+    if (on < 0) { const char *e = getenv("XCDE_SKIN_HOIST"); on = e && atoi(e) != 0; }
     return on;
 }
 // guest memory GPU draws stored to this frame (storage slot 0 of the store draws left on the GPU, e.g. the morph
