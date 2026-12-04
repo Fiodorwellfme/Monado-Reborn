@@ -856,6 +856,7 @@ static bool gw_recording;  // [XCDE] T-SKIN-HOIST: a hoisted writer is being rec
 static void gw_close(Sub *s) {  // (the writers' attachment-less rendering ends before any other upload command)
     if (s->skin_open) { vkCmdEndRendering(s->upload); s->skin_open = false; }
 }
+static void gw_compose(void);  // (T-SKIN-COMPOSE: the queued merge copies, before the submission ends)
 VkCommandBuffer vk_upload_cmd(void) {
     Sub *s = sub();
     if (!gw_recording) gw_close(s);
@@ -1002,6 +1003,7 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     bool has_work = pending->seq == submit_seq + 1 && (pending->main_begun || pending->upload_begun);
     if (!wait && !signal && !has_work) return;
     Sub *s = sub();
+    gw_compose();
     gw_close(s);
     VkCommandBufferSubmitInfo cbs[2];
     int n = 0;
@@ -8945,9 +8947,13 @@ static uint64_t g_direct_limit;  // (declared again below with its note)
 // frame - but running ~23k points (0.35-0.7 ms with 3 helper threads, FMA bodies) and publishing (~0.1 ms) sit on the
 // render worker early in the frame, where the GPU already waits for it: 178 -> 172 fps. It pays off only once the
 // points run off the worker's path (asynchronously, before the submission that reads them).
-typedef struct { uint64_t base, size, slot; bool gw; uint64_t frame; } CwOverride;  // guest range [base, base + size) is read at slot
+#define GW_NPC 8
+typedef struct { uint32_t off, len; uint64_t src; } GwPiece;  // [base + off, + len) of a merged slot comes from src
+typedef struct { uint64_t base, size, slot; bool gw; uint64_t frame; uint8_t np; GwPiece pc[GW_NPC]; } CwOverride;  // guest range [base, base + size) is read at slot
 // (gw: written by a hoisted GPU writer, T-SKIN-HOIST - the slot is the only copy; the heap never received those bytes.
-// frame: the frame whose CW_SLACK third holds the slot - a gw window outlives one frame boundary, cw_new_frame)
+// frame: the frame whose CW_SLACK third holds the slot - a gw window outlives one frame boundary, cw_new_frame.
+// np/pc: a merged slot (gw_merge) whose copies are still queued for gw_compose: where each part's bytes are produced.
+// np == 0: the slot already holds every byte, or a writer stores them there in this submission.)
 #define CW_NOVR 128
 #define CW_NPEND 64
 static CwOverride cw_ovr[CW_NOVR];
@@ -10658,14 +10664,39 @@ static void slot_thumb_fix(void) {
 // a writer: no writer pass, no barrier, and the game's barriers around them keep the pass open (T-SKIN-BARRIER).
 // A repeat run with the same inputs this frame (T-SKIN-ONCE: the shadow views skin each mesh again) records nothing
 // and points the arena at the first run's slot. Inputs written by the GPU (mirrored ranges) fall back to the
-// ordinary draw. Off by default since #337: kept faithful to guest memory (gw_merge, gw_spill, windows outliving a
-// frame), it no longer gained anything - RX 6900 XT Banquet Hall, 1440p 206.6 vs 207.5 fps, 4K 163.6 vs 170.7 fps
-// (hoist on vs off). XCDE_SKIN_HOIST=1 turns it on.
+// ordinary draw. Kept faithful to guest memory since #337 (gw_merge, gw_spill, windows outliving a frame); with the
+// merge copies queued for one gw_compose per submission (T-SKIN-COMPOSE) it beats the ordinary draws again - RX 6900 XT
+// 4K title screen 111.3 -> 118.4 fps, Hazzai Cape 99.0 -> 102.1. XCDE_SKIN_HOIST=0 turns it off.
 static uint64_t gw_stat_draws, gw_stat_points, gw_stat_dedup, gw_stat_fallback;
 static int gw_on(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("XCDE_SKIN_HOIST"); on = e && atoi(e) != 0; }
+    if (on < 0) { const char *e = getenv("XCDE_SKIN_HOIST"); on = !e || atoi(e) != 0; }
     return on;
+}
+// [XCDE] T-SKIN-COMPOSE: gw_merge's copies wait here until gw_compose records them all at once, after the submission's
+// writers: one barrier and one copy instead of ending the writers' rendering for two or three full barriers per merge
+// (~118 merges a frame on the title screen). XCDE_GW_DEFER=0 records each merge in place, as before.
+static int gw_defer_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("XCDE_GW_DEFER"); on = !e || atoi(e) != 0; }
+    return on;
+}
+#define GW_NQ 1024
+static VkBufferCopy gw_q[GW_NQ];
+static int gw_nq;
+static uint64_t gw_stat_compose, gw_stat_qbytes, gw_stat_ubytes, gw_stat_umax;
+static GwPiece gw_last_pc[GW_NPC];  // (the parts of the slot gw_merge just made, for gw_install)
+static uint8_t gw_last_np;
+static uint64_t gw_last_slot;
+static void gw_compose(void) {
+    if (!gw_nq) return;
+    VkCommandBuffer up = vk_upload_cmd();  // (!gw_recording: ends the writers' rendering)
+    vk_full_barrier(up);                   // (the writers' stores, and copies composed before, land first)
+    vkCmdCopyBuffer(up, gmem_buf, gmem_buf, (uint32_t)gw_nq, gw_q);
+    vk_full_barrier(up);                   // (before any later writer, copy or main-buffer reader)
+    gw_nq = 0;
+    gw_stat_compose++;
+    for (int i = 0; i < cw_novr; i++) cw_ovr[i].np = 0;  // (every merged slot now holds all its bytes)
 }
 // guest memory GPU draws stored to this frame (storage slot 0 of the store draws left on the GPU, e.g. the morph
 // chain): a hoisted writer runs before all of them, so it must not read any of it
@@ -10725,7 +10756,15 @@ static void gw_install(uint64_t base, uint64_t n, uint64_t slot) {
     cw_done_overwritten(base, base + n);
     xsh_retire_overlaps(base, n);
     cw_bindings_changed();
-    if (cw_novr < CW_NOVR) cw_ovr[cw_novr++] = (CwOverride){base, n, slot, true, cw_frame};
+    if (cw_novr < CW_NOVR) {
+        cw_ovr[cw_novr] = (CwOverride){base, n, slot, true, cw_frame};
+        if (gw_last_np && slot == gw_last_slot) {  // (a merged slot whose copies are queued: T-SKIN-COMPOSE)
+            cw_ovr[cw_novr].np = gw_last_np;
+            memcpy(cw_ovr[cw_novr].pc, gw_last_pc, gw_last_np * sizeof *gw_last_pc);
+        }
+        cw_novr++;
+    }
+    gw_last_np = 0;
 }
 // [XCDE] T-MORPH-HOIST: the morph / position-history chain (the sparse point writers: 32-byte records indexed by a1.w,
 // read-modify-write, into a ~72 KB record buffer per batch of characters) is hoisted the same way, but in place: its
@@ -10799,6 +10838,8 @@ static void gw_reset(void) {
     gw_tgt_hi = 0;
     gw_nhw = 0;
     gw_hw_seq = ~0ull;
+    gw_nq = 0;
+    gw_last_np = 0;
 }
 // [XCDE] Issue #337: a hoisted run that rewrites only part of what earlier hoisted runs left in the arena. The game
 // skins a body's palette at the arena base, then e.g. a 1-bone writer rewrites matrix 0 (48 bytes) or the previous
@@ -10827,6 +10868,51 @@ static uint64_t gw_merge(uint64_t lo, uint64_t n, uint64_t *ulo_out, uint64_t *u
     if (covered != uhi - ulo) return 0;  // (a gap between the windows: that part lives in the heap)
     uint64_t u = (cw_next + 255) & ~255ull;
     if (u + (uhi - ulo) > cw_end || cw_novr >= CW_NOVR) return 0;
+    if (gw_defer_on()) {
+        // [XCDE] T-SKIN-COMPOSE: queue the copies instead of recording them between the writers. Each part of the union
+        // other than the new run is copied from where a writer stored it (an earlier window's own slot, or the parts a
+        // still-queued merged slot lists), so no queued copy reads another's output and none touches the range the new
+        // run (or the repeat's copy) fills: gw_compose runs them all after the writers behind one barrier.
+        GwPiece np[GW_NPC];
+        VkBufferCopy q[2 * GW_NPC + 1];
+        int npc = 0, nq = 0;
+        for (int i = 0; i < cw_novr; i++) {
+            const CwOverride *o = &cw_ovr[i];
+            if (!o->gw || !(o->base < lo + n && lo < o->base + o->size)) continue;
+            GwPiece self = {0, (uint32_t)o->size, o->slot};
+            const GwPiece *ps = o->np ? o->pc : &self;
+            for (int p = 0; p < (o->np ? o->np : 1); p++) {
+                uint64_t pa = o->base + ps[p].off, pb = pa + ps[p].len;
+                uint64_t cut[2][2] = {{pa, pb < lo ? pb : lo}, {pa > lo + n ? pa : lo + n, pb}};  // (the parts before / after the new run)
+                for (int h = 0; h < 2; h++) {
+                    uint64_t a = cut[h][0], b = cut[h][1];
+                    if (a >= b) continue;
+                    if (npc == GW_NPC) return 0;  // (too fragmented: fall back)
+                    uint64_t src = ps[p].src + (a - pa);
+                    np[npc++] = (GwPiece){(uint32_t)(a - ulo), (uint32_t)(b - a), src};
+                    q[nq++] = (VkBufferCopy){src - HEAP_BASE, u + (a - ulo) - HEAP_BASE, b - a};
+                }
+            }
+        }
+        if (npc == GW_NPC) return 0;
+        uint64_t run_src = snap ? snap : u + (lo - ulo);  // (a fresh run stores into the merged slot itself)
+        np[npc++] = (GwPiece){(uint32_t)(lo - ulo), (uint32_t)n, run_src};
+        if (snap) q[nq++] = (VkBufferCopy){snap - HEAP_BASE, u + (lo - ulo) - HEAP_BASE, n};
+        if (gw_nq + nq > GW_NQ) gw_compose();  // (queue full: compose what is queued now; the parts stay valid sources)
+        memcpy(&gw_q[gw_nq], q, (size_t)nq * sizeof *q);
+        for (int z = 0; z < nq; z++) gw_stat_qbytes += q[z].size;
+        gw_stat_ubytes += uhi - ulo; if (uhi - ulo > gw_stat_umax) gw_stat_umax = uhi - ulo;
+        gw_nq += nq;
+        gw_last_np = (uint8_t)npc;
+        gw_last_slot = u;
+        memcpy(gw_last_pc, np, (size_t)npc * sizeof *np);
+        cw_next = u + (uhi - ulo);
+        cw_third_seq[cw_frame % 3] = vk_pending_seq();
+        cw_sub_used = true;
+        gw_stat_merge++;
+        *ulo_out = ulo; *usz_out = uhi - ulo;
+        return u;
+    }
     VkBufferCopy c[CW_NOVR];
     int nc = 0;
     for (int i = 0; i < cw_novr; i++) {
@@ -11111,6 +11197,7 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
                 (double)(gw_stat_morph - m0) / (f - f0), (double)(gw_stat_ubar - u0) / (f - f0), (double)(gw_stat_war - w0) / (f - f0),
                 (double)(gw_stat_spill - sp0) / (f - f0), (double)(gw_stat_merge - mg0) / (f - f0));
         m0 = gw_stat_morph; u0 = gw_stat_ubar; w0 = gw_stat_war; sp0 = gw_stat_spill; mg0 = gw_stat_merge;
+        { static uint64_t c0, cf0, qb0, ub0; if (cf0 && f > cf0) LOG("[skin] merge copies composed %.2f times a frame (T-SKIN-COMPOSE %s), %.0f KB copied, unions %.0f KB a frame, max union %llu\n", (double)(gw_stat_compose - c0) / (f - cf0), gw_defer_on() ? "on" : "off", (double)(gw_stat_qbytes - qb0) / 1024.0 / (f - cf0), (double)(gw_stat_ubytes - ub0) / 1024.0 / (f - cf0), (unsigned long long)gw_stat_umax); c0 = gw_stat_compose; cf0 = f; qb0 = gw_stat_qbytes; ub0 = gw_stat_ubytes; }
         LOG("[skin] fallbacks by reason: %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu\n", (unsigned long long)gw_fb[0], (unsigned long long)gw_fb[1], (unsigned long long)gw_fb[2], (unsigned long long)gw_fb[3], (unsigned long long)gw_fb[4], (unsigned long long)gw_fb[5], (unsigned long long)gw_fb[6], (unsigned long long)gw_fb[7], (unsigned long long)gw_fb[8], (unsigned long long)gw_fb[9]);
         f0 = f; d0 = gw_stat_draws; p0 = gw_stat_points; q0 = gw_stat_dedup; b0 = gw_stat_fallback;
     }
