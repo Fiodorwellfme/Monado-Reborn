@@ -8819,7 +8819,8 @@ static uint64_t g_direct_limit;  // (declared again below with its note)
 // frame - but running ~23k points (0.35-0.7 ms with 3 helper threads, FMA bodies) and publishing (~0.1 ms) sit on the
 // render worker early in the frame, where the GPU already waits for it: 178 -> 172 fps. It pays off only once the
 // points run off the worker's path (asynchronously, before the submission that reads them).
-typedef struct { uint64_t base, size, slot; } CwOverride;  // guest range [base, base + size) is read at slot
+typedef struct { uint64_t base, size, slot; bool gw; } CwOverride;  // guest range [base, base + size) is read at slot
+// (gw: written by a hoisted GPU writer, T-SKIN-HOIST - the slot is the only copy; the heap never received those bytes)
 #define CW_NOVR 128
 #define CW_NPEND 64
 static CwOverride cw_ovr[CW_NOVR];
@@ -9314,6 +9315,25 @@ static void cw_invalidate_gpu_write(uint64_t lo, uint64_t hi, uint64_t vs) {
     if (bindings_changed) cw_bindings_changed();
 }
 
+// [XCDE] Issue #337: a GPU store through a storage binding that starts in a hoisted writer's window (e.g. vs
+// 72c291df00: a 60-byte record stored at the start of a character's bone-matrix block, right after its skinning
+// writer). cbuf_info remaps that binding into the window's slot, so the store lands on top of the skinned bytes exactly
+// as it would in place. Dropping the window instead (the snapshot rule) sent the later readers to the heap, which never
+// received the hoisted run's bytes: everything past the stored record was stale - faces, boots and weapons vanished
+// or stretched. Transform feedback captured into such a window (vs 72c292a400) is redirected the same way (draw_).
+// Same-frame repeats must not be served from the slot any more (it no longer holds a pure writer run).
+static int cw_gw_window_for_store(uint64_t a, uint64_t n) {  // (n: bytes that must fit in the window; 0 = any)
+    for (int i = 0; i < cw_novr; i++) {
+        const CwOverride *o = &cw_ovr[i];
+        if (!o->gw || a < o->base || a >= o->base + o->size || (n && a + n > o->base + o->size)) continue;
+        for (int d = 0; d < cw_ndone; d++)
+            if (cw_done[d].lo < o->base + o->size && o->base < cw_done[d].hi) cw_done[d].dead = true;
+        cw_sub_used = true;
+        return i;
+    }
+    return -1;
+}
+
 // Publish snapshots for GPU storage reads and invalidate them for GPU stores.
 // [XCDE] Issue #337: decide store vs read per stage (a fragment store or transform-feedback-only VS epilogue
 // must not drop live VS storage snapshots through stale st.sbuf[0] bindings; XFB writes st.xfb_buf[0], which
@@ -9328,8 +9348,9 @@ static void cw_gpu_access(const Prog *pr, bool xfb) {
         for (int k = 0; k < slots; k++) {
             uint64_t a = st.sbuf[stage][k].addr, n = st.sbuf[stage][k].size;
             if (!a || !n) continue;
-            if (stage_stores) cw_invalidate_gpu_write(a, a + n, pr->code[0]);
-            else cw_publish_overlapping(a, a + n);
+            if (stage_stores) {
+                if (cw_gw_window_for_store(a, 0) < 0) cw_invalidate_gpu_write(a, a + n, pr->code[0]);
+            } else cw_publish_overlapping(a, a + n);
         }
     }
 }
@@ -10122,7 +10143,9 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
         for (int k = 0; k < 16; k++) {
             uint64_t a = st.sbuf[5][k].addr, n = st.sbuf[5][k].size;
             if (!a || !n) continue;
-            if (cp->si->uses_gmem_store) cw_invalidate_gpu_write(a, a + n, st.program->stages[5].code_addr);
+            if (cp->si->uses_gmem_store) {
+                if (cw_gw_window_for_store(a, 0) < 0) cw_invalidate_gpu_write(a, a + n, st.program->stages[5].code_addr);
+            }
             else cw_publish_overlapping(a, a + n);
         }
     }
@@ -10530,7 +10553,7 @@ static void gw_install(uint64_t base, uint64_t n, uint64_t slot) {
     cw_done_overwritten(base, base + n);
     xsh_retire_overlaps(base, n);
     cw_bindings_changed();
-    if (cw_novr < CW_NOVR) cw_ovr[cw_novr++] = (CwOverride){base, n, slot};
+    if (cw_novr < CW_NOVR) cw_ovr[cw_novr++] = (CwOverride){base, n, slot, true};
 }
 // [XCDE] T-MORPH-HOIST: the morph / position-history chain (the sparse point writers: 32-byte records indexed by a1.w,
 // read-modify-write, into a ~72 KB record buffer per batch of characters) is hoisted the same way, but in place: its
@@ -12941,6 +12964,7 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
     bool native = true, xfb = false, stg_writer = false;
     bool ui_box = false;
     uint64_t xfb_at = 0, xfb_bytes = 0;
+    bool xfb_gw = false;  // (the capture goes to a hoisted writer's slot: #337)
     // [XCDE] Perf: fast-path repeat draw when zero non-VB state changed since the previous draw in the same pass.
     static uint64_t fast_gen, fast_pass_seq;
     static Prog *fast_pr;
@@ -14461,6 +14485,16 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
         g_xfbp[0] = (uint32_t)((at - HEAP_BASE) / 4); g_xfbp[1] = xbase; g_xfbp[2] = xcount; g_xfbp[3] = xfirst;
         g_xfbp[4] = (uint32_t)((end - HEAP_BASE) / 4);
         uint64_t bytes = (uint64_t)xcount * xinst * p_vkey->xfb_stride;
+        if (__builtin_expect(cw_novr != 0, 0) && at < end && bytes) {  // [XCDE] #337: into the slot, as cw_gw_window_for_store
+            int w = cw_gw_window_for_store(at, bytes);
+            if (w >= 0) {
+                const CwOverride *o = &cw_ovr[w];
+                uint64_t wend = o->base + o->size < end ? o->base + o->size : end;
+                g_xfbp[0] = (uint32_t)((o->slot + (at - o->base) - HEAP_BASE) / 4);
+                g_xfbp[4] = (uint32_t)((o->slot + (wend - o->base) - HEAP_BASE) / 4);
+                xfb_gw = true;
+            }
+        }
         if (at < end) vc_mark_gpu(at - HEAP_BASE, (at + bytes < end ? at + bytes : end) - HEAP_BASE);
         if (at < end) { xfb_at = at; xfb_bytes = bytes; }
         st.xfb_written += bytes;
@@ -15281,7 +15315,7 @@ fast_draw_vtx:;
     if (xfb_bytes) {
         // Transform feedback writes the heap directly, outside the storage bindings
         // checked by cw_gpu_access. Retire overlapping snapshots before vertex fetch.
-        if (cw_novr || cw_npend || cw_ndone) {
+        if (!xfb_gw && (cw_novr || cw_npend || cw_ndone)) {
             uint64_t end = st.xfb_buf[0].addr + st.xfb_buf[0].size;
             uint64_t write_end = xfb_at + xfb_bytes;
             cw_invalidate_gpu_write(xfb_at, write_end < end ? write_end : end, pr->code[0]);
@@ -15289,7 +15323,7 @@ fast_draw_vtx:;
         vk_end_pass();
         st.rt_dirty = true;
         if (!copy_barrier_full()) pass_untracked = !(mem_track_mode() & 1);
-        xsh_written(st.xfb_buf[0].addr, st.xfb_buf[0].size, xfb_at, xfb_bytes);
+        if (!xfb_gw) xsh_written(st.xfb_buf[0].addr, st.xfb_buf[0].size, xfb_at, xfb_bytes);  // (#337: the heap was not written)
     }  // [XCDE] T175
     if (g_debug_frame && getenv("XCDE_DUMP_VB")) {  // [XCDE] debugging: what each stream holds when the GPU has run this draw
         char code[32]; snprintf(code, sizeof code, "%llx", (unsigned long long)st.program->stages[0].code_addr);
