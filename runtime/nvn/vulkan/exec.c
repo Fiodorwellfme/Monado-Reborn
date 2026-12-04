@@ -11919,9 +11919,8 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
                         (tw == 64 && th == 24 && bw > bh && bh > 0 &&
                          bw <= 64.5f && bh <= 24.5f);
     bool reticle_sprite = sprite && inst == 1 && count == 6;
-    // An edge target can draw the dot even when its marker is clipped.
-    if (reticle_sprite && tw == 40 && th == 40 &&
-        (box[0] <= 0 || box[2] >= fw || box[1] <= 0 || box[3] >= fh)) {
+    // A distant or clipped target can draw its dot without a world marker.
+    if (reticle_sprite && tw == 40 && th == 40) {
         target_marker_frame = frame;
         target_center_size = 40;
     }
@@ -14005,7 +14004,10 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
                        st.rt.ncolor && renderer_texture_presented(st.rt.color[0]);
     const uint64_t ui_frame = renderer_present_count();
     // The battle timing flare draws into the scene before the Layout HUD.
-    // Both layers use the timing prompt's center anchor.
+    // The timing streak follows its 32 px disk. Standalone 64 px scene
+    // overlays also use this program and must keep the scene viewport.
+    static uint64_t timing_disk_frame = UINT64_MAX;
+    static const NvnTexture *timing_disk_target;
     bool scale_timing_flare = false;
     if (!ui_stretch && (ui_s != 1.0f || g_settings.hide_hud) &&
         indexed && mode == 7 && r->x[2] == 4 && r->x[6] == 1 &&
@@ -14016,8 +14018,17 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
         st.viewport[0][2] == st.rt.color[0]->width && st.viewport[0][3] == st.rt.color[0]->height &&
         (st.color_state[0] & 1) && pr->fi->ntex == 1) {
         const NvnTexture *flare = shader_texture_object(1, &pr->fi->tex[0]);
-        if (flare && flare->format == 0x25 && flare->width == flare->height &&
-            (flare->width == 32 || flare->width == 64)) {
+        bool timing_disk = flare && flare->format == 0x25 &&
+                           flare->width == 32 && flare->height == 32;
+        bool timing_streak = flare && flare->format == 0x25 &&
+                             flare->width == 64 && flare->height == 64 &&
+                             timing_disk_frame == ui_frame && timing_disk_target == st.rt.color[0];
+        if (timing_disk) {
+            timing_disk_frame = ui_frame;
+            timing_disk_target = st.rt.color[0];
+        }
+        if (timing_streak) timing_disk_frame = UINT64_MAX;
+        if (timing_disk || timing_streak) {
             if (!preview && g_settings.hide_hud) return;
             uint32_t disabled = preview ? menu_hud_preview_disabled() : g_settings.hud_scale_disabled;
             scale_timing_flare = ui_s != 1.0f && hud_scale_group_enabled(disabled, HUD_SCALE_TIMING);
