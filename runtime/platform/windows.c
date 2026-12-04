@@ -441,6 +441,30 @@ void plat_mem_info(uint64_t *priv, uint64_t *ws, uint64_t *guest_commit) {
     *guest_commit = c;
 }
 
+bool plat_range_touched(uint64_t addr, uint64_t size) {
+    // the working set: a committed page the game never touched has never been in it
+    typedef BOOL(WINAPI * QwsFn)(HANDLE, PVOID, DWORD);
+    static QwsFn qws;
+    static int init;
+    if (!init) {
+        init = 1;
+        qws = (QwsFn)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "K32QueryWorkingSetEx");
+    }
+    if (!qws) return true;
+    typedef struct { PVOID va; ULONG_PTR attr; } Ws;  // (PSAPI_WORKING_SET_EX_INFORMATION; bit 0 of attr: Valid)
+    static Ws ws[512];  // (render thread only)
+    for (uint64_t at = addr & ~4095ull, end = addr + size; at < end;) {
+        uint64_t n = (end - at + 4095) / 4096;
+        if (n > 512) n = 512;
+        for (uint64_t i = 0; i < n; i++) ws[i] = (Ws){(PVOID)(uintptr_t)(at + i * 4096), 0};
+        if (!qws(GetCurrentProcess(), ws, (DWORD)(n * sizeof ws[0]))) return true;
+        for (uint64_t i = 0; i < n; i++)
+            if (ws[i].attr & 1) return true;
+        at += n * 4096;
+    }
+    return false;
+}
+
 bool plat_mem_status(uint64_t *total, uint64_t *avail, uint64_t *commit_avail) {
     MEMORYSTATUSEX ms = {.dwLength = sizeof ms};
     *total = *avail = *commit_avail = 0;

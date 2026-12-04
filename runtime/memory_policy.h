@@ -24,12 +24,17 @@ typedef struct {
     uint64_t vcache_bytes;     // device-local vertex/index cache (0: off, draws read the guest heap in place)
     uint32_t ring_chunks;      // 64 MiB transient upload chunks before the ring waits for the GPU instead of growing
     bool low_ram_boot;         // free RAM at boot is below the guest heap plus headroom: start in the soft level
+    bool heap_windows;         // share the guest heap with the GPU in 2 MiB windows as they come into use instead of
+                               // pinning all of it (8 GB class and below; larger PCs keep the whole-heap import)
+    uint32_t heap_merge_pct;   // a heap region becomes one GPU buffer once this share of it is in use: fewer buffers
+                               // (the driver pays per buffer per submission) against RAM for the unused rest
 } XcdeMemPlan;
 
 // Pressure levels, cheapest reaction first. Each level shrinks the caches further; none stops rendering.
 enum { XCDE_MEM_OK, XCDE_MEM_SOFT, XCDE_MEM_HARD, XCDE_MEM_CRITICAL };
 
 #define XCDE_MEM_GUEST_HEAP_MB 3328u  // the guest heap the game commits (HEAP_MAX, runtime/rt.h)
+#define XCDE_MEM_HEAP_WINDOW_SHIFT 21  // heap_windows: 2 MiB windows (the game touches its heap in whole 2 MiB runs)
 
 static inline int xcde_mem_tier(uint32_t ram_mb) {
     return ram_mb >= 24000 ? 3 : ram_mb >= 14000 ? 2 : ram_mb >= 11000 ? 1 : 0;
@@ -53,7 +58,12 @@ static inline XcdeMemPlan xcde_memory_plan(const XcdeMemHw *hw) {
         p.vcache_bytes = mb >= 160 ? mb << 20 : 0;
     }
     p.ring_chunks = p.tier >= 3 ? 16 : p.tier == 2 ? 12 : p.tier == 1 ? 8 : 6;
-    p.low_ram_boot = hw->ram_avail_mb && hw->ram_avail_mb < XCDE_MEM_GUEST_HEAP_MB + 1536;
+    p.heap_windows = ram < 11000;
+    // 8 GB: merge at half (same frame rate as the whole heap, ~0.7 GB more than 3/4); below: at 3/4 (~3% slower uncapped)
+    p.heap_merge_pct = ram >= 7000 ? 50 : 75;
+    // (with windows only the part of the heap the game touched is resident: about a third of it in the field)
+    uint32_t heap_need = p.heap_windows ? XCDE_MEM_GUEST_HEAP_MB / 3 : XCDE_MEM_GUEST_HEAP_MB;
+    p.low_ram_boot = hw->ram_avail_mb && hw->ram_avail_mb < heap_need + 1536;
     return p;
 }
 

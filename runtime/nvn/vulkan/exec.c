@@ -771,6 +771,7 @@ static Sub *sub(void) {
 }
 
 static void mem_relieve(int level);  // (vkmem.inc: frees caches and finished work after a failed allocation)
+static VkSemaphore hw_flush(void);  // (heapwin.inc: binds the heap windows a submission uses)
 static void begin_cb(VkCommandBuffer *cb, bool *begun) {
     if (*begun) return;
     if (!*cb) {
@@ -1031,11 +1032,16 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
                                      .value = submit_seq + 1, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
                                     {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = signal,
                                      .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT}};
-    VkSemaphoreSubmitInfo wt = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = wait,
-                                .stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT};
+    VkSemaphoreSubmitInfo wt[2];
+    uint32_t nwt = 0;
+    if (wait) wt[nwt++] = (VkSemaphoreSubmitInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = wait,
+                                                  .stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT};
+    VkSemaphore hws = hw_flush();  // [XCDE] memory plan: heap windows this submission uses, bound first
+    if (hws) wt[nwt++] = (VkSemaphoreSubmitInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = hws,
+                                                 .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = (uint32_t)n, .pCommandBufferInfos = cbs,
                         .signalSemaphoreInfoCount = signal ? 2 : 1, .pSignalSemaphoreInfos = sig,
-                        .waitSemaphoreInfoCount = wait ? 1 : 0, .pWaitSemaphoreInfos = &wt};
+                        .waitSemaphoreInfoCount = nwt, .pWaitSemaphoreInfos = wt};
     {
         PROF_T0();
         dl_note("submit %llu", (unsigned long long)submit_seq + 1);
@@ -5840,7 +5846,9 @@ static void prewarm_drain(void) {  // (render thread, start of each draw)
     prewarm_pump();
 }
 
+static void hw_tick(void);  // (heapwin.inc)
 void vk_frame_maintenance(void) {  // [XCDE] post-present per-frame maintenance (out of per-draw hot path)
+    hw_tick();  // [XCDE] memory plan: heap windows the game touched since (the whole heap every ~2 s)
     prewarm_drain();
 }
 
@@ -7783,7 +7791,10 @@ static bool gmem_import_dma(uint64_t size) {
 bool vk_guest_heap_import(void) { return gmem_import_dma(HEAP_MAX); }
 #endif
 
+#include "heapwin.inc"  // [XCDE] memory plan: the heap in windows on low-RAM PCs (hw_*)
+
 static bool gmem_import(uint64_t size) {
+    if (g_vk.sparse_heap && hw_import(size)) { cw_on_gmem_grow(); return true; }
 #ifdef __linux__
     if (gmem_import_dma(size)) return true;
 #endif
@@ -8005,6 +8016,7 @@ static void gfast_prepare(VkCommandBuffer cb) {
         uint64_t len = r[i].hi - r[i].lo;
         if (m > GMAP_MAX || off + len > GFAST_SIZE) return;  // (too much: the heap as before)
         cp[i] = (VkBufferCopy){r[i].lo, off, len};
+        hw_need(HEAP_BASE + r[i].lo, len);
         gmap_tab[i * 4 + 0] = (uint32_t)r[i].lo;
         gmap_tab[i * 4 + 1] = (uint32_t)len;
         gmap_tab[i * 4 + 2] = (uint32_t)(off >> 2);
@@ -8205,7 +8217,9 @@ static void vc_mark_gpu(uint64_t lo, uint64_t hi) {
 }
 
 // A storing shader (stage 0 / 1 / 5) may write any of its bound storage buffers.
+static void hw_need_sbufs(int stage);
 static void vc_mark_sbufs(int stage) {
+    hw_need_sbufs(stage);  // [XCDE] memory plan: a storing shader's targets get their heap windows
     for (int i = 0; i < 16; i++) {
         uint64_t a = st.sbuf[stage][i].addr, sz = st.sbuf[stage][i].size;
         if (a >= HEAP_BASE && sz && a - HEAP_BASE < HEAP_MAX) vc_mark_gpu(a - HEAP_BASE, a - HEAP_BASE + sz);
@@ -8316,6 +8330,7 @@ static bool vcache_lookup(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceS
         }
     }
     if (e->used_seq != pend) {  // first use in this submission: brought up to date by vc_flush before it runs
+        hw_need(HEAP_BASE + e->lo, e->hi - e->lo);  // (vc_flush copies from the heap)
         e->used_seq = pend;
         vc_pend[vc_npend++] = (uint32_t)(e - vc_tab);
     }
@@ -8551,6 +8566,7 @@ static XfbShadow *xsh_find(uint64_t a, uint64_t n) {
     return NULL;
 }
 static void xsh_copy(XfbShadow *s, VkCommandBuffer cb, uint64_t at, uint64_t n) {  // (outside a render pass)
+    hw_need(at, n);
     if (g_gpuprof_frame) {
         // Optional: split mirror barriers and transfers out of the preceding draw's timing.
         static int profile_copies = -1;
@@ -9052,6 +9068,7 @@ static void cw_new_frame(void) {
         vk_wait_seq(cw_third_seq[slot_idx]);
     cw_next = HEAP_BASE + top - CW_SLACK + third * slot_idx;
     cw_end = cw_next + third;
+    if (cw_slack_ok) hw_need(HEAP_BASE + top - CW_SLACK, CW_SLACK);  // (snapshots: written by the GPU only)
 }
 
 static void cw_on_gmem_grow(void) {
@@ -9454,6 +9471,7 @@ static void gw_spill(uint64_t base, uint64_t size, uint64_t slot) {
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
     VkBufferCopy c = {slot - HEAP_BASE, base - HEAP_BASE, size};
+    hw_need(base, size);
     vkCmdCopyBuffer(cb, gmem_buf, gmem_buf, 1, &c);
     vk_full_barrier(cb);
     vc_mark_gpu(base - HEAP_BASE, base + size - HEAP_BASE);
@@ -9567,6 +9585,7 @@ static inline bool guest_direct_with_cache(uint64_t addr, uint64_t size, VkBuffe
             else { xsh_want[xsh_want_next] = addr; xsh_want_next = (xsh_want_next + 1) & 31; }
         }
     }
+    hw_need(addr, size == ~0ull ? 1 : size);  // [XCDE] memory plan: heap windows
     *buf = gmem_buf;
     *off = addr - HEAP_BASE;
     {   // (debugging) XCDE_TRACE_DIRECT=1: vertex / index ranges read in place from host memory, once per program and range
@@ -9627,10 +9646,11 @@ void vk_exec_reset(void) {
     nxsh = 0;
     if (gmem_buf) {
         vkDestroyBuffer(g_vk.dev, gmem_buf, NULL);
-        vkFreeMemory(g_vk.dev, gmem_mem, NULL);
+        if (gmem_mem) vkFreeMemory(g_vk.dev, gmem_mem, NULL);
         gmem_buf = VK_NULL_HANDLE;
         gmem_mem = VK_NULL_HANDLE;
     }
+    hw_reset();  // [XCDE] memory plan: the heap windows (their buffer went with gmem_buf; the GPU is idle)
     if (gmem_stage.buf) vmaDestroyBuffer(g_vk.vma, gmem_stage.buf, gmem_stage.mem);
     memset(&gmem_stage, 0, sizeof gmem_stage);
     gmem_size = gmem_tried = 0;
@@ -10004,6 +10024,7 @@ static VkDescriptorSet stage_set_ex(Prog *p, VkDescriptorSetLayout layout, uint3
             }
         } else if (bt == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
             bi[n] = bb == GFAST_BUFFER_INDEX ? gfast_info() : gmem_shader_info();
+            if (bb != GFAST_BUFFER_INDEX) hw_need_sbufs(stage);  // [XCDE] memory plan: what it addresses
             {
                 uint64_t k0 = ((uint64_t)bb << 32) | (uint32_t)bt;
                 uint64_t m0 = k0 ^ ((uint64_t)(uintptr_t)bi[n].buffer * 0x9E3779B97F4A7C15ull);
@@ -10842,6 +10863,7 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
     Range s0 = st.sbuf[0][0];
     uint64_t need = sparse ? s0.size : (uint64_t)(first + count) * 48;
     if (!s0.addr || s0.addr < HEAP_BASE || !s0.size || need > s0.size || s0.addr + s0.size > HEAP_BASE + gmem_size) return false;
+    hw_need(s0.addr, s0.size);
     bool ubar = false;  // (a barrier inside the upload buffer first: this run touches what an earlier hoisted run wrote)
     if (sparse) {
         int t = 0;
@@ -10915,6 +10937,7 @@ static bool gw_draw(Prog *pr, const CmdRec *r, bool indexed, uint32_t mode) {
         if (v.addr < HEAP_BASE || v.addr + v.size > HEAP_BASE + gmem_size) { gw_fb[3]++; gw_stat_fallback++; return false; }
         if (s0.addr < v.addr + v.size && v.addr < s0.addr + s0.size) { gw_fb[4]++; gw_stat_fallback++; return false; }  // (reads the arena)
         if (gw_hw_hit(v.addr, v.size)) ubar = true;
+        hw_need(v.addr, v.size);
         vb_bufs[s] = gmem_buf;
         vb_offs[s] = v.addr - HEAP_BASE;
         vb_szs[s] = g_vk.robust2 ? v.size : VK_WHOLE_SIZE;
@@ -13276,6 +13299,7 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
                 if (!warned++) LOG("[xfb] capture of an %s draw, mode %u: not emulated\n", indexed ? "indexed" : "array", m);
             } else {
                 xfb = xfb_key(&vkey);
+                hw_need(st.xfb_buf[0].addr, st.xfb_buf[0].size);  // [XCDE] memory plan: the capture's heap windows
             }
         }
         // [XCDE] Issue #261: keep UI/HUD/swapchain, fullscreen post-process quads, XFB/storage-writer draws,

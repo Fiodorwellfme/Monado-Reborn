@@ -140,6 +140,47 @@ bool plat_gpu_heap_prepare(unsigned render_major, unsigned render_minor) {
            linux_gpu_heap_map((void *)(uintptr_t)HEAP_BASE, HEAP_MAX, render_major, render_minor) >= 0;
 }
 
+// [XCDE] memory plan (low-RAM PCs): the heap as a memfd mapped over its reservation (before guest writes), so a
+// window of it can become an ordinary dma-buf (udmabuf) the GPU imports as a driver buffer, while the CPU keeps
+// using the same pages. Pages are allocated as touched, like the anonymous heap; a window's udmabuf pins only that
+// window. Unlike a host-pointer (userptr) import, the driver does not re-check the pages on every submission.
+static int heap_memfd = -1, udmabuf_dev = -1;
+
+bool plat_gpu_heap_prepare_windows(void) {
+    if (!guest_heap_reserved || gpu_heap_fd >= 0 || heap_memfd >= 0) return false;
+    int dev = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
+    if (dev < 0) {
+        rt_logf("[gpu] guest heap windows: /dev/udmabuf unavailable (%s): host imports\n", strerror(errno));
+        return false;
+    }
+    int fd = memfd_create("monado-guest-heap", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (fd < 0 || ftruncate(fd, (off_t)HEAP_MAX) || fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK)) {
+        rt_logf("[gpu] guest heap windows: memfd failed (%s): host imports\n", strerror(errno));
+        if (fd >= 0) close(fd);
+        close(dev);
+        return false;
+    }
+    void *base = (void *)(uintptr_t)HEAP_BASE;
+    if (mmap(base, HEAP_MAX, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) != base) {
+        if (mmap(base, HEAP_MAX, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != base)
+            FATAL("could not restore guest heap reservation\n");
+        close(fd);
+        close(dev);
+        return false;
+    }
+    heap_memfd = fd;
+    udmabuf_dev = dev;
+    rt_logf("[gpu] guest heap is a memfd: windows become GPU buffers (udmabuf) as they are used\n");
+    return true;
+}
+
+int plat_gpu_heap_window_fd(uint64_t offset, uint64_t size) {
+    if (heap_memfd < 0) return -1;
+    struct { uint32_t memfd, flags; uint64_t offset, size; } c = {(uint32_t)heap_memfd, 1 /* UDMABUF_FLAGS_CLOEXEC */,
+                                                                 offset, size};
+    return ioctl(udmabuf_dev, _IOW('u', 0x42, c), &c);
+}
+
 void plat_gpu_heap_discard(void) {
     void *base = (void *)gpu_heap_base;
     if (mmap(base, gpu_heap_size, PROT_READ | PROT_WRITE,
@@ -167,6 +208,19 @@ bool plat_reset_guest(uint64_t lo, uint64_t hi) {
             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != (void *)(uintptr_t)end) return false;
         mprotect((void *)gpu_heap_base, gpu_heap_size, PROT_READ | PROT_WRITE);
         memset((void *)gpu_heap_base, 0, gpu_heap_size);
+        return true;
+    }
+    // [XCDE] memory plan: the memfd heap stays (windows the GPU imported keep pointing at its pages): zero the parts
+    // that hold anything, map fresh pages around it
+    if (heap_memfd >= 0 && lo <= HEAP_BASE && hi >= HEAP_BASE + HEAP_MAX) {
+        if (lo < HEAP_BASE && mmap((void *)(uintptr_t)lo, HEAP_BASE - lo, PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != (void *)(uintptr_t)lo) return false;
+        uint64_t end = HEAP_BASE + HEAP_MAX;
+        if (hi > end && mmap((void *)(uintptr_t)end, hi - end, PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != (void *)(uintptr_t)end) return false;
+        mprotect((void *)(uintptr_t)HEAP_BASE, HEAP_MAX, PROT_READ | PROT_WRITE);
+        for (uint64_t at = HEAP_BASE; at < end; at += 2ull << 20)
+            if (plat_range_touched(at, 2ull << 20)) memset((void *)(uintptr_t)at, 0, 2ull << 20);
         return true;
     }
     return mmap((void *)(uintptr_t)lo, hi - lo, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED,
@@ -632,6 +686,19 @@ unsigned long long plat_guest_dump(const char *path) { (void)path; return 0; }  
 
 // [VEGA-FIX] no crash guard on this platform: just run it
 bool plat_try_call(void (*fn)(void *), void *arg) { fn(arg); return true; }
+
+bool plat_range_touched(uint64_t addr, uint64_t size) {
+    static unsigned char vec[4096];  // (render thread only)
+    for (uint64_t at = addr & ~4095ull, end = addr + size; at < end;) {
+        uint64_t n = (end - at + 4095) / 4096;
+        if (n > sizeof vec) n = sizeof vec;
+        if (mincore((void *)(uintptr_t)at, n * 4096, vec) != 0) return true;
+        for (uint64_t i = 0; i < n; i++)
+            if (vec[i] & 1) return true;
+        at += n * 4096;
+    }
+    return false;
+}
 
 bool plat_mem_status(uint64_t *total, uint64_t *avail, uint64_t *commit_avail) {
     *total = *avail = *commit_avail = 0;

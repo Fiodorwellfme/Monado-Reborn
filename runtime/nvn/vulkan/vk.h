@@ -48,6 +48,8 @@ typedef struct {
     bool draw_material_indexing;
     bool sampler_anisotropy;  // [XCDE] the enabled samplerAnisotropy feature (texture filtering option)
     bool dmabuf_import;  // [XCDE] T-LINUX-GTT: VK_KHR_external_memory_fd + VK_EXT_external_memory_dma_buf
+    bool sparse_heap;  // [XCDE] memory plan: guest heap imported in windows bound into one sparse buffer (exec.c)
+    bool sparse_udmabuf;  // [XCDE] ... each window a udmabuf of the memfd heap (Linux), else a host-pointer import
     bool feedback_loop;  // [XCDE] VK_EXT_attachment_feedback_loop_layout (#7): colour attachments sampled by the draw that writes them
     bool feedback_local_read;  // [XCDE] #7: VK_KHR_dynamic_rendering_local_read - by-region dependency inside rendering
     bool gpl;  // [XCDE] T188: VK_EXT_graphics_pipeline_library with fast linking (exec.c build_pipeline)

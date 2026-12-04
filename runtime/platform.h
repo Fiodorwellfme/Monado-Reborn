@@ -39,12 +39,19 @@ int plat_protect(uint64_t addr, uint64_t size, int prot);  // 0 on success
 // [XCDE] Memory plan (runtime/memory_policy.h): physical RAM, the part free or reclaimable now, and (Windows) the
 // commit charge still available (RAM + pagefile; 0 where the OS has no such limit). Bytes. false when unknown.
 bool plat_mem_status(uint64_t *total, uint64_t *avail, uint64_t *commit_avail);
+// [XCDE] memory plan (windowed guest heap): has the process touched any page of [addr, addr + size) - is any of it
+// resident? Unknown: true.
+bool plat_range_touched(uint64_t addr, uint64_t size);
 
 #ifdef __linux__
 // [XCDE] T-LINUX-GTT: the dma-buf of a driver-owned guest heap (borrowed: the caller duplicates it), -1 if none.
 int plat_gpu_heap_fd(uint64_t address, uint64_t size, uint64_t *allocation_size);
 bool plat_gpu_heap_prepare(unsigned render_major, unsigned render_minor);
 void plat_gpu_heap_discard(void);  // startup only, before the guest touches its heap
+// [XCDE] memory plan (low-RAM PCs): the heap as a memfd (startup only, before guest writes); a window of it as a new
+// dma-buf fd the caller owns (-1: not available).
+bool plat_gpu_heap_prepare_windows(void);
+int plat_gpu_heap_window_fd(uint64_t offset, uint64_t size);
 #endif
 
 // ---- time

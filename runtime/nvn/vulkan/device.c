@@ -614,6 +614,30 @@ static void create_device(void) {
     b->drawIndirectFirstInstance = h->drawIndirectFirstInstance;
     g_vk.multi_draw_indirect = b->multiDrawIndirect != VK_FALSE;
     g_vk.draw_indirect_first_instance = b->drawIndirectFirstInstance != VK_FALSE;
+    {   // [XCDE] memory plan: on low-RAM PCs the guest heap is shared with the GPU in 2 MiB windows bound into one sparse
+        // buffer as they come into use (exec.c hw_*), instead of one import that pins all 3.25 GB. Needs sparse residency
+        // with strict non-resident reads on the graphics queue and host-pointer import; otherwise the whole-heap import.
+        // XCDE_HEAP_WINDOWS=1 / 0 forces it either way. Larger PCs never enable the sparse features.
+        const char *e = getenv("XCDE_HEAP_WINDOWS");
+        bool want = e ? atoi(e) != 0 : vk_mem_plan()->heap_windows;
+        if (want) {
+            uint32_t nqf = 0;
+            vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nqf, NULL);
+            VkQueueFamilyProperties qfp[16];
+            if (nqf > 16) nqf = 16;
+            vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nqf, qfp);
+            bool queue_ok = g_vk.qfam < nqf && (qfp[g_vk.qfam].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT);
+            bool ok = g_vk.host_import && h->sparseBinding && h->sparseResidencyBuffer &&
+                      g_vk.props.sparseProperties.residencyNonResidentStrict && queue_ok;
+            if (ok) {
+                b->sparseBinding = VK_TRUE;
+                b->sparseResidencyBuffer = VK_TRUE;
+                g_vk.sparse_heap = true;
+            }
+            LOG("[mem] guest heap: %s\n", ok ? "shared with the GPU in windows as it is used (low-RAM plan)"
+                : "whole import (windows need host import + sparse residency with strict non-resident reads)");
+        }
+    }
 #if defined(__linux__) || defined(_WIN32)
     b->shaderStorageImageExtendedFormats = h->shaderStorageImageExtendedFormats;  // [XCDE] FSR 3 / FSR 4 FP storage images
     b->shaderInt16 = h->shaderInt16;
@@ -2265,6 +2289,10 @@ void ui_prepare_guest_heap(void) {
         return;
 
     ui_window_init();
+    if (g_vk.sparse_heap) {  // [XCDE] memory plan: the heap in windows (exec.c hw_*), as udmabufs of a memfd heap
+        g_vk.sparse_udmabuf = g_vk.dmabuf_import && plat_gpu_heap_prepare_windows();
+        return;
+    }
     if (g_settings.gpu_profile == GPU_PROFILE_COMPATIBILITY || !g_vk.dmabuf_import ||
         !selected_gpu_has_drm || g_vk.props.vendorID != 0x1002)
         return;
