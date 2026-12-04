@@ -225,7 +225,7 @@ static void img_make(Img *d, VkFormat f, uint32_t w, uint32_t h, VkImageUsageFla
                             .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
                             .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-    VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &d->b.image, &d->b.mem, NULL));
+    vkm_image_must(&ci, &ai, "upscaler image", &d->b.image, &d->b.mem, NULL);
     d->b.format = f; d->b.width = w; d->b.height = h; d->b.depth = 1; d->b.layers = 1; d->b.levels = 1;
     d->b.samples = 1; d->b.aspect = VK_IMAGE_ASPECT_COLOR_BIT; d->b.base_type = VK_IMAGE_VIEW_TYPE_2D;
     d->usage = usage;

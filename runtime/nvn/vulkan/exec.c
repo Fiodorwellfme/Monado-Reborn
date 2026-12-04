@@ -770,13 +770,19 @@ static Sub *sub(void) {
     return s;
 }
 
+static void mem_relieve(int level);  // (vkmem.inc: frees caches and finished work after a failed allocation)
 static void begin_cb(VkCommandBuffer *cb, bool *begun) {
     if (*begun) return;
     if (!*cb) {
         VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g_vk.pool,
                                           .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
         vkq_drain();  // [XCDE] the command pool is also used by the recording worker
-        VK_CHECK(vkAllocateCommandBuffers(g_vk.dev, &ai, cb));
+        VkResult r = vkAllocateCommandBuffers(g_vk.dev, &ai, cb);
+        if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) {  // [XCDE] memory plan
+            mem_relieve(XCDE_MEM_CRITICAL);
+            r = vkAllocateCommandBuffers(g_vk.dev, &ai, cb);
+        }
+        VK_CHECK(r);
     }
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     VK_CHECK(vkBeginCommandBuffer(*cb, &bi));
@@ -1041,6 +1047,19 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
             vk_tl_event(TL_VSUB, s->tl_frame ? s->tl_frame : (tl_rq_worker ? tl_job : vk_tl_frame()));
         }
         VkResult sr = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
+        if (sr == VK_ERROR_OUT_OF_DEVICE_MEMORY || sr == VK_ERROR_OUT_OF_HOST_MEMORY) {
+            // [XCDE] memory plan: free what the finished work held and try once more; failing that, drop this batch's
+            // drawing (one damaged frame) but still signal its semaphores so every wait stays consistent
+            LOG("[mem] submission %llu failed (%d): freeing memory and retrying\n", (unsigned long long)submit_seq + 1, sr);
+            mem_relieve(XCDE_MEM_CRITICAL);
+            sr = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
+            if (sr == VK_ERROR_OUT_OF_DEVICE_MEMORY || sr == VK_ERROR_OUT_OF_HOST_MEMORY) {
+                LOG("[mem] submission %llu dropped: out of memory twice; the frame's drawing is skipped\n",
+                    (unsigned long long)submit_seq + 1);
+                si.commandBufferInfoCount = 0;
+                sr = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
+            }
+        }
         if (sr == VK_ERROR_DEVICE_LOST) vk_devlost_dump();
         VK_CHECK(sr);
         PROF_ADD(prof_submit);
@@ -1119,7 +1138,13 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout) {
                                             {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1024}};  // [XCDE] storage images (SULD/SUST)
             VkDescriptorPoolCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 8192,
                                              .poolSizeCount = 6, .pPoolSizes = sizes};
-            VK_CHECK(vkCreateDescriptorPool(g_vk.dev, &ci, NULL, &s->pools[s->npools++]));
+            VkResult r = vkCreateDescriptorPool(g_vk.dev, &ci, NULL, &s->pools[s->npools]);
+            if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) {  // [XCDE] memory plan
+                mem_relieve(XCDE_MEM_CRITICAL);
+                r = vkCreateDescriptorPool(g_vk.dev, &ci, NULL, &s->pools[s->npools]);
+            }
+            VK_CHECK(r);
+            s->npools++;
         }
         VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
                                           .descriptorPool = s->pools[s->cur_pool], .descriptorSetCount = 1, .pSetLayouts = &layout};
@@ -1151,10 +1176,11 @@ static void readback_sync(uint64_t completed) {
     }
 }
 static int ring_chunks(void) { return nchunks; }
+static bool ring_busy;  // (new_chunk is filling the table: ring_trim, vkmem.inc, waits)
 
 static int new_chunk(uint64_t size) {
     Chunk *expanded = realloc(chunks, (nchunks + 1) * sizeof *chunks);
-    if (!expanded) FATAL("[vk] cannot grow transient allocation tracking\n");
+    if (!expanded) return -1;  // [XCDE] memory plan: the caller waits for a chunk to come free instead
     chunks = expanded;
     Chunk *c = &chunks[nchunks];
     memset(c, 0, sizeof *c);
@@ -1168,7 +1194,10 @@ static int new_chunk(uint64_t size) {
     if (getenv("LARECOMP_VK_RING_SYSMEM")) ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;  // (test: a GPU without resizable BAR)
     VmaAllocationInfo info;
     uint64_t t0 = SDL_GetTicksNS();
-    VK_CHECK(vmaCreateBuffer(g_vk.vma, &bi, &ai, &c->buf, &c->mem, &info));
+    ring_busy = true;  // (a pressure trim during this allocation must not reorder the chunk table)
+    VkResult made = vkm_buffer(&bi, &ai, VKM_ESSENTIAL, "transient upload chunk", &c->buf, &c->mem, &info);
+    ring_busy = false;
+    if (made != VK_SUCCESS) return -1;
     c->ptr = info.pMappedData;
     c->size = size;
     LOG("[vk] transient chunk %d: %llu MB in %.1f ms\n", nchunks, (unsigned long long)(size >> 20), (SDL_GetTicksNS() - t0) / 1e6);
@@ -1183,7 +1212,22 @@ static int new_chunk(uint64_t size) {
 
 static void ring_retire(void) {}  // chunks are recycled lazily in vk_transient
 
-VkSpan vk_transient(uint64_t size, uint64_t align) {
+// [XCDE] memory plan: a chunk free for `size`, waiting for the GPU to finish the submissions that use one when none is
+// (a stall instead of more memory). -1: every chunk big enough is still in the pending submission.
+static int ring_wait_free(uint64_t size) {
+    uint64_t pending = vk_pending_seq(), oldest = UINT64_MAX;
+    for (int i = 0; i < nchunks; i++)
+        if (i != active && chunks[i].size >= size && chunks[i].seq < pending && chunks[i].seq < oldest) oldest = chunks[i].seq;
+    if (oldest == UINT64_MAX) return -1;
+    if (!wait_why) wait_why = "transient upload memory (memory plan: waiting instead of growing)";
+    vk_wait_seq(oldest);
+    uint64_t done = vk_completed_seq();
+    for (int i = 0; i < nchunks; i++)
+        if (i != active && chunks[i].seq <= done && chunks[i].size >= size) return i;
+    return -1;
+}
+
+static VkSpan ring_alloc(uint64_t size, uint64_t align, bool must) {
     if (align < 16) align = 16;
     uint64_t pending = vk_pending_seq();
     if (active >= 0) {
@@ -1200,13 +1244,24 @@ VkSpan vk_transient(uint64_t size, uint64_t align) {
     int pick = -1;
     for (int i = 0; i < nchunks; i++)
         if (i != active && chunks[i].seq <= done && chunks[i].size >= size) { pick = i; break; }
+    // [XCDE] memory plan: past the planned chunk count the ring waits for the GPU before it grows; a chunk that cannot be
+    // made (VRAM and RAM full) waits too. Only with nothing in flight to wait for is the game out of memory for good.
+    if (pick < 0 && nchunks >= (int)vk_mem_plan()->ring_chunks) pick = ring_wait_free(size);
     if (pick < 0) pick = new_chunk(size > CHUNK_SIZE ? size : CHUNK_SIZE);
+    if (pick < 0 && size < CHUNK_SIZE) pick = new_chunk(size);  // (a smaller one may still fit)
+    if (pick < 0) pick = ring_wait_free(size);
+    if (pick < 0 && !must) return (VkSpan){0};
+    if (pick < 0)
+        FATAL("[vk] out of video and system memory for a %llu KB upload (%d transient chunks in use). "
+              "Close other programs or lower the internal resolution.\n", (unsigned long long)(size >> 10), nchunks);
     active = pick;
     chunks[pick].used = size;
     chunks[pick].seq = pending;
     stat_upload_bytes += size; hc_upload += size;
     return (VkSpan){chunks[pick].buf, 0, chunks[pick].ptr};
 }
+
+VkSpan vk_transient(uint64_t size, uint64_t align) { return ring_alloc(size, align, true); }
 
 // GPU -> CPU copies: the ring is write-combined (often device-local over the BAR), where CPU reads crawl (a
 // 1280x720 screenshot took 7 s). Readbacks use one host-cached buffer instead. Every user waits for the GPU and
@@ -1217,13 +1272,16 @@ VkSpan vk_readback(uint64_t size) {
     static uint8_t *ptr;
     static uint64_t cap;
     if (size > cap) {
-        if (buf) { vk_wait_seq(submit_seq); vmaDestroyBuffer(g_vk.vma, buf, mem); }
-        cap = (size + (16 << 20) - 1) & ~((16ull << 20) - 1);
-        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = cap, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        if (buf) { vk_wait_seq(submit_seq); vmaDestroyBuffer(g_vk.vma, buf, mem); buf = VK_NULL_HANDLE; mem = NULL; cap = 0; }
+        uint64_t want = (size + (16 << 20) - 1) & ~((16ull << 20) - 1);
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = want, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                                       .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
         VmaAllocationInfo info;
-        VK_CHECK(vmaCreateBuffer(g_vk.vma, &bi, &ai, &buf, &mem, &info));
+        if (vkm_buffer(&bi, &ai, VKM_ESSENTIAL, "readback buffer", &buf, &mem, &info) != VK_SUCCESS)
+            FATAL("[vk] out of system memory for a %llu MB GPU readback. Close other programs.\n",
+                  (unsigned long long)(size >> 20));
+        cap = want;
         ptr = info.pMappedData;
     }
     readback_allocation = mem; readback_seq = vk_pending_seq();
@@ -4705,13 +4763,15 @@ static uint64_t lib_budget(void) {
     static uint64_t budget;
     if (!budget) {
         const char *e = getenv("XCDE_LIB_BUDGET");
-        int mb = SDL_GetSystemRAM();
-        budget = e ? strtoull(e, NULL, 10) : mb >= 24000 ? 12000 : mb >= 12000 ? 6000 : 3000;
+        budget = e ? strtoull(e, NULL, 10) : vk_mem_plan()->lib_budget;  // (memory plan: runtime/memory_policy.h)
         if (!budget) budget = 1;
     }
     return budget;
 }
-static bool prebuild_room(void) { return atomic_load(&gpl_libs_total) < lib_budget(); }
+// [XCDE] memory plan: no libraries built ahead while memory is short (those a draw needs are still built)
+static bool prebuild_room(void) {
+    return vk_mem_ram_level() < XCDE_MEM_SOFT && vk_mem_level() < XCDE_MEM_HARD && atomic_load(&gpl_libs_total) < lib_budget();
+}
 static VkPipeline gpl_get_e(uint64_t key, VkResult (*make)(const PipeKey *, VkPipeline *), const PipeKey *k, GplLib **ent);
 static VkPipeline gpl_get(uint64_t key, VkResult (*make)(const PipeKey *, VkPipeline *), const PipeKey *k) {
     return gpl_get_e(key, make, k, NULL);
@@ -4919,8 +4979,8 @@ static int whole_batch_max(void) {
     static int v;
     if (!v) {
         const char *e = getenv("XCDE_WHOLE_BATCH");
-        int mb = SDL_GetSystemRAM();
-        v = e ? atoi(e) : mb >= 24000 ? 1 << 30 : mb >= 12000 ? 768 : 256;
+        uint32_t plan = vk_mem_plan()->whole_batch;  // (memory plan; 0: unlimited)
+        v = e ? atoi(e) : plan ? (int)plan : 1 << 30;
         if (v <= 0) v = 1;
     }
     return v;
@@ -4929,8 +4989,8 @@ static int whole_batch_max(void) {
 // the area's first frame 231 -> 195 ms). XCDE_PRELINK=0/1.
 static bool prelink_on(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("XCDE_PRELINK"); on = e ? atoi(e) != 0 : SDL_GetSystemRAM() >= 24000; }
-    return on;
+    if (on < 0) { const char *e = getenv("XCDE_PRELINK"); on = e ? atoi(e) != 0 : vk_mem_plan()->prelink; }
+    return on && vk_mem_ram_level() < XCDE_MEM_SOFT && vk_mem_level() < XCDE_MEM_HARD;
 }
 // [XCDE] T212: the same for a program with recorded variants (cache/variants.bin, the seed), once per fill mode /
 // sample count / alpha-to-coverage its variants use. Before, those programs only got their recorded pipelines queued
@@ -5082,6 +5142,7 @@ static void lib_evict(uint64_t now, uint64_t min_age) {
     }
 }
 
+static void vk_mem_tick(void);  // (vkmem.inc)
 static void pipe_evict(void) {  // (render thread, post-present)
     if (pe_ndead) {
         uint64_t done = vk_completed_seq();
@@ -5100,8 +5161,7 @@ static void pipe_evict(void) {  // (render thread, post-present)
         pe_ndead = k;
     }
     static int budget = -1, min_age;
-    static uint64_t next, next_budget_check;
-    static bool mem_pressure;
+    static uint64_t next;
     if (budget < 0) {
         const char *e = getenv("XCDE_PIPE_BUDGET"), *a = getenv("XCDE_PIPE_MIN_AGE");
         int ram = SDL_GetSystemRAM();  // (MB)
@@ -5110,14 +5170,13 @@ static void pipe_evict(void) {  // (render thread, post-present)
         // 3.2 GB guest heap, the textures (400-500 MB), the shader pack and Windows. That is issue #94's "RAM nearly
         // full", and on an iGPU (shared memory) it is the whole machine. A quarter of RAM at 0.32 MB (8/25) MB each is
         // ram * 25 / 32 pipelines: 8 GB -> 6400, 12 GB -> 9539, 24 GB -> 19200, 32 GB -> 24000 (as before).
-        budget = e ? atoi(e) : ram * 25 / 32;
-        if (!e) {  // (the bounds guard the RAM-derived default; the env override means what it says)
-            if (budget < 2000) budget = 2000;  // (a floor: below this the eviction churns more than it saves)
-            if (budget > 24000) budget = 24000;
-        }
+        // (memory plan, runtime/memory_policy.h: ram * 25 / 32 within [2000, 24000]; the floor keeps eviction from
+        // churning more than it saves; the env override means what it says)
+        budget = e ? atoi(e) : (int)vk_mem_plan()->pipe_budget;
         LOG("[vk] pipeline budget %d (~%d MB of driver memory, %d MB of RAM)%c", budget, budget * 8 / 25, ram, 10);
         min_age = a ? atoi(a) : 3600;
     }
+    vk_mem_tick();  // [XCDE] memory plan: pressure sample and cache trims (vkmem.inc)
     uint64_t now = renderer_present_count();
     if (now < next) return;
     next = now + 30;  // (at most twice a second at 60 fps)
@@ -5128,18 +5187,12 @@ static void pipe_evict(void) {  // (render thread, post-present)
         Pipe *pp = pipe_tab.e[i].val;
         if (pp && atomic_load(&pp->state) != 3) pipe_live++;
     }
-    if (now >= next_budget_check && g_vk.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
-        next_budget_check = now + 240;  // [XCDE] throttle driver memory-budget ioctl (~4 s at 60 fps)
-        VmaBudget heaps[VK_MAX_MEMORY_HEAPS];
-        VkPhysicalDeviceMemoryProperties memory = g_vk.memory_props;
-        vmaGetHeapBudgets(g_vk.vma, heaps);
-        mem_pressure = false;
-        for (uint32_t i = 0; i < memory.memoryHeapCount; ++i)
-            if (heaps[i].budget && heaps[i].usage > heaps[i].budget - heaps[i].budget / 10) {
-                mem_pressure = true; break;
-            }
-    }
-    int effective_budget = mem_pressure ? (budget * 3 / 4) : budget;
+    // [XCDE] memory plan (vk_mem_tick, integrated GPUs included): pipelines are mostly host memory, so free RAM decides
+    // how many stay and how soon idle ones go; a full VRAM budget alone trims a quarter, as before
+    int level = vk_mem_ram_level();
+    int effective_budget = level >= XCDE_MEM_CRITICAL ? budget / 4 : level == XCDE_MEM_HARD ? budget / 2
+                         : level == XCDE_MEM_SOFT || vk_mem_level() >= XCDE_MEM_HARD ? budget * 3 / 4 : budget;
+    int age = level >= XCDE_MEM_CRITICAL ? 120 : level == XCDE_MEM_HARD ? min_age / 4 : min_age;
     if (effective_budget < 1) effective_budget = 1;
     if (pipe_live <= (uint32_t)effective_budget) return;
     Pipe **c = malloc(pipe_live * sizeof *c);
@@ -5147,7 +5200,7 @@ static void pipe_evict(void) {  // (render thread, post-present)
     uint32_t nc = 0;
     for (uint32_t i = 0; i < pipe_tab.cap; i++) {
         Pipe *pp = pipe_tab.e[i].val;
-        if (pp && atomic_load(&pp->state) == 1 && !atomic_load(&pp->jobs) && pp->pipe && pp->last_used + (uint64_t)min_age < now)
+        if (pp && atomic_load(&pp->state) == 1 && !atomic_load(&pp->jobs) && pp->pipe && pp->last_used + (uint64_t)age < now)
             c[nc++] = pp;
     }
     qsort(c, nc, sizeof *c, pe_cmp);
@@ -5184,7 +5237,7 @@ static void pipe_evict(void) {  // (render thread, post-present)
         static int nlog;
         if (nlog++ < 20 || nlog % 100 == 0)
             LOG("[vk] pipeline eviction: %u not drawn for %d+ frames destroyed (%u live, budget %d; %llu evicted, %llu rebuilt so far)\n",
-                n, min_age, pipe_live, budget, (unsigned long long)stat_pipe_evicted, (unsigned long long)stat_pipe_rebuilt);
+                n, age, pipe_live, effective_budget, (unsigned long long)stat_pipe_evicted, (unsigned long long)stat_pipe_rebuilt);
     }
 }
 
@@ -6220,12 +6273,14 @@ static TexBackend *snapshot_image(NvnTexture *t, TexBackend *src, VkExtent2D ext
                                                          ci.usage, ci.flags, &props) == VK_SUCCESS &&
                 ci.extent.width <= props.maxExtent.width && ci.extent.height <= props.maxExtent.height &&
                 (props.sampleCounts & ci.samples)) {
-                result = vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL);
+                result = vkm_image(&ci, &ai, VKM_OPTIONAL, "feedback snapshot (attachment copy)", &d->image, &d->mem, NULL);
             }
             ci.usage = original_usage;
         }
-        if (result != VK_SUCCESS)
-            VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL));
+        if (result != VK_SUCCESS &&
+            vkm_image(&ci, &ai, VKM_ESSENTIAL, "feedback snapshot", &d->image, &d->mem, NULL) != VK_SUCCESS)
+            FATAL("[vk] out of video and system memory for a %ux%u feedback copy. Close other programs or lower the "
+                  "internal resolution.\n", extent.width, extent.height);
         d->format = src->format; d->width = extent.width; d->height = extent.height; d->depth = 1; d->layers = 1; d->levels = 1;
         d->samples = src->samples; d->aspect = src->aspect; d->base_type = VK_IMAGE_VIEW_TYPE_2D;
         // Starts in UNDEFINED; resolve_feedback transitions UNDEFINED -> TRANSFER_DST_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL.
@@ -7831,8 +7886,28 @@ static VkDescriptorBufferInfo gmem_shader_info(void) {
         VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        VK_CHECK(vmaCreateBuffer(g_vk.vma, &bi, &ai, &gmem_stage.buf, &gmem_stage.mem, NULL));
-        gmem_stage.before = vk_transient_copy((const void *)(uintptr_t)HEAP_BASE, size, 256);
+        gmem_stage.buf = VK_NULL_HANDLE;
+        gmem_stage.size = 0;
+        if (vkm_buffer(&bi, &ai, VKM_ESSENTIAL, "guest heap staging copy", &gmem_stage.buf, &gmem_stage.mem, NULL) != VK_SUCCESS) {
+            // [XCDE] memory plan: no room for a heap copy - global-memory shaders read zeros (the pre-T254 behaviour:
+            // glitches in those effects, not a crash)
+            static int nlog;
+            if (nlog++ < 4) LOG("[gmem] staging copy of %llu MiB does not fit in memory: global-memory effects disabled\n",
+                                (unsigned long long)(size >> 20));
+            gmem_stage.buf = VK_NULL_HANDLE;
+            gmem_stage.used = false;
+            return imported;
+        }
+        gmem_stage.before = ring_alloc(size, 256, false);
+        if (!gmem_stage.before.buf) {  // (no room for the upload copy either: the same fallback)
+            vk_defer_buffer(gmem_stage.buf, gmem_stage.mem);
+            gmem_stage.buf = VK_NULL_HANDLE;
+            gmem_stage.used = false;
+            LOG("[gmem] no room to upload a %llu MiB heap copy: global-memory effects disabled this submission\n",
+                (unsigned long long)(size >> 20));
+            return imported;
+        }
+        memcpy(gmem_stage.before.ptr, (const void *)(uintptr_t)HEAP_BASE, size);
         metric_gmem_upload+=size;
         VkBufferCopy copy = {gmem_stage.before.off, 0, size};
         vkCmdCopyBuffer(vk_upload_cmd(), gmem_stage.before.buf, gmem_stage.buf, 1, &copy);
@@ -7875,12 +7950,20 @@ static VkBufferCopy gfast_cp[GMAP_MAX];       // its copies heap -> gfast_buf (r
 static int gfast_n;
 
 static VkDescriptorBufferInfo gfast_info(void) {
-    if (!gfast_buf) {
+    static bool failed;
+    if (!gfast_buf && !failed) {
         VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = GFAST_SIZE,
                                  .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                           VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        VK_CHECK(vmaCreateBuffer(g_vk.vma, &bi, &ai, &gfast_buf, &gfast_mem, NULL));
+        // [XCDE] memory plan: without it compute shaders use the heap directly (slower, as LARECOMP_VK_GMEM_FAST=0)
+        failed = vkm_buffer(&bi, &ai, VKM_OPTIONAL, "compute fast copy", &gfast_buf, &gfast_mem, NULL) != VK_SUCCESS;
+        if (failed) gfast_buf = VK_NULL_HANDLE;
+    }
+    if (!gfast_buf) {
+        static uint32_t zero[64];
+        VkSpan s = vk_transient_copy(zero, sizeof zero, 256);
+        return (VkDescriptorBufferInfo){s.buf, s.off, sizeof zero};
     }
     return (VkDescriptorBufferInfo){gfast_buf, 0, GFAST_SIZE};
 }
@@ -7892,7 +7975,7 @@ static void gfast_prepare(VkCommandBuffer cb) {
     gfast_n = 0;
     gmem_info();  // (the heap import, made on first use)
     gfast_info();
-    if (!on || !gmem_buf) return;
+    if (!on || !gmem_buf || !gfast_buf) return;
     struct { uint64_t lo, hi; } r[16];
     int n = 0;
     for (int i = 0; i < 16; i++) {  // heap offsets of the bound storage buffers, 256-aligned
@@ -7960,7 +8043,8 @@ static void gfast_finish(VkCommandBuffer cb) {
 #define VC_CHUNK (1ull << 20)         // 1 MiB aligned chunks: overlapping binds share one buffer
 #define VC_TAB 8192                   // entries (open addressing)
 #define VC_MAX_RANGE (64ull << 20)    // larger bound ranges: read in place
-#define VC_BUDGET (768ull << 20)      // device-local bytes kept; the least recently used go first
+// (device-local bytes kept: vc_budget(), the memory plan's share of VRAM at the current pressure, vkmem.inc; the least
+// recently used go first)
 typedef struct { uint64_t lo, hi, used_seq; uint32_t gen, epoch; VkBuffer buf; VmaAllocation mem; bool gpu, logged; } VcEnt;
 static VcEnt vc_tab[VC_TAB];
 static uint32_t vc_pend[VC_TAB];  // entries the pending submission draws from (vc_flush brings them up to date)
@@ -7969,6 +8053,7 @@ static uint32_t *vc_page_gen;  // per heap page: the generation of its last CPU 
 static uint8_t *vc_page_gpu;   // per heap page: written by the GPU
 static uint32_t vc_gen = 1, vc_epoch = 1;  // (epoch: bumped when pages turn GPU-written: entries check again)
 static uint64_t vc_bytes;
+static uint64_t vc_budget(void);  // (vkmem.inc)
 static double vc_bytes_mb(void) { return vc_bytes / 1048576.0; }
 #define VC_DEAD 1024
 static struct { VkBuffer b; VmaAllocation m; uint64_t seq; } vc_dead[VC_DEAD];
@@ -8136,6 +8221,11 @@ static bool vcache_lookup(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceS
         // [XCDE] T119: off in the deterministic mode (T029): with it, two runs differ in ~7 % of the intro movie's
         // frames (shifted by a frame); without it 99.9 % match. Why its refresh varies between runs: T121.
         if (diag_deterministic() && !(e && atoi(e) != 0)) vc_on = 0;
+        // [XCDE] memory plan: none on cards too small to spare it (runtime/memory_policy.h)
+        if (vc_on && !e && !vk_mem_plan()->vcache_bytes) {
+            vc_on = 0;
+            LOG("[vk] vertex cache off: not enough VRAM to spare (LARECOMP_VK_VCACHE=1 turns it on)\n");
+        }
         if (vc_on && !pt_init()) {
             LOG("[vk] vertex cache off: no page write tracking\n");
             vc_on = 0;
@@ -8176,7 +8266,10 @@ static bool vcache_lookup(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceS
             if (old_slot == ~0u || !vc_drop(&vc_tab[old_slot])) return false;
             free_slot = old_slot;
         }
-        while (vc_bytes + (hi - lo) > VC_BUDGET) {  // over budget: the least recently used entry goes
+        uint64_t budget = vc_budget();
+        if (!budget && vk_mem_plan()->vcache_bytes == 0) budget = 768ull << 20;  // (forced on by LARECOMP_VK_VCACHE=1)
+        if (hi - lo > budget) return false;  // (under memory pressure: read in place)
+        while (vc_bytes + (hi - lo) > budget) {  // over budget: the least recently used entry goes
             int lru = -1;
             for (int i = 0; i < VC_TAB; i++)
                 if (vc_tab[i].buf && vc_tab[i].used_seq < evict_lim && (lru < 0 || vc_tab[i].used_seq < vc_tab[lru].used_seq)) lru = i;
@@ -8186,7 +8279,8 @@ static bool vcache_lookup(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceS
         VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = hi - lo,
                                  .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        if (vmaCreateBuffer(g_vk.vma, &bi, &ai, &e->buf, &e->mem, NULL) != VK_SUCCESS) { memset(e, 0, sizeof *e); return false; }
+        // (a cache entry: only in device-local memory within the driver budget, else the draw reads the heap in place)
+        if (vkm_buffer(&bi, &ai, VKM_CACHE, "vertex cache", &e->buf, &e->mem, NULL) != VK_SUCCESS) { memset(e, 0, sizeof *e); return false; }
         e->lo = lo; e->hi = hi;
         vc_bytes += hi - lo;
     }
@@ -8536,7 +8630,8 @@ static XfbShadow *xsh_written(uint64_t base, uint64_t size, uint64_t at, uint64_
             VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
                                      .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
             VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-            if (vmaCreateBuffer(g_vk.vma, &bi, &ai, &s->buf, &s->mem, NULL) != VK_SUCCESS) return NULL;
+            // (a mirror is a cache: within the budget or none - its readers then use the heap)
+            if (vkm_buffer(&bi, &ai, VKM_CACHE, "transform feedback mirror", &s->buf, &s->mem, NULL) != VK_SUCCESS) return NULL;
         }
         s->base = base; s->size = size;
         xsh_sync_cpu_gen(s);
@@ -12199,7 +12294,7 @@ static VkImageView ui_backdrop_view(NvnTexture *win, float s, float ax, float ay
                                 .extent = {src->width, src->height, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
                                 .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &d.image, &d.mem, NULL));
+        vkm_image_must(&ci, &ai, "HUD backdrop copy", &d.image, &d.mem, NULL);
         d.format = src->format; d.width = src->width; d.height = src->height; d.depth = 1; d.layers = 1; d.levels = 1;
         d.samples = 1; d.aspect = src->aspect; d.base_type = VK_IMAGE_VIEW_TYPE_2D;
         vk_image_init_layout(cb, d.image, d.aspect);
@@ -15743,7 +15838,7 @@ static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst, uint64_t 
                                 .extent = {t->width, t->height, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
                                 .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &srcimg, &small_mem, NULL));
+        vkm_image_must(&ci, &ai, "guest-size readback copy", &srcimg, &small_mem, NULL);
         vk_image_init_layout(cb, srcimg, VK_IMAGE_ASPECT_COLOR_BIT);
         VkImageBlit bl = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffsets = {{0, 0, 0}, {(int32_t)b->width, (int32_t)b->height, 1}},
                           .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{0, 0, 0}, {(int32_t)t->width, (int32_t)t->height, 1}}};
@@ -15788,7 +15883,7 @@ static void writeback_texture(NvnTexture *t) {
                                 .extent = {t->width, t->height, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
                                 .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &srcimg, &small_mem, NULL));
+        vkm_image_must(&ci, &ai, "thumbnail copy", &srcimg, &small_mem, NULL);
         vk_image_init_layout(cb, srcimg, VK_IMAGE_ASPECT_COLOR_BIT);
         VkImageBlit bl = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffsets = {{0, 0, 0}, {(int32_t)b->width, (int32_t)b->height, 1}},
                           .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{0, 0, 0}, {(int32_t)t->width, (int32_t)t->height, 1}}};
@@ -17144,3 +17239,5 @@ void vk_metrics_frame(uint64_t frame, uint64_t now, uint64_t present_ns) {
     memcpy(previous,values,sizeof values); last=now;
     if (frame%30==0 || diag_shot_path(frame+1)) fflush(file);
 }
+
+#include "vkmem.inc"  // [XCDE] memory plan and pressure: trims the caches above
