@@ -7,6 +7,19 @@ DEVICE = (ROOT / "runtime/nvn/vulkan/device.c").read_text(encoding="utf-8")
 
 
 class VulkanSourceContracts(unittest.TestCase):
+    def test_early_exec_is_default_on_and_keeps_queue_order(self):
+        # T-EARLY-EXEC: the list the game finished recording is queued when its frame-limiter wait begins (default on,
+        # XCDE_EARLY_EXEC=0 turns it off); the game's own submit of that list is then skipped, and a wrong guess turns
+        # the feature off for the run.
+        objects = (ROOT / "runtime/nvn/objects.c").read_text(encoding="utf-8")
+        cmdbuf = (ROOT / "runtime/nvn/cmdbuf.c").read_text(encoding="utf-8")
+        self.assertIn('const char *e = getenv("XCDE_EARLY_EXEC"); on = (!e || atoi(e) != 0) && backend_async();', objects)
+        self.assertIn("if (l && early_streak >= 60) { early_list = l; backend_queue_execute_early(l); }", objects)
+        self.assertIn("early_dead = 1;", objects)
+        submit = objects.split("NVN(nvnQueueSubmitCommands) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertLess(submit.index("handles++; n--;"), submit.index("backend_queue_execute(handles[i])"))
+        self.assertIn("__atomic_store_n(&g_nvn_last_list, cb->start, __ATOMIC_RELEASE);", cmdbuf)
+
     def test_first_compute_dispatch_waits_for_its_pipeline(self):
         draw = (ROOT / "runtime/nvn/vulkan/exec.c").read_text(encoding="utf-8")
         dispatch = draw.split("static void dispatch_compute(uint32_t gx", 1)[1]

@@ -115,13 +115,43 @@ NVN(nvnQueueGetTotalCommandMemoryUsed) { RET(0); }
 NVN(nvnQueueGetTotalControlMemoryUsed) { RET(0); }
 NVN(nvnQueueGetTotalComputeMemoryUsed) { RET(0); }
 NVN(nvnQueueResetMemoryUsageCounts) { (void)c; }
+// [XCDE] T-EARLY-EXEC (default on, XCDE_EARLY_EXEC=0 off): the game records its frame's single command list, then waits in its frame
+// limiter (nvnSyncWait from 0x70005bd038) for the previous frame's GPU work, ~3 ms, and only then submits the list. The
+// render worker therefore starts converting it only after the wait, and the GPU idles ~0.6 ms a frame (worker to first
+// submission, then the driver). Here the list the game finished last is queued when the limiter wait begins, so the
+// worker converts it and the GPU runs it right after the previous frame. The game's queue order is kept: nothing else is
+// queued between the end of recording and the submit (checked: EndRecording, limiter wait, Submit, Fence, Present).
+// The submit that follows is then skipped. The guess (the list recorded last is the one submitted next) is only acted on
+// after it held for 60 frames in a row; a wrong guess while acting is logged and switches the feature off for the run.
+static uint64_t early_list, early_guess, early_hits, early_streak;
+static int early_dead;
+extern bool backend_async(void);
+static int early_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("XCDE_EARLY_EXEC"); on = (!e || atoi(e) != 0) && backend_async(); LOG("[nvn] T-EARLY-EXEC %s\n", on ? "on" : "off"); }
+    return on && !early_dead;
+}
 NVN(nvnQueueSubmitCommands) {
     int n = (int)A(1);
     const uint64_t *handles = AP(2);
     extern void diag_hash_mem(const char *tag);
     diag_hash_mem("submit");  // (XCDE_HASH_MEM: what the GPU work just recorded should see)
-    extern bool backend_async(void);
     extern void backend_queue_execute(uint64_t handle);
+    if (early_guess) {  // [XCDE] T-EARLY-EXEC: was the guess right?
+        uint64_t g = early_guess, queued = early_list;
+        early_guess = early_list = 0;
+        if (n >= 1 && handles[0] == g) {
+            early_streak++;
+            if (queued) { handles++; n--; if (++early_hits % 5000 == 0) LOG("[nvn] T-EARLY-EXEC: %llu lists queued early\n", (unsigned long long)early_hits); }
+        } else {
+            early_streak = 0;
+            if (queued) {
+                early_dead = 1;
+                LOG("[nvn] T-EARLY-EXEC misprediction: queued %llx, the game submitted %d list(s) starting %llx: off for this run (%llu hits)\n",
+                    (unsigned long long)queued, n, (unsigned long long)(n ? handles[0] : 0), (unsigned long long)early_hits);
+            }
+        }
+    }
     for (int i = 0; i < n; i++) {
         if (backend_async()) backend_queue_execute(handles[i]);  // [XCDE] perf: async render worker (exec.c)
         else backend_execute(handles[i]);
@@ -173,6 +203,13 @@ NVN(nvnSyncWait) {  // NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED
     extern void vk_tl_limiter(int phase);
     bool tl = vk_tl_on() && c->x[30] == 0x70005bd038ull;
     if (tl) vk_tl_limiter(0);
+    if (c->x[30] == 0x70005bd038ull && early_on()) {  // [XCDE] T-EARLY-EXEC (above nvnQueueSubmitCommands)
+        extern uint64_t g_nvn_last_list;
+        extern void backend_queue_execute_early(uint64_t handle);
+        uint64_t l = __atomic_exchange_n(&g_nvn_last_list, 0, __ATOMIC_ACQ_REL);
+        early_guess = l;
+        if (l && early_streak >= 60) { early_list = l; backend_queue_execute_early(l); }
+    }
     if (backend_async()) { if (flush || whole) backend_drain(); else backend_wait_ticket(sync_of(A(0))->ticket); }
     if (tl) vk_tl_limiter(1);
     {   // [XCDE] perf (frame lag): the game's frame limiter (f_70005bcfe0 -> f_7000603900) waits at

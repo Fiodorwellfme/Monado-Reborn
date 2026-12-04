@@ -17254,11 +17254,12 @@ bool backend_async(void) {
 }
 
 static void scan_fences(uint64_t handle, uint64_t ticket, int depth);
+static uint64_t rq_tl_ahead;  // (T-EARLY-EXEC: the job belongs to the next game frame)
 static uint64_t rq_push_result(int kind, uint64_t a, uint64_t result_seq) {
     fast_mutex_lock(&rq_lock);
     while (rq_tail - rq_head >= RQ_N || (kind == RJ_PRESENT && rq_presents >= 2)) fast_cond_wait(&rq_done_cv, &rq_lock);
     if (kind == RJ_EXEC) scan_fences(a, rq_tail + 1, 0);  // (under the lock: its syncs carry this job's ticket before anyone waits)
-    rq[rq_tail % RQ_N] = (RJob){kind, a, result_seq, vk_tl_on() ? vk_tl_frame() : 0};
+    rq[rq_tail % RQ_N] = (RJob){kind, a, result_seq, vk_tl_on() ? vk_tl_frame() + rq_tl_ahead : 0};
     uint64_t ticket = ++rq_tail;
     if (kind == RJ_PRESENT) rq_presents++;
     fast_cond_signal(&rq_cv);
@@ -17325,6 +17326,13 @@ static void scan_fences(uint64_t handle, uint64_t ticket, int depth) {
 }
 
 void backend_queue_execute(uint64_t handle) { vk_tl_event(TL_LIST, 0); rq_push(RJ_EXEC, handle); }
+// [XCDE] T-EARLY-EXEC (objects.c nvnSyncWait): the next frame's list, queued while the game waits for this frame's GPU
+void backend_queue_execute_early(uint64_t handle) {
+    if (vk_tl_on()) vk_tl_event(TL_LIST, vk_tl_frame() + 1);
+    rq_tl_ahead = 1;  // (game thread only, like every other push of a list)
+    rq_push(RJ_EXEC, handle);
+    rq_tl_ahead = 0;
+}
 uint64_t backend_queue_fence(uint64_t guest_sync) { return rq_push(RJ_FENCE, guest_sync); }
 void backend_queue_present(NvnTexture *t) { rq_push(RJ_PRESENT, (uint64_t)(uintptr_t)t); }
 void backend_queue_destroy(NvnTexture *t) { rq_push(RJ_DESTROY, (uint64_t)(uintptr_t)t); }
