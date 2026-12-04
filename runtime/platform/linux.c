@@ -633,6 +633,20 @@ unsigned long long plat_guest_dump(const char *path) { (void)path; return 0; }  
 // [VEGA-FIX] no crash guard on this platform: just run it
 bool plat_try_call(void (*fn)(void *), void *arg) { fn(arg); return true; }
 
+bool plat_mem_status(uint64_t *total, uint64_t *avail, uint64_t *commit_avail) {
+    *total = *avail = *commit_avail = 0;
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return false;
+    char line[256];
+    unsigned long long kb;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "MemTotal: %llu kB", &kb) == 1) *total = kb * 1024;
+        else if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) *avail = kb * 1024;
+    }
+    fclose(f);
+    return *total != 0;
+}
+
 // [XCDE] T-LINUX: renderer memory diagnostics from the kernel's process accounting.
 void plat_mem_info(uint64_t *priv, uint64_t *ws, uint64_t *guest_commit) {
     *priv = *ws = *guest_commit = 0;

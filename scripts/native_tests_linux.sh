@@ -45,6 +45,7 @@ run_test test_port_core -std=c11 -Wall -Wextra -Werror tests/native/test_port_co
 run_test test_prop_lod -std=c11 -Wall -Wextra -Werror tests/native/test_prop_lod.c runtime/hle/graphics.c -lm
 run_test test_render_policy -std=c11 -Wall -Wextra -Werror tests/native/test_render_policy.c
 run_test test_upscaler_policy -std=c11 -Wall -Wextra -Werror tests/native/test_upscaler_policy.c
+run_test test_memory_policy -std=c11 -Wall -Wextra -Werror tests/native/test_memory_policy.c
 run_test test_settings_roundtrip -std=gnu11 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200112L tests/native/test_settings_roundtrip.c runtime/host/settings_ini.c runtime/hle/cheats_options.c runtime/hle/graphics.c runtime/hle/foliage_distance.c -lpthread -lm
 run_test test_stick_click -std=c11 -Wall -Wextra -Werror tests/native/test_stick_click.c
 run_test test_tegra_block_height -std=gnu11 -w tests/native/test_tegra_block_height.c runtime/nvn/tegra.c runtime/nvn/formats.c -lpthread

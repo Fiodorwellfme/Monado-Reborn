@@ -425,6 +425,16 @@ void plat_mem_info(uint64_t *priv, uint64_t *ws, uint64_t *guest_commit) {
     *guest_commit = c;
 }
 
+bool plat_mem_status(uint64_t *total, uint64_t *avail, uint64_t *commit_avail) {
+    MEMORYSTATUSEX ms = {.dwLength = sizeof ms};
+    *total = *avail = *commit_avail = 0;
+    if (!GlobalMemoryStatusEx(&ms)) return false;
+    *total = ms.ullTotalPhys;
+    *avail = ms.ullAvailPhys;
+    *commit_avail = ms.ullAvailPageFile;  // (the commit charge left: RAM plus pagefile)
+    return true;
+}
+
 // [XCDE] T169: XCDE_MEM_MAP - committed private memory outside the guest window, grouped by allocation (the largest 24
 // logged with their base and the module that owns the return address of nothing - just sizes, enough to tell a
 // 256 MB block from heap growth). Called from the memory report.
