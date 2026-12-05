@@ -778,6 +778,7 @@ void vk_defer_import(VkBuffer buf, VkDeviceMemory mem) { defer((Dead){.buf = buf
 void vk_defer_view(VkImageView v) { defer((Dead){.view = v}); }
 
 void vk_dl_note_upload(void *img, uint32_t w, uint32_t h, uint32_t lv);  // (exec.c: LARECOMP_VK_DEVLOST_TRACE)
+void vk_dl_note_storage(void *old_img, void *new_img, uint32_t w, uint32_t h, int fmt);
 
 static uint32_t level_w(const TexBackend *b, uint32_t lv) { uint32_t v = b->width >> lv; return v ? v : 1; }
 static uint32_t level_h(const TexBackend *b, uint32_t lv) { uint32_t v = b->height >> lv; return v ? v : 1; }
@@ -1951,6 +1952,10 @@ VkImageView vk_storage_view(NvnTexture *t) {
 bool vk_tex_add_storage(NvnTexture *t, VkCommandBuffer cb) {
     TexBackend *b = vk_tex(t, false);
     if (!b || !b->image || b->has_storage || b->storage_failed) return false;
+    // [XCDE] #359 diagnostics: XCDE_LAZY_STORAGE=0 never re-creates (SULD / SUST then see the dummy image, as before T192)
+    static int lazy = -1;
+    if (lazy < 0) { const char *e = getenv("XCDE_LAZY_STORAGE"); lazy = !(e && atoi(e) == 0); }
+    if (!lazy) { b->storage_failed = true; return false; }
     VkFormat uf = storage_uint_format(b->format);
     if (b->samples > 1 || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT) || uf == VK_FORMAT_UNDEFINED ||
         !format_supports(uf, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) { b->storage_failed = true; return false; }
@@ -1981,6 +1986,7 @@ bool vk_tex_add_storage(NvnTexture *t, VkCommandBuffer cb) {
     }
     vk_tex_transition(cb, &old, VK_IMAGE_LAYOUT_GENERAL);
     vk_tex_transition(cb, b, VK_IMAGE_LAYOUT_GENERAL);
+    vk_dl_note_storage((void *)old.image, (void *)b->image, b->width, b->height, (int)b->format);
     vkCmdCopyImage(cb, old.image, VK_IMAGE_LAYOUT_GENERAL, b->image, VK_IMAGE_LAYOUT_GENERAL, n, rg);
     vkCmdPipelineBarrier2(cb, &di);
     defer((Dead){.img = old.image, .mem = old.mem});

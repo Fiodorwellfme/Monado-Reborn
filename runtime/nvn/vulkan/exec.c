@@ -908,6 +908,9 @@ static void dl_note(const char *fmt, ...) {
     va_end(ap);
 }
 void vk_dl_note_upload(void *img, uint32_t w, uint32_t h, uint32_t lv) { dl_note("  upload %p %ux%u lv%u", img, w, h, lv); }
+void vk_dl_note_storage(void *old_img, void *new_img, uint32_t w, uint32_t h, int fmt) {  // [XCDE] #359: T192 re-creation
+    dl_note("  T192 storage re-create %p -> %p %ux%u fmt %d", old_img, new_img, w, h, fmt);
+}
 void vk_devlost_dump(void) {
     if (!dl_on) return;
     LOG("[vk] last GPU operations before the device loss (oldest first):\n");
