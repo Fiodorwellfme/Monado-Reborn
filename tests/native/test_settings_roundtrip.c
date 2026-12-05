@@ -63,7 +63,9 @@ int main(int argc, char **argv) {
           "grass_lod = extreme\n"
           "audio_channels = 5.1\n"
           "future_plugin = preserve this\n", f); fclose(f);
+    g_settings.hud_screen_edges = true;
     settings_load();
+    assert(!g_settings.hud_screen_edges);  // Missing key keeps the original placement.
     assert(g_cheats_reported == 1);  // [XCDE] damage dealt at 250 %: the achievements session goes Casual
     // [XCDE] RecompLauncher: button_icons is auto (not in the file), so RECOMPLAUNCHER_PAD picks the prompt pack; other
     // mods keep their default (on) and nothing is remembered once the variable is gone.
@@ -166,6 +168,16 @@ int main(int argc, char **argv) {
     g_settings.res_mode = RES_MATCH; g_settings.run_speed = 1.0f; g_settings.ui_scale = 100; g_settings.fps_overlay_scale = 0; g_settings.fps_overlay_pos = 0; settings_load();
     assert(g_settings.res_mode == RES_1_5 && g_settings.run_speed == 2.0f);  // [XCDE] GitHub #100
     assert(g_settings.ui_scale == 75);  // [XCDE] GitHub #121
+    g_settings.hud_screen_edges = true;
+    settings_save();
+    g_settings.hud_screen_edges = false;
+    settings_load();
+    assert(g_settings.hud_screen_edges);
+    g_settings.hud_screen_edges = false;
+    settings_save();
+    g_settings.hud_screen_edges = true;
+    settings_load();
+    assert(!g_settings.hud_screen_edges);
     assert(g_settings.fps_overlay_scale == 80 && g_settings.fps_overlay_pos == PERF_POS_TOP_RIGHT);  // GitHub #147
     // [XCDE] RCAS strength: unset stays "default" (FSR 1 0.9 / FSR 3 0.3); an explicit value round-trips, 0 = off
     assert(strstr(data, "upscale_sharpness = default") && g_settings.upscale_sharpness < 0.0f);

@@ -2097,6 +2097,7 @@ static uint32_t tex_alloc[2][64][2];   // and its (backend) allocation size, for
 static bool ti_presented;              // texture_info's last answer
 static uint32_t ti_alloc[2];
 static int g_draw_wide_remap;          // the wide-box classification's verdict for the current draw: 1 = non-composite
+static float g_wide_hud_scale, g_wide_hud_x, g_wide_hud_y; // optional scene-sample transform for edge HUD
 
 // [XCDE] GitHub #120: rgather's guest-texel gather on a non-depth texture at a fractional scale reads each guest
 // centre by interpolation (rscale[1 + unit].w = 2, scaled_gather.h), not from the nearest physical texel. At 1.5x
@@ -10115,6 +10116,12 @@ static VkDescriptorSet stage_set_ex(Prog *p, VkDescriptorSetLayout layout, uint3
                     rs[65 + t][1] = (float)tex_wh[sg][t][1] * u / ah;
                     rs[65 + t][2] = (aw - (float)tex_wh[sg][t][0] * u) * 0.5f / aw;
                     rs[65 + t][3] = (ah - (float)tex_wh[sg][t][1] * u) * 0.5f / ah;
+                    if (g_wide_hud_scale != 0.0f) {
+                        rs[65 + t][0] *= g_wide_hud_scale;
+                        rs[65 + t][1] *= g_wide_hud_scale;
+                        rs[65 + t][2] = hud_edge_sample_origin(rs[65 + t][2] * aw, g_wide_hud_scale, g_wide_hud_x, aw);
+                        rs[65 + t][3] = hud_edge_sample_origin(rs[65 + t][3] * ah, g_wide_hud_scale, g_wide_hud_y, ah);
+                    }
                 }
             }
             if (g_mirror_w && !(stage == 1 && g_draw_wide_remap && tex_presented[sg][0] && tex_sc[sg][0][0] != tex_sc[sg][0][1]))
@@ -11467,7 +11474,9 @@ static bool world_hp_fill(CmdRec *r, bool indexed, unsigned w0, unsigned h0,
            st.viewport[0][2] == 40 && st.viewport[0][3] == 8;
 }
 
-static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax, float *ay, HudScaleGroup *group, float hit_box[4]) {
+static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax, float *ay,
+                             HudScaleGroup *group, bool *party_spell_draw, float hit_box[4]) {
+    *party_spell_draw = false;
     static uint64_t hud_draw_serial;
     uint64_t serial = ++hud_draw_serial;
     int ntex = fi->ntex;
@@ -12331,6 +12340,7 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
             *ax = party_spell ? 0 : follows_bar ? overhead_bar_x : cx;
             *ay = party_spell ? 0 : follows_bar ? overhead_bar_y : cy;
             *group = HUD_SCALE_SPELL_TARGET;
+            *party_spell_draw = party_spell;
             return true;
         }
     }
@@ -14224,12 +14234,16 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
     // [XCDE] GitHub #97: the fragment textures and the wide-box classification come before the pipeline (they were
     // after the vertex set): a UI draw past the box needs the vertex variant that shrinks clip space (vkey.wide_ui).
     g_draw_wide_remap = 0;
+    g_wide_hud_scale = 0.0f;
     VkDescriptorImageInfo fii[64];
     float box_u = 1, box_ox = 0, box_oy = 0;
     uint8_t wide_ui = 0;
     float ui_s = ui_scale_factor();  // [XCDE] GitHub #121: HUD scale (1 = the game's own size)
     bool ui_s_draw = false;
     bool preview = menu_hud_preview_active();
+    bool edge_hud = pass_sx > pass_sy * 1.01f &&
+                    (preview ? menu_hud_preview_screen_edges() : g_settings.hud_screen_edges);
+    float hud_shift_x = 0.0f;
     HudScaleGroup preview_group = HUD_SCALE_OTHER;
     float preview_box[4] = {0};
     float ui_s_ax = 0, ui_s_ay = 0;  // (this draw's anchor, guest pixels)
@@ -14504,13 +14518,19 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
                 if (n <= 127) wide_ui = (uint8_t)(n | (along_y ? 0x80 : 0));
             }
             // [XCDE] #121: the HUD only - menus are whole-screen layouts and stay as the game draws them
-            if ((ui_s != 1.0f || g_settings.hide_hud || preview) && !ui_menu) {
-                ui_s_draw = ui_scale_element(r, indexed, pr->fi, &ui_s_ax, &ui_s_ay, &preview_group,
-                                             preview ? preview_box : NULL);
-                if (!ui_s_draw) preview_box[2] = preview_box[0];
-                if (!preview && g_settings.hide_hud && ui_s_draw) return;
+            if ((ui_s != 1.0f || g_settings.hide_hud || preview || edge_hud) && !ui_menu) {
+                bool party_spell_draw;
+                bool hud_draw = ui_scale_element(r, indexed, pr->fi, &ui_s_ax, &ui_s_ay, &preview_group,
+                                                 &party_spell_draw, preview ? preview_box : NULL);
+                if (!hud_draw) preview_box[2] = preview_box[0];
+                if (!preview && g_settings.hide_hud && hud_draw) return;
+                if (hud_draw) {
+                    HudScaleGroup edge_group = hud_edge_group(preview_group, party_spell_draw);
+                    hud_shift_x = hud_edge_offset(edge_hud, edge_group, box_ox, ui_s_ax,
+                                                  (float)st.rt.color[0]->width);
+                }
                 uint32_t disabled = preview ? menu_hud_preview_disabled() : g_settings.hud_scale_disabled;
-                ui_s_draw = ui_s_draw && ui_s != 1.0f && hud_scale_group_enabled(disabled, preview_group);
+                ui_s_draw = hud_draw && ui_s != 1.0f && hud_scale_group_enabled(disabled, preview_group);
                 // Bubble vertices can extend beyond the guest's right edge.
                 // Keep the scaled geometry in the clip volume and let the
                 // physical target bounds clip it.
@@ -14894,7 +14914,8 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
                 if (t->backend && ((TexBackend *)t->backend)->gpu_owned) ui_backdrop_note(t, wax, way, ui_s);
                 continue;
             }
-            VkImageView v = ui_backdrop_view(t, ui_s, wax, way);
+            // Edge placement puts the affine transform in the UV map instead.
+            VkImageView v = ui_backdrop_view(t, hud_shift_x != 0.0f ? 1.0f : ui_s, wax, way);
             if (v) { fii[i].imageView = v; fii[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL; }
         }
     } else if (native_landmark_backdrop) {
@@ -14912,6 +14933,13 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
             VkImageView v = t ? ui_backdrop_view(t, u->s, u->ax, u->ay) : VK_NULL_HANDLE;
             if (v) { fii[i].imageView = v; fii[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL; }
         }
+    }
+    // Translate after scaling so native-size and scaled parts share the same shift.
+    vp_ox += hud_shift_x;
+    if (hud_shift_x != 0.0f) {
+        g_wide_hud_scale = ui_s_draw ? ui_s : 1.0f;
+        g_wide_hud_x = vp_ox - box_ox * g_wide_hud_scale;
+        g_wide_hud_y = vp_oy - box_oy * g_wide_hud_scale;
     }
     if (preview && preview_box[2] > preview_box[0] && preview_box[3] > preview_box[1]) {
         int hit_width, hit_height;

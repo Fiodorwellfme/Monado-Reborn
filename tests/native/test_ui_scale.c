@@ -26,6 +26,38 @@ int main(void) {
     assert(ui_scale_percent(0) == 100 && ui_scale_percent(30) == UI_SCALE_MIN && ui_scale_percent(75) == 75 &&
            ui_scale_percent(150) == 100);
 
+    // At native size, the 16:9 box moves without changing widget size or its authored edge margin.
+    const float widths[] = {1680, 2560, 3840}; // 21:9, 32:9, 48:9 at 720 px tall
+    for (unsigned i = 0; i < sizeof widths / sizeof widths[0]; i++) {
+        const float gutter = (widths[i] - W) * 0.5f;
+        assert(near_(gutter + 24 + hud_edge_offset(true, HUD_SCALE_PARTY, gutter, 0, W), 24));
+        assert(near_(gutter + W - 24 + hud_edge_offset(true, HUD_SCALE_MAP, gutter, W, W), widths[i] - 24));
+        assert(hud_edge_offset(true, HUD_SCALE_COMMANDS, gutter, W, W) == gutter);
+        assert(hud_edge_offset(true, HUD_SCALE_MEMO, gutter, W, W) == gutter);
+        assert(hud_edge_offset(true, HUD_SCALE_ACHIEVEMENT, gutter, W, W) == gutter);
+        assert(hud_edge_offset(true, HUD_SCALE_AFFINITY, gutter, W, W) == gutter);
+        assert(hud_edge_offset(true, HUD_SCALE_LANDMARK, gutter, W / 2, W) == gutter);
+        assert(hud_edge_offset(true, HUD_SCALE_WARNING, gutter, 0, W) == -gutter);
+        assert(hud_edge_offset(true, HUD_SCALE_WARNING, gutter, W, W) == gutter);
+        assert(hud_edge_offset(true, HUD_SCALE_VISION, gutter, W, W) == gutter);
+        assert(hud_edge_offset(true, HUD_SCALE_VISION, gutter, W / 2, W) == 0);
+        assert(hud_edge_offset(false, HUD_SCALE_MEMO, gutter, W, W) == 0);
+        assert(hud_edge_offset(true, HUD_SCALE_ARTS, gutter, W / 2, W) == 0);
+        assert(hud_edge_offset(true, HUD_SCALE_ENEMY_EFFECTS, gutter, W / 2, W) == 0);
+        assert(hud_edge_offset(true, HUD_SCALE_WORLD_MARKER, gutter, W, W) == 0);
+        assert(hud_edge_offset(true, hud_edge_group(HUD_SCALE_SPELL_TARGET, true), gutter, 0, W) == -gutter);
+        assert(hud_edge_offset(true, hud_edge_group(HUD_SCALE_SPELL_TARGET, false), gutter, 0, W) == 0);
+        assert(hud_edge_offset(true, HUD_SCALE_OTHER, gutter, W, W) == 0);
+        // The shifted snapshot lookup must stay in the actual scene even at 50% on 48:9.
+        const float right = gutter + W - 24;
+        assert(near_(hud_edge_sample_origin(gutter, 1, gutter, widths[i]) * widths[i] + W - 24, right + gutter));
+        const float zoom = .5f, pivot = gutter + W;
+        const float sample = hud_edge_sample_origin(gutter, zoom, (1 - zoom) * pivot + gutter, widths[i]) *
+                             widths[i] + zoom * (W - 24);
+        assert(near_(sample, widths[i] - zoom * 24));
+    }
+    assert(hud_edge_offset(true, HUD_SCALE_MAP, 0, W, W) == 0);
+
     // per-axis anchors: an edge it hugs, else its own centre; across the width, over the middle = the centre
     assert(ui_scale_anchor_x(1095, 1285, W) == W);                 // minimap: right edge
     assert(ui_scale_anchor_y(-5, 185, H) == 0);                    // ... top edge

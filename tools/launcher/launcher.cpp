@@ -270,6 +270,7 @@ struct Cfg {
     int display_index = -1;
     int aspect = ASPECT_UNLOCKED;
     int ui_scale = 100;     // GitHub #121: HUD size in % (50..100), runtime/ui_scale.h
+    bool hud_screen_edges = false;  // Placement is edited in the in-game HUD Scaling menu.
     int win_w = 1280, win_h = 720;  // window size (xcde.ini "window = WxH"); preserves custom sizes
     int res = 0;            // index into k_res
     int upscaler = 1;       // 0 bilinear, 1 FSR 1, 2 FSR 3.1, 3 DLSS
@@ -814,6 +815,7 @@ static void load() {
         else if (!strcmp(k, "fullscreen_mode")) g.fullscreen_mode = !strcmp(v, "exclusive") ? FULLSCREEN_EXCLUSIVE : FULLSCREEN_BORDERLESS;
         else if (!strcmp(k, "display_index")) g.display_index = std::clamp(atoi(v), -1, 15);
         else if (!strcmp(k, "aspect")) g.aspect = !strcmp(v, "original") ? ASPECT_ORIGINAL : ASPECT_UNLOCKED;
+        else if (!strcmp(k, "hud_screen_edges")) g.hud_screen_edges = !strcmp(v, "1");
         else if (!strcmp(k, "ui_scale")) g.ui_scale = ui_scale_percent(atoi(v));
         else if (!strcmp(k, "window")) {
             int w, h;
@@ -954,6 +956,7 @@ static bool save() {
             g.win_w, g.win_h, k_res_ini[g.res], g.upscaler_auto ? "auto" : k_ups_ini[g.upscaler], g.smaa ? "smaa" : "off", g.show_fps);
     fprintf(f, "aspect = %s\n", g.aspect == ASPECT_ORIGINAL ? "original" : "auto");
     fprintf(f, "ui_scale = %d\n", ui_scale_percent(g.ui_scale));
+    fprintf(f, "hud_screen_edges = %d\n", g.hud_screen_edges);
     fprintf(f, "vulkan_api = %s\nfps_overlay = %d\n", g.vulkan_api == 12 ? "1.2" : g.vulkan_api == 13 ? "1.3" : g.vulkan_api == 14 ? "1.4" : "auto", g.fps_overlay);
     fprintf(f, "fps_overlay_style = %s\n", g.fps_overlay_style == 1 ? "simple" : "detailed");
     fprintf(f, "fps_overlay_scale = %d\nfps_overlay_position = %s\n", perf_overlay_scale_percent(g.fps_overlay_scale),

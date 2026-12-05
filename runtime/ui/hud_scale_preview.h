@@ -13,6 +13,7 @@ static bool hud_preview_open;
 static std::atomic<bool> hud_preview_fullscreen;
 static float hud_preview_scale;
 static uint32_t hud_preview_disabled;
+static bool hud_preview_screen_edges;
 static uint64_t hud_hit_frame, hud_present_frame;
 static HudPreviewHit hud_hits[2048];
 static unsigned hud_hit_count;
@@ -32,6 +33,7 @@ extern "C" bool menu_hud_preview_live(void) { return menu_hud_preview_active() &
 extern "C" bool menu_hud_preview_fullscreen(void) { return menu_hud_preview_active() && hud_preview_fullscreen; }
 extern "C" float menu_hud_preview_scale(void) { return hud_preview_scale; }
 extern "C" uint32_t menu_hud_preview_disabled(void) { return hud_preview_disabled; }
+extern "C" bool menu_hud_preview_screen_edges(void) { return hud_preview_screen_edges; }
 
 extern "C" void menu_hud_preview_hit(uint64_t frame, unsigned group, const float box[4]) {
     if (frame != hud_hit_frame) {
@@ -60,6 +62,7 @@ static void hud_preview_begin() {
     hud_preview_fullscreen = false;
     hud_preview_scale = ui_scale_percent(g_settings.ui_scale);
     hud_preview_disabled = g_settings.hud_scale_disabled;
+    hud_preview_screen_edges = g_settings.hud_screen_edges;
     hud_hit_count = 0;
     hud_selected = 0;
     hud_preset_count = settings_load_hud_presets(hud_presets);
@@ -511,14 +514,28 @@ static void hud_preview_render() {
             hud_preview_set_scale(HUD_SCALE_DISABLED_MASK, false);
         ImGui::SetItemTooltip("%s", en ? "Double-click for native scaling in every HUD group."
                                        : "Haz doble clic para usar la escala nativa en todos los grupos.");
+        ImGui::TextUnformatted(en ? "HUD placement" : "Posición del HUD");
+        const char *centered = en ? "Centered" : "Centrado";
+        const char *edges = en ? "Screen edges" : "Bordes de la pantalla";
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        if (overlay_begin_combo("##HudPlacement", hud_preview_screen_edges ? edges : centered)) {
+            if (ImGui::Selectable(centered, !hud_preview_screen_edges)) hud_preview_screen_edges = false;
+            if (ImGui::Selectable(edges, hud_preview_screen_edges)) hud_preview_screen_edges = true;
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("%s", en ? "Moves side HUD and notifications outward on ultrawide. Use Live preview to see the placement."
+                                       : "Desplaza los elementos laterales y avisos hacia los bordes en pantallas ultrapanorámicas. Usa la vista en vivo para verlo.");
         ImGuiLastItemData last_control = hud_preview_save_preset(en);
         const int original_scale = ui_scale_percent(g_settings.ui_scale);
         const uint32_t original_overrides = g_settings.hud_scale_disabled;
-        const bool can_revert = hud_preview_scale != original_scale || hud_preview_disabled != original_overrides;
+        const bool original_edges = g_settings.hud_screen_edges;
+        const bool can_revert = hud_preview_scale != original_scale || hud_preview_disabled != original_overrides ||
+                                hud_preview_screen_edges != original_edges;
         ImGui::BeginDisabled(!can_revert);
         if (overlay_button(en ? "Revert" : "Revertir")) {
             hud_preview_scale = original_scale;
             hud_preview_disabled = original_overrides;
+            hud_preview_screen_edges = original_edges;
             if (hud_debug_started) hud_debug_refresh = true;
         }
         if (can_revert) last_control = nav.LastItemData;
@@ -595,6 +612,7 @@ static void hud_preview_render() {
         if (overlay_button(apply)) {
             g_settings.ui_scale = lroundf(hud_preview_scale);
             g_settings.hud_scale_disabled = hud_preview_disabled;
+            g_settings.hud_screen_edges = hud_preview_screen_edges;
             settings_save();
             hud_preview_open = false;
         }
