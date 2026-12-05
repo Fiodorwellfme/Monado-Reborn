@@ -934,6 +934,7 @@ void backend_texture_destroyed(NvnTexture *t) {
     if (b) {
         extern void vk_alias_texture_destroyed(NvnTexture *t);  // (exec.c copy aliases: a source's contents handed over)
         vk_alias_texture_destroyed(t);
+        tmp_texture_gone(b);  // [XCDE] #359: the upscaler's cached velocity buffer
         live_remove(b);
         destroy_image(b);
         free(b->pending_rgba);
