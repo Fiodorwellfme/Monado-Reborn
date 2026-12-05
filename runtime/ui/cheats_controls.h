@@ -24,18 +24,20 @@ using CheatSlider = bool (*)(const char *, int *, int, int, const char *, ImGuiS
 static inline bool monado_cheat_controls(Settings *s, bool english, CheatSlider slider = nullptr) {
     bool changed = false;
     if (!slider)
-        ImGui::TextWrapped("%s", english ? "Enemy health: 0.1x to 20x. Other multipliers: 0x to 20x. Steps: 0.01x (1%); 1x is unchanged."
-            : "Vida enemiga: de 0.1x a 20x. Otros: de 0x a 20x. Pasos: 0.01x (1%); 1x no cambia la cantidad.");
+        ImGui::TextWrapped("%s", english ? "Enemy health: 0.1x to 20x. Quest material drops: 1x to 20x. Other multipliers: 0x to 20x. 1x is unchanged."
+            : "Vida enemiga: de 0.1x a 20x. Materiales de misión: de 1x a 20x. Otros: de 0x a 20x. 1x no cambia la cantidad.");
     bool *enabled[] = {&s->cheat_damage_dealt, &s->cheat_damage_received, &s->cheat_exp,
-                       &s->cheat_ap, &s->cheat_sp, &s->cheat_gold, &s->cheat_enemy_health};
+                       &s->cheat_ap, &s->cheat_sp, &s->cheat_gold, &s->cheat_enemy_health, &s->cheat_quest_material_drops};
     int *percent[] = {&s->cheat_damage_dealt_percent, &s->cheat_damage_received_percent, &s->cheat_exp_percent,
-                      &s->cheat_ap_percent, &s->cheat_sp_percent, &s->cheat_gold_percent, &s->cheat_enemy_health_percent};
+                      &s->cheat_ap_percent, &s->cheat_sp_percent, &s->cheat_gold_percent, &s->cheat_enemy_health_percent,
+                      &s->cheat_quest_material_drops_percent};
     const char *labels[] = {english ? "Party damage dealt" : "Daño causado por el grupo",
         english ? "Party damage received" : "Daño recibido por el grupo", english ? "EXP gained" : "EXP obtenida",
         english ? "AP gained" : "AP obtenidos", english ? "SP gained" : "SP obtenidos",
-        english ? "Gold gained" : "Dinero obtenido", english ? "Enemy health" : "Vida de los enemigos"};
-    // Indexes match XCDE_CHEAT_*; Enemy health is shown with Combat.
-    const int order[] = {0, 1, 6, 2, 3, 4, 5};
+        english ? "Gold gained" : "Dinero obtenido", english ? "Enemy health" : "Vida de los enemigos",
+        english ? "Quest material drop rate" : "Probabilidad de obtener materiales de misión"};
+    const int order[] = {XCDE_CHEAT_DAMAGE_DEALT, XCDE_CHEAT_DAMAGE_RECEIVED, XCDE_CHEAT_ENEMY_HEALTH,
+                         XCDE_CHEAT_EXP, XCDE_CHEAT_AP, XCDE_CHEAT_SP, XCDE_CHEAT_GOLD, XCDE_CHEAT_QUEST_MATERIAL_DROPS};
     for (int i : order) {
         if (i == 0) ImGui::SeparatorText(english ? "Combat" : "Combate");
         if (i == 2) ImGui::SeparatorText(english ? "Rewards" : "Recompensas");
@@ -44,6 +46,9 @@ static inline bool monado_cheat_controls(Settings *s, bool english, CheatSlider 
         if (i == 6) ImGui::SetItemTooltip("%s", english
             ? "Live changes preserve the current HP percentage. Small health bars keep a safety minimum for scripted phases."
             : "Los cambios conservan el porcentaje de vida actual. Las barras pequeñas mantienen un mínimo de seguridad para las fases con guion.");
+        if (i == XCDE_CHEAT_QUEST_MATERIAL_DROPS) ImGui::SetItemTooltip("%s", english
+            ? "Boosts normal enemy chest materials still needed for an active quest. Does not change chest rarity."
+            : "Aumenta la probabilidad de obtener de cofres enemigos los materiales que faltan para una misión activa. No cambia la rareza del cofre.");
         ImGui::BeginDisabled(!*enabled[i]);
         float amount_width = ImGui::CalcTextSize("20.00x").x;
         ImGui::SetNextItemWidth(std::max(40.f, std::min(360.f, ImGui::GetContentRegionAvail().x - amount_width -

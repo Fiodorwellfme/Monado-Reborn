@@ -675,6 +675,12 @@ for _site, _word in CHEATS_REWARD_CALLS.items():
 PATCHES[0x70000bc830] = Patch(0xf81e0ff3, _prefix('xcde_cheats_gold'), 'LINUX-072',
                               'positive gold-gain amount only; retain original add/cap behavior and prologue')
 
+# GitHub #348: re-evaluate only the two material thresholds, not the chest tier,
+# RNG call, native overrides or the conditional second-slot control flow.
+for _site, _word in ((0x70000c87f0, 0x6b2002ff), (0x70000c88e8, 0x6b2002df)):
+    PATCHES[_site] = SyncedOpPatch(_word, 'xcde_cheats_quest_material_roll', 'GH-348',
+                                   'optional active-quest enemy material rate; keep native roll and loot path')
+
 # LINUX-072 (runtime/hle/cheats_combat.c): scale positive native event-9 HP loss once, after the native source/target
 # lookup. Normal and linked damage dispatch keep their own immunity / presentation.
 for _site, (_word, _helper) in {0x700049eabc: (0xb0003788, 'cheats_combat_hit'),

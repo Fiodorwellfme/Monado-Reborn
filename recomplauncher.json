@@ -1159,6 +1159,17 @@
       "defaults": { "cheat_gold": "0", "cheat_gold_percent": "100" }
     },
     {
+      "id": "cheat_quest_material_drops", "label": "Quest material drop rate",
+      "group": "Cheats",
+      "help": "Boosts normal enemy chest material rolls only while an active quest needs the material. Does not change chest rarity. Achievements earned with it on count as Casual.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_quest_material_drops": "0" } },
+        { "label": "2x", "set": { "cheat_quest_material_drops": "1", "cheat_quest_material_drops_percent": "200" } },
+        { "label": "5x", "set": { "cheat_quest_material_drops": "1", "cheat_quest_material_drops_percent": "500" } }
+      ],
+      "defaults": { "cheat_quest_material_drops": "0", "cheat_quest_material_drops_percent": "100" }
+    },
+    {
       "id": "cheat_no_fall_damage", "label": "No fall damage",
       "group": "Cheats",
       "help": "Falls from any height do no damage. Achievements earned with it on count as Casual.",

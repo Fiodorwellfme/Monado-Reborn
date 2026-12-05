@@ -1,6 +1,6 @@
-# Cheats and mods ported from Monado II
+# Cheats and mods
 
-These features come from [Monado II](https://github.com/brendonbusker/Monado-II) (MIT, commit `69e593a`). It forked
+Most of these features come from [Monado II](https://github.com/brendonbusker/Monado-II) (MIT, commit `69e593a`). It forked
 from the same Monado code base and targets the same Xenoblade Chronicles: Definitive Edition 2.0.0 executable, so its
 hook sites apply unchanged. Every hook in `games/xcde/patches.py` still names the original instruction word it
 expects, and code generation stops if one differs. The Monado II task tags (LINUX-033, -035/036, -039/040/044, -072,
@@ -19,11 +19,12 @@ Each one starts off. Changes apply at once during play; **Apply** writes them to
 | Enemy health | `cheat_enemy_health`, `cheat_enemy_health_percent` | Scales enemies' maximum HP (10–2000 %). Live changes keep the remaining HP fraction. Small health bars keep a safety minimum of 100 HP for scripted phases. |
 | EXP / AP / SP gained | `cheat_exp`, `cheat_ap`, `cheat_sp` (+ `_percent`) | Scales new awards. Native eligibility, level-ups and caps still apply. Expert Mode's EXP transfer is not scaled again. |
 | Gold gained | `cheat_gold`, `cheat_gold_percent` | Scales new positive gold gains. Spending is unchanged. |
+| Quest material drop rate | `cheat_quest_material_drops`, `cheat_quest_material_drops_percent` | Boosts existing enemy chest material rolls while an active quest still needs the item. Rates cap at 100%; chest rarity, field collectibles and scripted rewards are unchanged. |
 | No fall damage | `cheat_no_fall_damage` | Ordinary landing damage for party characters is skipped. Forced or scripted deaths still happen. |
 | High jump | `cheat_high_jump` | Jump height x8, the community "jump x8" code adapted to the 2.0.0 main. The game still computes the impulse, resolves collisions and lands the character. |
 | Camera follows jumps | `camera_follow_jump` | Raises the field camera's vertical look target with the controlled character's jump, so an 8x jump stays in view. The game still computes the camera position, pitch, collisions and cutscenes. |
 
-Multipliers are percentages: 100 = 1.00x, from 0 to 2000 (enemy health from 10). Anything malformed reads as 1x.
+Multipliers are percentages: 100 = 1.00x, from 0 to 2000 (enemy health from 10; quest material drops from 100). Anything malformed reads as 1x.
 EXP, AP, SP and gold already earned stay in the save after a cheat is turned off. Damage over time and separate
 status-effect paths are not covered.
 
@@ -39,6 +40,8 @@ alone. It is independent of the high jump option and off by default. `XCDE_CAM_T
 
 `XCDE_CHEAT_TRACE=1` logs each scaled hit, landing, jump-height scale, award, gold gain and enemy maximum HP as a
 `[cheats]` line, with native and scaled values. With the cheats off it still logs native hits and landings at 1x.
+For quest materials it logs only rolls in the range where the multiplier could change the result, with the item ID,
+slot, original and effective rates, and the game's `needed` result.
 
 Monado II's movement-speed cheat was not ported: this recomp already has its own run speed (T270, F1 → Cheats).
 
