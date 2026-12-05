@@ -27,7 +27,7 @@ Settings g_settings = {.fps = 30, .fps_overlay = true, .upscaler_auto = true, .v
     .hdr_peak_nits = 1000, .hdr_ui_nits = 250, .hdr_paper_white_nits = 350,
     .cheat_damage_dealt_percent = 100, .cheat_damage_received_percent = 100, .cheat_exp_percent = 100, .cheat_ap_percent = 100,
     .cheat_sp_percent = 100, .cheat_gold_percent = 100, .cheat_enemy_health_percent = 100,
-    .cheat_quest_material_drops_percent = 100, .save_slots_99 = true,
+    .cheat_quest_material_drops_percent = 100, .cheat_party_affinity_percent = 100, .save_slots_99 = true,
     .graphics = {.value = {[GFX_SHADOW_MASK] = 1, [GFX_MOTION_BLUR] = 1}}};
 int g_window_w = 1280, g_window_h = 720;  // windowed size (settings.h)
 

@@ -22,7 +22,28 @@ static void set_env(const char *name, const char *value) {
     assert(value ? !setenv(name, value, 1) : !unsetenv(name));
 #endif
 }
+static void check_party_affinity(void) {
+    xcde_cheats_publish(NULL);
+    assert(xcde_cheats_party_affinity(20) == 20 && g_cheats_reported == 0);
+    Settings opts = {.cheat_party_affinity_percent = 1500};
+    xcde_cheats_publish(&opts);
+    assert(xcde_cheats_party_affinity(20) == 20 && g_cheats_reported == 0);
+    opts.cheat_party_affinity = true;
+    xcde_cheats_publish(&opts);
+    assert(xcde_cheats_party_affinity(20) == 300 && g_cheats_reported == 1);
+    assert(xcde_cheats_party_affinity(0) == 0);
+    assert(xcde_cheats_party_affinity((uint32_t)-20) == (uint32_t)-20);
+    assert(xcde_cheats_party_affinity(INT32_MAX) == 5000);
+    assert(xcde_cheats_party_affinity(499) == 5000);
+    opts.cheat_party_affinity_percent = 99;
+    xcde_cheats_publish(&opts);
+    assert(xcde_cheats_party_affinity(20) == 20 && g_cheats_reported == 0);
+    opts.cheat_party_affinity_percent = 100;
+    xcde_cheats_publish(&opts);
+    assert(xcde_cheats_party_affinity(20) == 20 && g_cheats_reported == 0);
+}
 int main(int argc, char **argv) {
+    check_party_affinity();
     assert(argc == 2);
 #ifdef _WIN32
     assert(!_putenv_s("XCDE_INI", argv[1]));
@@ -38,6 +59,7 @@ int main(int argc, char **argv) {
           "window = 1920x1080\n"
           "cheat_damage_dealt = 1\ncheat_damage_dealt_percent = 250\ncheat_exp = 2\ncheat_exp_percent = 1o0\n"
           "cheat_enemy_health = true\ncheat_enemy_health_percent = 5\ncheat_high_jump = true\ncamera_follow_jump = true\n"
+          "cheat_party_affinity = true\ncheat_party_affinity_percent = 1500\n"
           "grass_lod = extreme\n"
           "audio_channels = 5.1\n"
           "future_plugin = preserve this\n", f); fclose(f);
@@ -137,6 +159,9 @@ int main(int argc, char **argv) {
     char data[8192] = {0}; f = fopen(argv[1], "r"); assert(f);
     assert(fread(data, 1, sizeof data - 1, f)); fclose(f);
     assert(strstr(data, "future_plugin = preserve this"));
+    // Recognized cheat settings serialize canonically, rather than passing through as unknown INI keys.
+    assert(strstr(data, "cheat_party_affinity = 1\n"));
+    assert(strstr(data, "cheat_party_affinity_percent = 1500\n"));
     g_settings.res_mode = RES_1_5; g_settings.run_speed = 2.0f; g_settings.ui_scale = 75; g_settings.fps_overlay_scale = 80; g_settings.fps_overlay_pos = PERF_POS_TOP_RIGHT; settings_save();
     g_settings.res_mode = RES_MATCH; g_settings.run_speed = 1.0f; g_settings.ui_scale = 100; g_settings.fps_overlay_scale = 0; g_settings.fps_overlay_pos = 0; settings_load();
     assert(g_settings.res_mode == RES_1_5 && g_settings.run_speed == 2.0f);  // [XCDE] GitHub #100
