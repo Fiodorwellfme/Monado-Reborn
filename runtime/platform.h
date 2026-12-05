@@ -74,6 +74,9 @@ int plat_argv_utf8(int argc, char **argv, char ***out);
 #endif
 #if defined(_WIN32) || defined(__linux__)
 void plat_terminate(void);  // end the process now, skipping DLL teardown (exit status 0)
+// [XCDE] F1 "Restart game": start the game again with the same command line, environment and log, then end this
+// process (Linux: exec, same PID, so the AppImage mount and the launcher's view of it stay). Returns only on failure.
+void plat_restart(void);
 #endif
 
 // Child processes (seed generator, game-file extraction). stdout + stderr go to log_path (NULL = /dev/null).

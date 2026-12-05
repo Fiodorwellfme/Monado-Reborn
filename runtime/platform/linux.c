@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/ucontext.h>
 #include <time.h>
 #include <unistd.h>
@@ -593,6 +594,30 @@ void plat_terminate(void) {
 #endif
     pgo_flush();
     _exit(0);
+}
+
+void plat_restart(void) {
+#ifndef MONADO_PGO_GEN
+    if (__llvm_profile_write_file) __llvm_profile_write_file();
+#endif
+    pgo_flush();
+    unsetenv("XCDE_RELAUNCH");  // (a fresh count for the boot-time retry in main_boot.c)
+    fflush(stdout);
+    fflush(stderr);
+    // Only stdin/out/err (the launcher's log) go to the new image: game files, sockets and device fds opened without
+    // O_CLOEXEC would otherwise stay open in it for good.
+#ifndef SYS_close_range
+#define SYS_close_range 436
+#endif
+    if (syscall(SYS_close_range, 3u, ~0u, 4u /* CLOSE_RANGE_CLOEXEC */) != 0) {
+        struct rlimit rl;
+        int max = getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < 65536 ? (int)rl.rlim_cur : 65536;
+        for (int fd = 3; fd < max; fd++) {
+            int fl = fcntl(fd, F_GETFD);
+            if (fl >= 0) fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
+        }
+    }
+    plat_exec(NULL);
 }
 
 // [XCDE] T-SCENE-SYNC: sample peer PCs in-process; no ptrace permissions needed.

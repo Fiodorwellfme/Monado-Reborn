@@ -45,6 +45,8 @@ const char *dlss_status(void);
 bool diag_deterministic(void);
 bool tmp_jitter_active(void);  // a temporal upscaler is selected: the game's TAA is off (runtime/hle/graphics.c)
 void plat_terminate(void);  // [XCDE] GitHub #22: the F1 menu's "exit the game" button (the platform's immediate exit)
+void plat_restart(void);    // [XCDE] the Mods tab's "Restart game" (runtime/platform.h; returns only on failure)
+#include "../services/romfs_virtual.h"  // [XCDE] the Mods tab: the mods this run loaded
 void audio_notify_device_change(void);  // [XCDE] live 5.1/stereo hot-swap (runtime/services/audio.c)
 const SDL_DisplayMode *xcde_pick_exclusive_mode(SDL_Window *win, SDL_DisplayMode *out);
 // [XCDE] GitHub #39: what the performance overlay (perf_overlay.h) reads
@@ -588,6 +590,105 @@ static void performance_overlay_controls(Settings *settings, bool en) {
     overlay_preview_zone = false;
 }
 
+// [XCDE] Mods tab: the mods/<name>/romfs folders (runtime/services/romfs_virtual.c), switched on/off and ordered like
+// the launcher's Mods tab (xcde.ini mod_<name>, mod_order). The game's files are built into one image at boot and the
+// game keeps what it loaded, so changes apply at the next start; "Restart game" saves and starts it again.
+struct MenuMod { std::string name; bool on; };
+static std::vector<MenuMod> menu_mods;
+static bool menu_mods_scanned;
+static bool menu_is_icon_mod(const char *name) { return !strncmp(name, "icons_", 6); }  // (the launcher's prompt packs)
+static void menu_mods_scan() {
+    static char names[RVFS_MODS_MAX][RVFS_MOD_NAME];
+    const int n = rvfs_mod_folders(names, RVFS_MODS_MAX);
+    menu_mods.clear();
+    for (int i = 0; i < n; i++)
+        if (!menu_is_icon_mod(names[i])) menu_mods.push_back(MenuMod{names[i], settings_mod_enabled(names[i])});
+    menu_mods_scanned = true;
+}
+// The mods this run applied, in order, vs. the ones the settings would apply now.
+static bool menu_mods_restart_needed() {
+    const RvfsMod *boot;
+    const int nb = rvfs_boot_mods(&boot);
+    size_t k = 0;
+    for (int i = 0; i < nb; i++) {
+        if (!boot[i].on || menu_is_icon_mod(boot[i].name)) continue;
+        while (k < menu_mods.size() && !menu_mods[k].on) k++;
+        if (k == menu_mods.size() || menu_mods[k].name != boot[i].name) return true;
+        k++;
+    }
+    while (k < menu_mods.size() && !menu_mods[k].on) k++;
+    return k != menu_mods.size();
+}
+static const RvfsMod *menu_boot_mod(const std::string &name) {
+    const RvfsMod *boot;
+    const int nb = rvfs_boot_mods(&boot);
+    for (int i = 0; i < nb; i++) if (name == boot[i].name) return &boot[i];
+    return nullptr;
+}
+static bool mods_section(bool en) {  // true: a setting changed
+    if (!menu_mods_scanned) menu_mods_scan();
+    bool changed = false;
+    ImGui::TextWrapped("%s", en
+        ? "Mods in mods/(name)/romfs/... (the Ryujinx / yuzu layout). They load from top to bottom: when two mods change the same file, the lower one wins. Changes apply when the game starts again."
+        : "Mods en mods/(nombre)/romfs/... (la estructura de Ryujinx / yuzu). Se aplican de arriba a abajo: si dos mods cambian el mismo archivo, gana el de más abajo. Los cambios se aplican al volver a iniciar el juego.");
+    if (overlay_button(en ? "Refresh list" : "Actualizar lista")) menu_mods_scan();
+    ImGui::SetItemTooltip("%s", en ? "Looks for mod folders added or removed since the game started."
+                                   : "Busca carpetas de mods añadidas o quitadas desde que se inició el juego.");
+    ImGui::SeparatorText(en ? "Installed mods" : "Mods instalados");
+    if (menu_mods.empty()) ImGui::TextDisabled("%s", en ? "No mods installed." : "No hay mods instalados.");
+    const char *up = en ? "Up" : "Subir", *down = en ? "Down" : "Bajar";
+    const float move_w = ImMax(ImGui::CalcTextSize(up).x, ImGui::CalcTextSize(down).x) + ImGui::GetStyle().FramePadding.x * 4;
+    int move_from = -1, move_to = -1;
+    for (int i = 0; i < (int)menu_mods.size(); i++) {
+        MenuMod &m = menu_mods[i];
+        ImGui::PushID(i);
+        ImGui::BeginDisabled(i == 0);
+        if (overlay_button(up, ImVec2(move_w, 0))) move_from = i, move_to = i - 1;
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(i + 1 == (int)menu_mods.size());
+        if (overlay_button(down, ImVec2(move_w, 0))) move_from = i, move_to = i + 1;
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (overlay_checkbox(m.name.c_str(), &m.on)) { settings_mod_set(m.name.c_str(), m.on); changed = true; }
+        const RvfsMod *b = menu_boot_mod(m.name);
+        ImGui::SameLine();
+        if (!b) ImGui::TextDisabled("%s", en ? "(new: restart to load)" : "(nuevo: reinicia para cargarlo)");
+        else if (b->on) ImGui::TextDisabled(en ? "(loaded: %d replaced, %d added)" : "(cargado: %d reemplazados, %d añadidos)",
+                                            b->replaced, b->added);
+        else ImGui::TextDisabled("%s", en ? "(not loaded)" : "(no cargado)");
+        ImGui::PopID();
+    }
+    if (move_from >= 0) {
+        std::swap(menu_mods[move_from], menu_mods[move_to]);
+        std::vector<const char *> order;
+        for (const MenuMod &m : menu_mods) order.push_back(m.name.c_str());
+        settings_mod_order_set(order.data(), (int)order.size());
+        changed = true;
+    }
+    ImGui::Spacing();
+    const bool pending = menu_mods_restart_needed();
+    if (pending)
+        ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.28f, 1.0f), "%s", en ? "Restart the game to apply the mod changes."
+                                                                       : "Reinicia el juego para aplicar los cambios de mods.");
+    {   // (a confirm, as Exit: press again within 2 s)
+        static Uint32 asked_at;
+        static bool sure;
+        static bool failed;
+        if (overlay_button(en ? "Restart game" : "Reiniciar juego")) {
+            if (sure) { settings_save(); plat_restart(); failed = true; sure = false; }
+            else { asked_at = SDL_GetTicks(); sure = true; failed = false; }
+        }
+        ImGui::SetItemTooltip("%s", en
+            ? "Saves the settings and starts the game again (back to the title screen). Progress since your last in-game save is lost."
+            : "Guarda los ajustes y vuelve a iniciar el juego (a la pantalla de título). Se pierde el progreso desde tu último guardado.");
+        if (sure && SDL_GetTicks() - asked_at > 2000) sure = false;
+        if (sure) { ImGui::SameLine(); ImGui::TextDisabled(en ? "Sure? press again." : "\xC2\xBFSeguro? pulsa otra vez."); }
+        else if (failed) { ImGui::SameLine(); ImGui::TextDisabled(en ? "Could not restart: start the game again yourself." : "No se pudo reiniciar: vuelve a iniciar el juego."); }
+    }
+    return changed;
+}
+
 static void ui(void) {
     static bool saved_note, dirty;
     overlay_preview_hot = false;
@@ -606,7 +707,7 @@ static void ui(void) {
     bool reset_section_scroll = false;
     bool focus_footer = false;
     compact_selector_id = 0;
-    const char *sections[] = {T("Gráficos"), T("Audio"), "HUD", T("Controles"), T("Trucos"),
+    const char *sections[] = {T("Gráficos"), T("Audio"), "HUD", T("Controles"), T("Trucos"), "Mods",
                               g_settings.ui_lang ? "Advanced" : "Avanzado"};
     const ImGuiWindowFlags fixed = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
@@ -1079,6 +1180,10 @@ static void ui(void) {
             if (!skinned) ImGui::EndTabItem();
         }
         if (show_section(5)) {
+            if (mods_section(g_settings.ui_lang != 0)) { saved_note = false; dirty = true; }
+            if (!skinned) ImGui::EndTabItem();
+        }
+        if (show_section(6)) {
             const bool en = g_settings.ui_lang != 0;
             overlay_checkbox(en ? "Skip launcher on startup" : "Omitir launcher al iniciar", &g_settings.skip_launcher);
             ImGui::SetItemTooltip("%s", en

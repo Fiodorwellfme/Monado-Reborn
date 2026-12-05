@@ -812,6 +812,29 @@ bool plat_remove_tree(const char *dir) {
 // End the process at once, skipping DLL teardown (from an atexit handler, after flushing). Exit status 0.
 void plat_terminate(void) { pgo_flush(); TerminateProcess(GetCurrentProcess(), 0); }
 
+void plat_restart(void) {
+    pgo_flush();
+    SetEnvironmentVariableW(L"XCDE_RELAUNCH", NULL);  // (a fresh count for the boot-time retry in main_boot.c)
+    fflush(stdout);
+    fflush(stderr);
+    wchar_t exe[XCDE_PATH_W];
+    DWORD n = GetModuleFileNameW(NULL, exe, XCDE_PATH_W);
+    if (!n || n >= XCDE_PATH_W) return;
+    STARTUPINFOW si = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES};  // (the launcher's build/last_game.log)
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION pi;
+    // Out of our job if it allows that: main_boot.c's address-space retry waits on this process inside a
+    // kill-on-close job, which would end the new process as soon as this one exits.
+    BOOL ok = CreateProcessW(exe, GetCommandLineW(), NULL, NULL, TRUE, CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &si, &pi);
+    if (!ok) ok = CreateProcessW(exe, GetCommandLineW(), NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    if (!ok) return;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    TerminateProcess(GetCurrentProcess(), 0);
+}
+
 // [XCDE] T122: sampled instruction pointer of a host thread (watchdog: what a thread that makes no SVCs is running)
 #include <pthread.h>
 uint64_t plat_thread_pc(void *pthread_handle) {
