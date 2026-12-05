@@ -1,15 +1,15 @@
 {
-  "lifter_code": "9a7774df1dcb4d7cad4fdf30af6ded49c1d0bb1bbdb05b1099d894158eff5eba",
-  "lifter_tree": "248de467dbc0a0ea3640f330cabbe874cf1eeefc",
+  "lifter_code": "9f8e42eac594b2e4200c7fd1187d3cada086acff7f0e786805b8db44d248819c",
+  "lifter_tree": "27dfc0daa3bba2ddd6004da2a27cc9ba50a7fdd2",
   "headers": {
     "runtime/cpu.h": "e97b3bbf4d0de59950db727d416de4d9fb67daf84588eed836a02b18c88492a3",
     "runtime/simd.h": "a1a78c5324e1c74fac9abfea0165ed54f81f84d24731e37dceeda281d96db5dc",
     "runtime/simd_fp.h": "3ee24ca43bb6f5a38ed2d276858af19fad108289d6d3fe09c5aa06ecdf4e1a62"
   },
-  "created": "2026-12-02T02:14:47",
+  "created": "2026-12-05T02:41:19",
   "profraw": [
-    "default_16907426943384051651_0.profraw"
+    "default_10763092689318862787_0.profraw"
   ],
-  "bytes": 11975616,
-  "text_bytes": 7680037
+  "bytes": 12114800,
+  "text_bytes": 7782825
 }
