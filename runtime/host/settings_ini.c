@@ -198,6 +198,7 @@ static int lang_index(const char *v) {
 }
 
 void settings_load(void) {
+    g_settings.hud_screen_edges = false;
     g_settings.environment_draw_distance = 100;
     xcde_set_prop_lod_percent(g_settings.environment_draw_distance);
     xcde_foliage_configure(g_settings.grass_lod);  // [XCDE] default / XCDE_GRASS_DISTANCE even without an INI
@@ -302,6 +303,7 @@ void settings_load(void) {
                 (HUD_SCALE_DISABLED_MASK & ~((1u << HUD_SCALE_ENEMY_MARKER) | (1u << HUD_SCALE_TARGET)));
         else if (!strcmp(k, "hud_scale_overrides"))
             g_settings.hud_scale_disabled = (uint32_t)strtoul(v, NULL, 10) & HUD_SCALE_DISABLED_MASK;
+        else if (!strcmp(k, "hud_screen_edges")) g_settings.hud_screen_edges = !strcmp(v, "1");
         else if (!strcmp(k, "ui_scale")) g_settings.ui_scale = ui_scale_percent(atoi(v));  // [XCDE] GitHub #121
         else if (!strcmp(k, "volume")) g_settings.volume = (float)atof(v) / 100.0f;
         else if (!strcmp(k, "audio_channels")) g_settings.audio_channels = audio_out_parse(v);  // [XCDE]
@@ -408,6 +410,7 @@ void settings_save(void) {
     fprintf(f, "quickstep_slot = %d\n", g_settings.quickstep_slot);
     fprintf(f, "save_slots_99 = %d\n", g_settings.save_slots_99);
     fprintf(f, "hud_scale_overrides = %u\n", (unsigned)g_settings.hud_scale_disabled);
+    fprintf(f, "hud_screen_edges = %d\n", g_settings.hud_screen_edges);
     fprintf(f, "ui_scale = %d\n", ui_scale_percent(g_settings.ui_scale));  // [XCDE] GitHub #121
     fprintf(f, "vulkan_api = %s\nfps_overlay = %d\n", g_settings.vulkan_api == 12 ? "1.2" : g_settings.vulkan_api == 13 ? "1.3" : g_settings.vulkan_api == 14 ? "1.4" : "auto", g_settings.fps_overlay);
     fprintf(f, "fps_overlay_style = %s\n", g_settings.fps_overlay_style == FPS_OVERLAY_SIMPLE ? "simple" : "detailed");

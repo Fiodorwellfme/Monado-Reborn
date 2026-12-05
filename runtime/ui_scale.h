@@ -23,6 +23,36 @@ typedef enum {
 
 #define HUD_SCALE_DISABLED_MASK ((1u << HUD_SCALE_GROUP_COUNT) - 1u)
 
+// Party spell targets move with the party HUD but keep their own scale group.
+static inline HudScaleGroup hud_edge_group(HudScaleGroup group, bool party_spell) {
+    return group == HUD_SCALE_SPELL_TARGET && party_spell ? HUD_SCALE_PARTY : group;
+}
+
+// Preserve authored spacing by moving each static side group as a unit.
+// The discovery banner is the exception: place its entire 16:9 layout on the right.
+static inline float hud_edge_offset(bool enabled, HudScaleGroup group, float gutter, float anchor_x, float frame_w) {
+    if (!enabled || gutter <= 0.0f) return 0.0f;
+    switch (group) {
+    case HUD_SCALE_PARTY: return -gutter;
+    case HUD_SCALE_MAP:
+    case HUD_SCALE_COMMANDS:
+    case HUD_SCALE_MEMO:
+    case HUD_SCALE_LANDMARK:
+    case HUD_SCALE_ACHIEVEMENT:
+    case HUD_SCALE_AFFINITY: return gutter;
+    case HUD_SCALE_WARNING:
+    case HUD_SCALE_VISION:
+        return anchor_x == 0 ? -gutter : anchor_x == frame_w ? gutter : 0.0f;
+    default: return 0.0f;
+    }
+}
+
+// Fold the HUD affine transform into the original 16:9 sample map. Use an
+// unscaled scene snapshot so lookups at a wide edge never run off the copy.
+static inline float hud_edge_sample_origin(float box_origin, float scale, float offset, float texture_size) {
+    return (scale * box_origin + offset) / texture_size;
+}
+
 static inline bool hud_scale_group_enabled(uint32_t disabled, HudScaleGroup group) {
     bool native_default = group == HUD_SCALE_WORLD_MARKER || group == HUD_SCALE_AGGRO ||
                           group == HUD_SCALE_INTERACTION || group == HUD_SCALE_ITEMS ||

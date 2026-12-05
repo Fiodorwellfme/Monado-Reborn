@@ -60,7 +60,7 @@ Monado-Reborn builds on the original Monado project with major graphics, perform
 ### Graphics & Upscaling
 - **Modern upscalers & dynamic resolution:** Built-in support for **DLSS**, **FSR 3**, and **FSR 4** alongside dynamic resolution scaling.
 - **Quality presets:** Dedicated **Quality**, **Balanced**, **Performance**, **Handheld**, and **Potato** tiers tuned for everything from high-end desktops to handhelds like the Steam Deck.
-- **Ultrawide & multi-monitor support:** Native **21:9**, **32:9**, and **48:9 super-ultrawide** aspect ratios with HUD scaling, UI box alignment, display/monitor selection, and borderless or exclusive fullscreen.
+- **Ultrawide & multi-monitor support:** Native **21:9**, **32:9**, and **48:9 super-ultrawide** aspect ratios with adjustable HUD scaling, display/monitor selection, and borderless or exclusive fullscreen. In **HUD Scaling** (F3 by default), set **HUD placement → Screen edges** to move side HUD, notifications, and side battle widgets outward on ultrawide.
 
 ### Performance & Frame Pacing
 - **Unlocked FPS & smooth frame pacing:** Play at custom FPS targets (15–1000 FPS or unlimited) with **FPS-unlocked cutscenes**, present-aligned frame pacing, an **RTSS/MangoHud-style early FPS limiter**, and optional unfocused background FPS caps.
