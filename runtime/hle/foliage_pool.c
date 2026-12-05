@@ -25,6 +25,21 @@ RT_ON_RESET(foliage_arena_reset) {
     }
 }
 
+/* The slot is sized for 20x (512x the authored pool). Commit what the current scale needs up front, as before the
+ * larger presets: 24x the authored pool up to Ultra, then in proportion to the covered area (scale^2 * 8/3, the
+ * same headroom). Windows commits anything past that on first touch; a live preset increase grows into it. */
+static void foliage_pool_commit(uint64_t base) {
+    float scale = xcde_foliage_requested_scale();
+    uint64_t parts = (uint64_t)ceilf(scale * scale * 8.f / 3.f);
+    if (parts < 24) parts = 24;
+    if (parts > 512) parts = 512;
+    uint64_t pool = 0x380000ull * parts;
+    uint64_t metadata = (uint64_t)XCDE_FOLIAGE_METADATA_BYTES * parts / 512;
+    plat_commit(base, XCDE_FOLIAGE_BITMAP_BYTES + pool);
+    plat_commit(base + xcde_foliage_pool_layout(4), metadata);
+    plat_commit(base + xcde_foliage_pool_layout(2), xcde_foliage_pool_layout(0) - xcde_foliage_pool_layout(2));
+}
+
 uint64_t xcde_foliage_pool_alloc(uint64_t owner) {
     if (!owner) FATAL("foliage allocation without an owner\n");
     pthread_mutex_lock(&arena_lock);
@@ -37,6 +52,7 @@ uint64_t xcde_foliage_pool_alloc(uint64_t owner) {
         FATAL("too many simultaneous foliage maps\n");
     }
     uint64_t base=FOLIAGE_ARENA_BASE + slot*FOLIAGE_ARENA_STRIDE;
+    if (!owners[slot]) foliage_pool_commit(base);
     owners[slot] = owner;
     pthread_mutex_unlock(&arena_lock);
     if (getenv("XCDE_GRASS_TRACE"))
@@ -69,15 +85,20 @@ bool xcde_world_upload_active(void) {
 
 bool xcde_world_upload_init(uint64_t owner) {
     uint64_t heap = kernel_heap_size();
-    if (!heap || heap > XCDE_WORLD_UPLOAD_OFFSET) return false;
     uint64_t expected = 0;
-    if (!atomic_compare_exchange_strong(&world_upload_owner, &expected, owner))
+    if (!heap || heap > XCDE_WORLD_UPLOAD_OFFSET ||
+        !atomic_compare_exchange_strong(&world_upload_owner, &expected, owner)) {
+        // The game keeps its own two 8 MiB banks in the heap: the presets past Ultra overflow them.
+        LOG("[foliage-upload] reserved banks unavailable (heap %llu MiB, owner %s)\n",
+            (unsigned long long)(heap >> 20), expected ? "busy" : "free");
+        xcde_foliage_cap_scale(3.f, "the world instance banks are the game's 8 MiB ones");
         return false;
+    }
 
     const uint64_t base = HEAP_BASE + XCDE_WORLD_UPLOAD_OFFSET;
     plat_commit(base, XCDE_WORLD_UPLOAD_BYTES);
-    ST32(owner, XCDE_WORLD_UPLOAD_BYTES);
-    ST32(owner + 4, XCDE_WORLD_UPLOAD_BYTES / 2);
+    ST32(owner, XCDE_WORLD_UPLOAD_BANKS);
+    ST32(owner + 4, XCDE_WORLD_UPLOAD_BANKS / 2);
     ST64(owner + 0x18, base);
     ST64(owner + 0x28, base); // This NVN runtime uses CPU addresses as GPU addresses.
     LOG("[foliage-upload] reserved %llu MiB at %llx\n",
@@ -93,10 +114,24 @@ bool xcde_world_upload_release(uint64_t owner) {
     return true;
 }
 
+// Runs at every bank flush (0x7000616b10). The native writers never compare the cursor with the bank size,
+// so step the grass scale down while a bank is still below capacity; dense areas fill up gradually.
 void xcde_foliage_trace_upload(uint64_t buffer) {
     static _Thread_local uint32_t high_water;
     static _Thread_local float previous_scale;
     static _Thread_local int enabled = -1;
+    static _Atomic uint32_t settle;  // flushes to skip after a step: the next pass is still the old size
+    uint32_t capacity = LD32(buffer + 4);
+    if (capacity != (8u << 20) && capacity != XCDE_WORLD_UPLOAD_BANKS / 2) return;
+    uint32_t used = LD32(buffer + 8);
+    if (atomic_load_explicit(&settle, memory_order_relaxed))
+        atomic_fetch_sub_explicit(&settle, 1, memory_order_relaxed);
+    else if (used > XCDE_WORLD_UPLOAD_HIGH_WATER(capacity)) {
+        char why[96];
+        snprintf(why, sizeof why, "world instance bank %u of %u KiB used%s", used >> 10, capacity >> 10,
+                 used > capacity ? " (overflow)" : "");
+        if (xcde_foliage_step_down(why)) atomic_store_explicit(&settle, 120, memory_order_relaxed);
+    }
     if (enabled < 0) enabled = getenv("XCDE_GRASS_TRACE") != NULL;
     if (!enabled) return;
     float scale = xcde_foliage_requested_scale();
@@ -104,9 +139,6 @@ void xcde_foliage_trace_upload(uint64_t buffer) {
         high_water = 0;
         previous_scale = scale;
     }
-    uint32_t capacity = LD32(buffer + 4);
-    if (capacity != (8u << 20) && capacity != XCDE_WORLD_UPLOAD_BYTES / 2) return;
-    uint32_t used = LD32(buffer + 8);
     if (used <= high_water || (used - high_water < 256 * 1024 && used <= capacity))
         return;
     high_water = used;
@@ -1014,30 +1046,86 @@ static int bulk_mode(void) {
     return enabled;
 }
 
+// Every packer thread owns one bulk cache, so the total is bounded here: RAM / 32 for all foliage CPU caches,
+// less the block caches' share. A thread that can't get the full size halves it down to BULK_MIN_*; below that
+// it keeps the native path. Caches are freed and their bytes returned when the thread exits.
+enum { BULK_MIN_SLOTS = 1 << 13, BULK_MIN_ROWS = 1 << 16 };
+static _Atomic size_t bulk_cache_bytes;
+static size_t bulk_cache_budget;
+static pthread_key_t bulk_cache_key;
+static pthread_once_t bulk_cache_once = PTHREAD_ONCE_INIT;
+
+static size_t bulk_cache_size(unsigned slots, unsigned rows) {
+    return sizeof(BulkCache) + (size_t)slots * (sizeof(BulkCell) + sizeof(uint64_t)) +
+           (size_t)rows * (32 + CELL_WRITTEN_BYTES);
+}
+
+static void bulk_cache_destroy(void *p) {
+    BulkCache *cache = p;
+    if (!cache) return;
+    atomic_fetch_sub_explicit(&bulk_cache_bytes, bulk_cache_size(cache->slots, cache->rows), memory_order_relaxed);
+    free(cache->packed);
+    free(cache->sources);
+    free(cache->tags);
+    free(cache->entries);
+    free(cache);
+}
+
+static void bulk_cache_setup(void) {
+    pthread_key_create(&bulk_cache_key, bulk_cache_destroy);
+    uint64_t total = 0, avail = 0, commit = 0;
+    if (!plat_mem_status(&total, &avail, &commit) || !total) total = 8ull << 30;
+    size_t budget = (size_t)(total / 32);
+    budget = budget > BLOCK_CACHE_BUDGET + (64u << 20) ? budget - BLOCK_CACHE_BUDGET : 64u << 20;
+    const char *mb = getenv("XCDE_FOLIAGE_CACHE_MB");
+    if (mb && *mb) budget = (size_t)strtoull(mb, NULL, 10) << 20;
+    bulk_cache_budget = budget;
+}
+
+static bool bulk_cache_reserve(size_t bytes) {
+    size_t reserved = atomic_load_explicit(&bulk_cache_bytes, memory_order_relaxed);
+    do {
+        if (bytes > bulk_cache_budget || reserved > bulk_cache_budget - bytes) return false;
+    } while (!atomic_compare_exchange_weak_explicit(&bulk_cache_bytes, &reserved, reserved + bytes,
+                 memory_order_relaxed, memory_order_relaxed));
+    return true;
+}
+
 static BulkCache *bulk_cache_create(void) {
+    pthread_once(&bulk_cache_once, bulk_cache_setup);
     const char *setting = getenv("XCDE_FOLIAGE_CELL_CAPACITY");
     bool more_slots = setting && !strcmp(setting, "large");
     bool more_rows = more_slots || (setting && !strcmp(setting, "rows"));
     unsigned slots = BULK_SLOTS << more_slots, rows = BULK_ROWS << more_rows;
+    while (!bulk_cache_reserve(bulk_cache_size(slots, rows))) {
+        if (slots <= BULK_MIN_SLOTS || rows <= BULK_MIN_ROWS) {
+            LOG("[foliage-bulk-capacity] budget %llu MiB in use: this thread keeps the native path\n",
+                (unsigned long long)(bulk_cache_budget >> 20));
+            return NULL;
+        }
+        slots >>= 1;
+        rows >>= 1;
+    }
+    size_t bytes = bulk_cache_size(slots, rows);
     BulkCache *cache = calloc(1, sizeof *cache);
-    if (!cache) return NULL;
-    cache->slots = slots;
-    cache->rows = rows;
-    cache->entries = calloc(slots, sizeof *cache->entries);
-    cache->tags = calloc(slots, sizeof *cache->tags);
-    cache->sources = calloc(rows, sizeof *cache->sources);
-    cache->packed = calloc(rows, sizeof *cache->packed);
-    if (!cache->entries || !cache->tags || !cache->sources || !cache->packed) {
-        free(cache->packed);
-        free(cache->sources);
-        free(cache->tags);
-        free(cache->entries);
-        free(cache);
+    if (cache) {
+        cache->slots = slots;
+        cache->rows = rows;
+        cache->entries = calloc(slots, sizeof *cache->entries);
+        cache->tags = calloc(slots, sizeof *cache->tags);
+        cache->sources = calloc(rows, sizeof *cache->sources);
+        cache->packed = calloc(rows, sizeof *cache->packed);
+    }
+    if (!cache || !cache->entries || !cache->tags || !cache->sources || !cache->packed) {
+        if (cache) bulk_cache_destroy(cache);
+        else atomic_fetch_sub_explicit(&bulk_cache_bytes, bytes, memory_order_relaxed);
         return NULL;
     }
-    LOG("[foliage-bulk-capacity] slots=%u rows=%u bytes=%llu\n", slots, rows,
-        (unsigned long long)(sizeof *cache + slots * (sizeof *cache->entries + sizeof *cache->tags) +
-                            rows * (sizeof *cache->sources + sizeof *cache->packed)));
+    pthread_setspecific(bulk_cache_key, cache);
+    LOG("[foliage-bulk-capacity] slots=%u rows=%u bytes=%llu total=%llu/%llu MiB\n", slots, rows,
+        (unsigned long long)bytes,
+        (unsigned long long)(atomic_load_explicit(&bulk_cache_bytes, memory_order_relaxed) >> 20),
+        (unsigned long long)(bulk_cache_budget >> 20));
     return cache;
 }
 

@@ -190,10 +190,10 @@ def _foliage_placement_radius(site, bounds):
 
 
 for _site in (0x700065b620, 0x700065b820):
-    PATCHES[_site] = Patch(0x1e282800, _foliage_placement_radius(0, True), 'T-FOLIAGE-PLACEMENT-DISTANCE',
+    PATCHES[_site] = LocalOpPatch(0x1e282800, _foliage_placement_radius(0, True), 'T-FOLIAGE-PLACEMENT-DISTANCE',
                           'fadd s0, s0, s8 - extend authored distance in the placement bounds test')
 for _site in (0x700065b950, 0x700065bd4c):
-    PATCHES[_site] = Patch(0xbd400741, _foliage_placement_radius(1, False), 'T-FOLIAGE-PLACEMENT-DISTANCE',
+    PATCHES[_site] = LocalOpPatch(0xbd400741, _foliage_placement_radius(1, False), 'T-FOLIAGE-PLACEMENT-DISTANCE',
                           'ldr s1, [x26, #4] - extend MPF placement cutoff and fade')
 
 # The type-3 default selector discards that input and loads a fixed 50-unit
@@ -277,7 +277,7 @@ def _world_instance_buffer_size(gen, addr):
     return ins.code + ' c->x[1] = 0x1000000u;'
 
 
-PATCHES[0x700068b734] = Patch(0xb9400101, _world_instance_buffer_size, 'T-FOLIAGE-STREAMING',
+PATCHES[0x700068b734] = LocalOpPatch(0xb9400101, _world_instance_buffer_size, 'T-FOLIAGE-STREAMING',
                           'load world instance buffer capacity (two 8 MiB banks)')
 
 
@@ -312,8 +312,8 @@ def _world_instance_bank_usage(gen, addr):
             'xcde_foliage_trace_upload(c->x[0]); }')
 
 
-PATCHES[0x7000616b10] = Patch(0x29412408, _world_instance_bank_usage, 'T-FOLIAGE-STREAMING',
-                          'trace world instance upload bank usage before cache flush')
+PATCHES[0x7000616b10] = LocalOpPatch(0x29412408, _world_instance_bank_usage, 'T-FOLIAGE-STREAMING',
+                                 'watch world instance bank usage before cache flush (grass step-down)')
 
 
 # Native per-draw counts are 16-bit. The upload cursor covers every group,
@@ -344,9 +344,8 @@ for _site, _word, _code, _preserve in (
     (0x700065edd8, 0x321d0bea, '(void)c;', False),
     (0x700065ede0, 0x1b0a2128, 'c->x[8] = (uint32_t)(c->x[8] + c->x[10]);', False),
 ):
-    patch_type = LocalOpPatch if _site in (0x700065ecd4, 0x700065edd8, 0x700065ede0) else Patch
-    PATCHES[_site] = patch_type(_word, _world_instance_cursor(_code, _preserve), 'T-FOLIAGE-STREAMING',
-                                'advance the instance upload cursor by the full byte count')
+    PATCHES[_site] = LocalOpPatch(_word, _world_instance_cursor(_code, _preserve), 'T-FOLIAGE-STREAMING',
+                                  'advance the instance upload cursor by the full byte count')
 
 
 # Scale the live uses of FLD_maplist monster thresholds. The second consumer
@@ -367,8 +366,8 @@ for _site, _word, _reg, _field in (
     (0x7000134a84, 0xbd40b800, 0, 2),
     (0x7000134a64, 0xbd40bc01, 1, 3),
 ):
-    PATCHES[_site] = Patch(_word, _enemy_map_radius(_reg, _field), 'T-ENEMY-DISTANCE',
-                           'scale the native live monster radius with the separate actor preset')
+    PATCHES[_site] = LocalOpPatch(_word, _enemy_map_radius(_reg, _field), 'T-ENEMY-DISTANCE',
+                                  'scale the native live monster radius with the separate actor preset')
 
 
 # [XCDE] Follower footsteps above 30 FPS: keep the normal marker eligibility
@@ -504,13 +503,13 @@ def _live_prop_group_cull(gen, addr):
             'c->v[1] = xcde_live_prop_cull_radius_squared((uint32_t)c->v[1]); }')
 
 
-PATCHES[0x70006d4ab4] = Patch(0xbd401021, _live_prop_group_cull,
+PATCHES[0x70006d4ab4] = LocalOpPatch(0xbd401021, _live_prop_group_cull,
                              'T-PROP-LOD-LIVE', 'load squared prop group cull radius')
-PATCHES[0x70006d4c74] = Patch(0xbc5fc308, _live_prop_lod(20, 24, 8, '(uint32_t)(c->x[10] - c->x[23])'),
+PATCHES[0x70006d4c74] = LocalOpPatch(0xbc5fc308, _live_prop_lod(20, 24, 8, '(uint32_t)(c->x[10] - c->x[23])'),
                              'T-PROP-LOD-LIVE', 'load prop selection threshold')
-PATCHES[0x70006d5dc8] = Patch(0xbc5fc260, _live_prop_lod(21, 19, 0, '(uint32_t)c->x[24]'),
+PATCHES[0x70006d5dc8] = LocalOpPatch(0xbc5fc260, _live_prop_lod(21, 19, 0, '(uint32_t)c->x[24]'),
                              'T-PROP-LOD-LIVE', 'load grouped prop threshold')
-PATCHES[0x70006d6f58] = Patch(0xbc5fc161, _live_prop_lod(20, 11, 1, '(uint32_t)(c->x[10] - c->x[12])'),
+PATCHES[0x70006d6f58] = LocalOpPatch(0xbc5fc161, _live_prop_lod(20, 11, 1, '(uint32_t)(c->x[10] - c->x[12])'),
                              'T-PROP-LOD-LIVE', 'load alternate prop selection threshold')
 
 # Undo the prior frame's overlay even when the working configuration is reused.
@@ -572,34 +571,6 @@ def _native_call(gen, addr, target):
             f'c->x[30] = 0x{addr + 4:x}ull; f_{target:x}(c); ')
 
 
-def _profile_foliage_call(target, phase):
-    def emit(gen, addr):
-        original = _native_call(gen, addr, target)
-        return ('{ extern uint64_t xcde_foliage_cpu_stamp(void); '
-                'extern void xcde_foliage_cpu_elapsed(unsigned phase, uint64_t start); '
-                'uint64_t foliage_start = xcde_foliage_cpu_stamp(); ' + original +
-                f'if (foliage_start) xcde_foliage_cpu_elapsed({phase}, foliage_start); }}')
-    return emit
-
-
-for _site, _word, _target, _phase in (
-    (0x7000655904, 0x94001733, 0x700065b5d0, 0),
-    (0x7000655944, 0x94001723, 0x700065b5d0, 0),
-    (0x7000655974, 0x940000ef, 0x7000655d30, 0),
-    (0x70006d906c, 0x97fe09a5, 0x700065b700, 0),
-    (0x70006d9094, 0x97fdf327, 0x7000655d30, 0),
-    (0x7000656330, 0x94001ed8, 0x700065de90, 1),
-    (0x7000656338, 0x940021ae, 0x700065e9f0, 1),
-    (0x7000656340, 0x94001bd8, 0x700065d2a0, 1),
-    (0x70006d90f8, 0x97fdf4ca, 0x7000656420, 1),
-    (0x70006d910c, 0x97fdf4d9, 0x7000656470, 1),
-    (0x70006565e0, 0x97fff2e0, 0x7000653160, 2),
-    (0x700067ee18, 0x97ff50d2, 0x7000653160, 2),
-):
-    PATCHES[_site] = Patch(_word, _profile_foliage_call(_target, _phase),
-                           'T-FOLIAGE-CPU', 'time an existing foliage call')
-
-
 def _foliage_sphere_test(gen, addr):
     native = _native_call(gen, addr, 0x70006f5460)
     return ('{ extern _Bool xcde_foliage_sphere_visible(uint64_t planes, uint64_t position, uint32_t radius); '
@@ -616,7 +587,7 @@ for _site, _word in (
     (0x700065ba58, 0x94026682),
     (0x700065be14, 0x94026593),
 ):
-    PATCHES[_site] = Patch(_word, _foliage_sphere_test, 'T-FOLIAGE-CPU',
+    PATCHES[_site] = CallPatch(_word, _foliage_sphere_test, 'T-FOLIAGE-CPU',
                            'run the native five-plane foliage sphere comparison in host code')
 
 
@@ -666,18 +637,6 @@ def _prefix(helper, returns=False):
             return f'{{ extern _Bool {helper}(Cpu *c); if ({helper}(c)) return; }} ' + original
         return f'{{ extern void {helper}(Cpu *c); {helper}(c); }} ' + original
     return emit
-
-
-def _foliage_reject_group(gen, addr):
-    original = _plain(gen, addr)
-    return ('\n#if defined(MONADO_FAST_FP) && defined(__x86_64__)\n'
-            '{ extern _Bool xcde_foliage_reject_group(Cpu *); '
-            'if (xcde_foliage_reject_group(c)) return; }\n'
-            '#endif\n' + original)
-
-
-PATCHES[0x700065b900] = Patch(0xd10303ff, _foliage_reject_group, 'T-FOLIAGE-CPU',
-                            'skip a placement group only when one plane rejects every member')
 
 
 def _speech_compose(gen, addr):

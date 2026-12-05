@@ -16,12 +16,37 @@ static float active_detail_scale = XCDE_FOLIAGE_DEFAULT_SCALE;
 static bool refresh_pass;
 static bool flower_trace;
 
+/* Upper bound set by xcde_foliage_step_down when the world instance banks run short. A new
+ * preset from the UI or the ini clears it, so the player can try again. */
+static _Atomic float scale_cap = XCDE_FOLIAGE_MAX_SCALE;
+
 float xcde_foliage_requested_scale(void) {
-    return atomic_load_explicit(&requested_scale, memory_order_relaxed);
+    float scale = atomic_load_explicit(&requested_scale, memory_order_relaxed);
+    float cap = atomic_load_explicit(&scale_cap, memory_order_relaxed);
+    return scale < cap ? scale : cap;
 }
 
 void xcde_foliage_set_preset(int preset) {
+    atomic_store_explicit(&scale_cap, XCDE_FOLIAGE_MAX_SCALE, memory_order_relaxed);
     atomic_store_explicit(&requested_scale, grass_lod_scale(preset), memory_order_relaxed);
+}
+
+bool xcde_foliage_cap_scale(float cap, const char *why) {
+    if (!(cap >= 1.f)) return false;
+    float current = xcde_foliage_requested_scale();
+    if (cap >= current) return false;
+    atomic_store_explicit(&scale_cap, cap, memory_order_relaxed);
+    rt_logf("[foliage] grass distance %gx -> %gx: %s\n", (double)current, (double)cap, why);
+    return true;
+}
+
+bool xcde_foliage_step_down(const char *why) {
+    float current = xcde_foliage_requested_scale(), next = 0.f;
+    for (int i = 0; i < GRASS_PRESET_COUNT; ++i) {
+        float s = grass_lod_scale(i);
+        if (s < current && s > next) next = s;
+    }
+    return xcde_foliage_cap_scale(next, why);
 }
 
 void xcde_foliage_configure(int preset) {
@@ -39,6 +64,7 @@ void xcde_foliage_configure(int preset) {
                 ? XCDE_FOLIAGE_MAX_SCALE : requested;
         }
     }
+    atomic_store_explicit(&scale_cap, XCDE_FOLIAGE_MAX_SCALE, memory_order_relaxed);
     atomic_store_explicit(&requested_scale, scale, memory_order_relaxed);
 }
 
@@ -54,8 +80,9 @@ void xcde_foliage_begin(void) {
 
 // A small value cache shares the authored-radius work across placement
 // groups and frames. Position, frustum, distance and fade stay live.
-static struct { uint32_t bits; float scaled; } placement_radii[64];
-static float cached_placement_scale;
+// Per thread: several MPF workers run the placement sites, and a shared {bits, scaled} pair could tear.
+static _Thread_local struct { uint32_t bits; float scaled; } placement_radii[64];
+static _Thread_local float cached_placement_scale;
 
 uint32_t xcde_foliage_placement_radius(uint32_t value_bits, uint32_t authored_bits, unsigned stage) {
     if (stage == 1) authored_bits = value_bits;
@@ -109,7 +136,7 @@ bool xcde_foliage_sphere_visible(uint64_t plane_address, uint64_t position_addre
         memcpy(&bias, planes + 0x20 + 0x20 * i, sizeof bias);
         float distance = ((position[0] * normal[0] + position[2] * normal[2]) +
                           position[1] * normal[1]) + bias;
-        if (i == 4) return distance <= radius;
+        if (i == 4) return !(distance > radius); // b.le: unordered (NaN) counts as visible
         if (distance > radius) return false;
     }
     return false;
@@ -201,6 +228,11 @@ static bool heap_range(uint64_t addr, uint64_t size) {
     return size <= HEAP_MAX && addr >= HEAP_BASE && addr - HEAP_BASE <= HEAP_MAX - size;
 }
 
+static bool cell_range(uint64_t cell) {
+    return heap_range(cell, 0x30) ||
+           (cell >= FOLIAGE_ARENA_BASE && cell - FOLIAGE_ARENA_BASE <= FOLIAGE_ARENA_STRIDE * FOLIAGE_ARENA_SLOTS - 0x30);
+}
+
 static void refresh_resident_cutoffs(uint64_t collection, unsigned count) {
     // The grid builders store the effective cutoff in each new cell at +0x10.
     // Reselection keeps cells already in range, so update their cutoff too.
@@ -219,104 +251,17 @@ static void refresh_resident_cutoffs(uint64_t collection, unsigned count) {
             authored = 50.f;
         float cutoff = xcde_foliage_far_scaled(0.f, authored, active_scale);
         memcpy(&bits, &cutoff, sizeof bits);
-        for (uint64_t cell = LD64(heads + 8 * group); cell; cell = LD64(cell + 0x28))
+        // Cells live in the MPF arena slot (or the heap). Stop at anything else, and bound the walk
+        // so a list being rebuilt during a map load can't hang the pass.
+        unsigned steps = 0;
+        for (uint64_t cell = LD64(heads + 8 * group); cell && steps < (1u << 22); cell = LD64(cell + 0x28), ++steps) {
+            if ((cell & 7) || !(cell_range(cell)))
+                break;
             if (LD32(cell + 0x10) != 0)
                 ST32(cell + 0x10, bits);
+        }
     }
 }
-
-#if defined(__x86_64__)
-static bool group_position(uint64_t points, uint32_t first, uint32_t index, float position[3]) {
-    uint64_t address = points + (uint64_t)(first + index) * 16;
-    if (!heap_range(address, 12)) return false;
-    memcpy(position, (const void *)(uintptr_t)address, 12);
-    return true;
-}
-
-bool xcde_foliage_reject_group(Cpu *cpu) {
-    static _Thread_local int trace = -1;
-    static _Thread_local uint64_t groups, candidates;
-    if (trace < 0) {
-        const char *mode = getenv("XCDE_FOLIAGE_GROUP_TRACE");
-        trace = mode && strcmp(mode, "shadow") == 0 ? 2 : mode && strcmp(mode, "1") == 0;
-    }
-    if (!trace) return false;
-    uint64_t collection = cpu->x[0], indices = cpu->x[2], view = cpu->x[4];
-    uint32_t group = (uint32_t)cpu->x[1];
-    uint32_t count = (uint32_t)cpu->x[3];
-    static _Thread_local uint64_t checked;
-    if (trace && (++checked == 1 || checked % 16384 == 0))
-        rt_logf("[foliage-group] visited=%llu eligible=%u example-count=%u\n",
-                (unsigned long long)checked,
-                (unsigned)(count >= 8 && count <= UINT16_MAX && group <= UINT16_MAX &&
-                           heap_range(collection, 0x18) && heap_range(indices, count * 4ull) &&
-                           heap_range(view, 0x584)), count);
-    if (count < 8 || count > UINT16_MAX || group > UINT16_MAX ||
-        !heap_range(collection, 0x18) || !heap_range(indices, count * 4ull) ||
-        !heap_range(view, 0x584))
-        return false;
-
-    uint64_t descriptor = LD64(collection) + group * 24ull;
-    uint64_t point_table = LD64(collection + 0x10);
-    if (!heap_range(descriptor, 20) || !heap_range(point_table, 8)) return false;
-
-    uint64_t points = LD64(point_table);
-    if (!heap_range(points, 12)) return false;
-    uint32_t first = LD32(descriptor + 0x10);
-    uint32_t radius_bits = LD32(descriptor + 8);
-    float radius, point[3];
-    memcpy(&radius, &radius_bits, sizeof radius);
-    if (!isfinite(radius) || !group_position(points, first, LD32(indices), point))
-        return false;
-
-    // Pick a plane that rejects the first point. If it also rejects every
-    // other point, the original loop would submit no instances. Strict >
-    // is sufficient on every plane, including the final ordered <= test.
-    float normal[3], bias;
-    unsigned plane = 0;
-    for (; plane < 5; ++plane) {
-        uint64_t address = view + 0x4f0 + plane * 32;
-        memcpy(normal, (const void *)(uintptr_t)address, sizeof normal);
-        memcpy(&bias, (const void *)(uintptr_t)(address + 16), sizeof bias);
-        float distance = ((point[0] * normal[0] + point[2] * normal[2]) +
-                          point[1] * normal[1]) + bias;
-        if (distance > radius) break;
-    }
-    if (plane == 5) return false;
-
-    __m128 nx = _mm_set1_ps(normal[0]), ny = _mm_set1_ps(normal[1]);
-    __m128 nz = _mm_set1_ps(normal[2]), offset = _mm_set1_ps(bias);
-    __m128 limit = _mm_set1_ps(radius);
-    uint32_t i = 1;
-    for (; i + 4 <= count; i += 4) {
-        float p[4][3];
-        for (unsigned lane = 0; lane < 4; ++lane)
-            if (!group_position(points, first, LD32(indices + (i + lane) * 4ull), p[lane]))
-                return false;
-        __m128 x = _mm_setr_ps(p[0][0], p[1][0], p[2][0], p[3][0]);
-        __m128 y = _mm_setr_ps(p[0][1], p[1][1], p[2][1], p[3][1]);
-        __m128 z = _mm_setr_ps(p[0][2], p[1][2], p[2][2], p[3][2]);
-        __m128 distance = _mm_add_ps(_mm_mul_ps(x, nx), _mm_mul_ps(z, nz));
-        distance = _mm_add_ps(_mm_add_ps(distance, _mm_mul_ps(y, ny)), offset);
-        if (_mm_movemask_ps(_mm_cmpgt_ps(distance, limit)) != 15) return false;
-    }
-    for (; i < count; ++i) {
-        if (!group_position(points, first, LD32(indices + i * 4ull), point)) return false;
-        float distance = ((point[0] * normal[0] + point[2] * normal[2]) +
-                          point[1] * normal[1]) + bias;
-        if (!(distance > radius)) return false;
-    }
-
-    if (trace) {
-        candidates += count;
-        if (++groups == 1 || groups % 1024 == 0)
-            rt_logf("[foliage-group] mode=%s rejected=%llu candidates=%llu\n",
-                    trace == 2 ? "shadow" : "active",
-                    (unsigned long long)groups, (unsigned long long)candidates);
-    }
-    return trace != 2;
-}
-#endif
 
 void xcde_foliage_refresh_selection(Cpu *c) {
     if (!refresh_pass || !heap_range(c->x[0], 0x160)) return;

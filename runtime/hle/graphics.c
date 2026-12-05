@@ -134,16 +134,24 @@ uint32_t xcde_live_enemy_radius(uint32_t bits, unsigned site) {
 
 /* A group may contain environment props and grass-only meshes. Give the
  * shared traversal enough reach for either preset. The leaf selectors
- * apply the distance for the individual prop or grass mesh. */
+ * apply the distance for the individual prop or grass mesh.
+ * Environment distance scales the whole radius. Grass only needs the reach
+ * its two prop meshes gained (final cutoffs 34.2 and 57): a group holding
+ * one already reaches that cutoff, so adding 57 * (scale - 1) covers it
+ * without widening every large group by the grass factor. */
 uint32_t xcde_live_prop_cull_radius_squared(uint32_t bits) {
     float environment_scale = (float)xcde_prop_lod_percent() / 100.f;
-    float scale = fmaxf(environment_scale, xcde_foliage_requested_scale());
-    if (scale <= 1.f) return bits;
+    float grass_scale = xcde_foliage_requested_scale();
+    if (environment_scale <= 1.f && grass_scale <= 1.f) return bits;
 
     float radius_squared;
     memcpy(&radius_squared, &bits, sizeof radius_squared);
-    float extended = radius_squared * scale * scale;
-    if (radius_squared > 0.f && isfinite(extended))
+    if (!(radius_squared > 0.f) || !isfinite(radius_squared)) return bits;
+    float radius = sqrtf(radius_squared);
+    float extended = radius * (environment_scale > 1.f ? environment_scale : 1.f);
+    if (grass_scale > 1.f) extended = fmaxf(extended, radius + 57.f * (grass_scale - 1.f));
+    extended *= extended;
+    if (isfinite(extended) && extended > radius_squared)
         memcpy(&bits, &extended, sizeof bits);
     return bits;
 }

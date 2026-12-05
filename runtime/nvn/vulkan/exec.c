@@ -7866,7 +7866,10 @@ static VkDescriptorBufferInfo gmem_info(void) {
     // [XCDE] Reserve CW_SLACK above the guest heap so hoisted GPU skinning writers (gw_draw) have a snapshot area
     // on host-pointer import platforms (Windows), matching Linux dma-buf (which imports the full HEAP_MAX).
     if (base_want && base_want <= HEAP_MAX - CW_SLACK) want = base_want + CW_SLACK;
-    if (xcde_world_upload_active()) want = HEAP_MAX;
+    // The world instance banks (runtime/hle/foliage_pool.c) sit just below the snapshots, from the first map load
+    // on. Import up to HEAP_MAX from the start whenever they fit, so the snapshot area never moves onto them: a
+    // later grow would leave in-flight snapshot thirds and kept gw windows inside the banks.
+    if (base_want && base_want <= XCDE_WORLD_UPLOAD_OFFSET) want = HEAP_MAX;
     if (!off && want > gmem_size) {
         if (want > base_want) plat_commit(HEAP_BASE + base_want, want - base_want);
         if (!gmem_import(want)) {
@@ -16987,8 +16990,9 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_DISPATCH: flush_pending_clear(); dispatch_compute((uint32_t)r->x[0], (uint32_t)r->x[1], (uint32_t)r->x[2]); break;
         case CMD_DRAW_ARRAYS: draw(r, false); split_submit(); break;
         case CMD_DRAW_ELEMENTS: {
-            uint64_t foliage_start = xcde_foliage_cpu_profile_enabled() && foliage_draw_program()
-                ? xcde_foliage_cpu_stamp() : 0;
+            static int foliage_profile = -1;  // (XCDE_FOLIAGE_CPU_PROFILE: read once, not per draw)
+            if (foliage_profile < 0) foliage_profile = xcde_foliage_cpu_profile_enabled();
+            uint64_t foliage_start = foliage_profile && foliage_draw_program() ? xcde_foliage_cpu_stamp() : 0;
             draw(r, true);
             if (foliage_start) xcde_foliage_cpu_elapsed(FOLIAGE_CPU_VULKAN, foliage_start);
             if (cliff_batch_pending.draws > 1) {  // [XCDE] T-CLIFF-BATCH: the group's commands were executed as one draw

@@ -5,6 +5,7 @@
 #include "../../runtime/hle/foliage_distance.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #if defined(__linux__)
 #include "../../runtime/grass_lod.h"
 #include "../../runtime/rt.h"
@@ -123,6 +124,35 @@ int main(void) {
     assert(xcde_foliage_pool_layout(2) == xcde_foliage_pool_layout(4) + XCDE_FOLIAGE_METADATA_BYTES);
     assert(xcde_foliage_pool_layout(3) == xcde_foliage_pool_layout(2) + 0x1e00);
     assert(xcde_foliage_pool_layout(0) == xcde_foliage_pool_layout(3) + 0x1c20);
+    {
+        // Bank-pressure step-down lowers the effective scale; a new preset clears it.
+        xcde_foliage_set_preset(13);  // 20x
+        assert(xcde_foliage_requested_scale() == 20.f);
+        assert(xcde_foliage_step_down("test"));
+        assert(xcde_foliage_requested_scale() == 10.f);
+        assert(xcde_foliage_cap_scale(3.f, "test"));
+        assert(xcde_foliage_requested_scale() == 3.f);
+        assert(!xcde_foliage_cap_scale(5.f, "test"));  // a cap only lowers
+        xcde_foliage_set_preset(13);
+        assert(xcde_foliage_requested_scale() == 20.f);
+        xcde_foliage_set_preset(1);  // Original 1x: nothing lower than 1x
+        assert(!xcde_foliage_step_down("test"));
+        assert(xcde_foliage_requested_scale() == 1.f);
+        xcde_foliage_set_preset(2);
+    }
+    {
+        // Native b.le: a NaN distance on the last plane counts as visible.
+        extern bool xcde_foliage_sphere_visible(uint64_t, uint64_t, uint32_t);
+        float planes[48] = {0}, inside[3] = {0, 0, 0}, nan_pos[3] = {NAN, 0, 0};
+        for (unsigned i = 0; i < 5; ++i) planes[4 + 8 * i] = 1.f;  // normal (1,0,0), bias 0
+        float one = 1.f;
+        uint32_t r;
+        memcpy(&r, &one, sizeof r);
+        assert(xcde_foliage_sphere_visible((uint64_t)(uintptr_t)planes, (uint64_t)(uintptr_t)inside, r));
+        assert(xcde_foliage_sphere_visible((uint64_t)(uintptr_t)planes, (uint64_t)(uintptr_t)nan_pos, r));
+        float outside[3] = {5.f, 0, 0};
+        assert(!xcde_foliage_sphere_visible((uint64_t)(uintptr_t)planes, (uint64_t)(uintptr_t)outside, r));
+    }
 #if defined(__linux__)
     test_resident_cutoffs();
 #endif

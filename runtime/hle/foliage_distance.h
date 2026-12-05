@@ -31,7 +31,14 @@ float xcde_foliage_distance(float near_r, float far_r);
 float xcde_foliage_shading_distance(float near_r, float far_r);
 void xcde_foliage_configure(int preset); // startup: preset plus legacy diagnostic override
 void xcde_foliage_set_preset(int preset); // UI: explicitly supersedes that override
-float xcde_foliage_requested_scale(void);
+float xcde_foliage_requested_scale(void); // the preset, lowered by any cap below
+/* Lower the effective grass scale (to `cap`, or to the next smaller preset) when a fixed native
+ * buffer runs short. Never below 1x; false when nothing changed. */
+bool xcde_foliage_cap_scale(float cap, const char *why);
+bool xcde_foliage_step_down(const char *why);
+/* The world instance banks (GPU-visible, fixed size) take this share of their capacity before the
+ * grass scale steps down: the native writers never check capacity themselves. */
+#define XCDE_WORLD_UPLOAD_HIGH_WATER(capacity) ((capacity) / 8u * 7u)
 void xcde_foliage_begin(void); // serial guest foliage-pass boundary
 bool xcde_foliage_refreshing(void);
 struct Cpu;

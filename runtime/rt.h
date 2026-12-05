@@ -45,6 +45,10 @@
 // CPU-write snapshots occupy the top of the GPU-visible guest heap.
 #define GPU_SNAPSHOT_BYTES (48ull << 20)
 #define XCDE_WORLD_UPLOAD_OFFSET (HEAP_MAX - GPU_SNAPSHOT_BYTES - XCDE_WORLD_UPLOAD_BYTES)
+// The game's writers never check bank capacity. The banks get the region less this guard, so a group that
+// still runs past the end of bank B lands in unused memory, not in the snapshots above it.
+#define XCDE_WORLD_UPLOAD_GUARD (4ull << 20)
+#define XCDE_WORLD_UPLOAD_BANKS (XCDE_WORLD_UPLOAD_BYTES - XCDE_WORLD_UPLOAD_GUARD)
 bool xcde_world_upload_active(void);
 
 // ---- loader.c
