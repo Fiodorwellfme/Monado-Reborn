@@ -9,10 +9,12 @@
 enum { XCDE_DRAW_DISTANCE_MIN_PERCENT = 50, XCDE_DRAW_DISTANCE_MAX_PERCENT = 1000 };
 
 static inline int xcde_environment_distance_parse(const char *text) {
+    // Not a number: the default. Out of range: the nearest limit, so a hand-edited 1200 means the maximum.
     char *end;
     long percent = strtol(text, &end, 10);
-    if (*end || percent < XCDE_DRAW_DISTANCE_MIN_PERCENT || percent > XCDE_DRAW_DISTANCE_MAX_PERCENT)
-        return 100;
+    if (end == text || *end) return 100;
+    if (percent < XCDE_DRAW_DISTANCE_MIN_PERCENT) return XCDE_DRAW_DISTANCE_MIN_PERCENT;
+    if (percent > XCDE_DRAW_DISTANCE_MAX_PERCENT) return XCDE_DRAW_DISTANCE_MAX_PERCENT;
     return (int)percent;
 }
 
@@ -38,7 +40,7 @@ static inline GraphicsOptions gfx_defaults(void) {
 static const char *const gfx_keys[GFX_COUNT] = {"shadows", "shadow_mask", "effects_resolution", "cloud_shadows", "ambient_occlusion",
     "reflections", "bloom", "godrays", "light_shafts", "motion_blur", "fur_blur", "texture_filtering", "shadow_map_resolution", "prop_lod", "actor_distance"};
 static const char *const gfx_labels[GFX_COUNT] = {"Shadows", "Shadow mask (restart)", "Effects resolution (restart)", "Cloud shadows", "Ambient occlusion",
-    "Screen-space reflections", "Bloom", "God rays", "Light shafts", "Motion blur", "Fur blur", "Texture filtering", "Shadow maps (restart)", "Tree / rock LOD (restart)", "NPC / Monster Draw Distance"};
+    "Screen-space reflections", "Bloom", "God rays", "Light shafts", "Motion blur", "Fur blur", "Texture filtering", "Shadow maps (restart)", "Tree / rock LOD (restart)", "Monster Draw Distance"};
 // Retired effects-resolution Full (2026-11-12): it set TransReduction=off, which the game never shipped. The
 // occlusion boxes then test a full-size depth whose only content is a 640x360 quarter: field objects popped in and
 // out on camera pans (prologue). Only Original remains; the slot stays so indices and live packing are unchanged.
@@ -144,7 +146,7 @@ void xcde_set_prop_lod_percent(int value);
 static const char *const gfx_labels_es[GFX_COUNT] = {"Sombras", "Máscara de sombras (al reiniciar)", "Resolución de efectos (al reiniciar)",
     "Sombras de nubes", "Oclusión ambiental", "Reflejos en pantalla", "Bloom", "Rayos de luz (god rays)", "Haces de luz",
     "Desenfoque de movimiento", "Desenfoque del pelo", "Filtrado de texturas", "Mapas de sombras (al reiniciar)",
-    "LOD de árboles / rocas (al reiniciar)", "Distancia de dibujado de PNJ y monstruos"};
+    "LOD de árboles / rocas (al reiniciar)", "Distancia de dibujado de monstruos"};
 static inline const char *gfx_label(int i, int en) { return en ? gfx_labels[i] : gfx_labels_es[i]; }
 static inline const char *gfx_display_lang(int i, int v, int en) {
     if (en) return gfx_display(i, v);
