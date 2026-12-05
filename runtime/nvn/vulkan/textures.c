@@ -645,9 +645,14 @@ static void create_image(NvnTexture *t, TexBackend *b, bool for_render) {
     else if (format_supports(vf, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     // [XCDE] raw surface loads/stores (SULD/SUST): added lazily via vk_tex_add_storage / storage_wanted so normal
     // 32-bit-per-channel colour targets keep hardware DCC compression. XCDE_EAGER_STORAGE=1 restores eager STORAGE_BIT.
+    // [XCDE] #359: XCDE_EAGER_STORAGE=2 also covers every other format with a raw view (10:10:10:2 G-buffer etc.) whose
+    // own format supports storage, so no SULD / SUST target is re-created mid-frame (T192).
     static int eager_storage = -1;
-    if (eager_storage < 0) { const char *e = getenv("XCDE_EAGER_STORAGE"); eager_storage = e && atoi(e) != 0; }
-    if (eager_storage && !depthfmt && storage_class(vf) && format_supports(vf, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
+    if (eager_storage < 0) { const char *e = getenv("XCDE_EAGER_STORAGE"); eager_storage = e ? atoi(e) : 0; }
+    if (eager_storage && !depthfmt && samples == 1 &&
+        (storage_class(vf) || (eager_storage >= 2 && storage_uint_format(vf) != VK_FORMAT_UNDEFINED &&
+                               format_supports(storage_uint_format(vf), VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))) &&
+        format_supports(vf, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
         usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     VkImageCreateFlags flags = 0;
     if (!depthfmt) flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;  // format views (NVN texture views, raw sRGB views)
