@@ -144,6 +144,8 @@ typedef struct {
     bool cheat_damage_dealt, cheat_damage_received, cheat_exp, cheat_ap, cheat_sp, cheat_gold, cheat_enemy_health;
     int cheat_damage_dealt_percent, cheat_damage_received_percent, cheat_exp_percent, cheat_ap_percent,
         cheat_sp_percent, cheat_gold_percent, cheat_enemy_health_percent;  // 100 = 1.00x (0..2000; enemy health 10..2000)
+    bool cheat_quest_material_drops;
+    int cheat_quest_material_drops_percent;  // 100..2000, increase only
     bool cheat_no_fall_damage;
     bool cheat_high_jump; // [XCDE] T276: 8x jump height through the native jump impulse (runtime/hle/cheats_combat.c)
     bool camera_follow_jump; // [XCDE] T276: the field camera rises with the controlled character's jump (runtime/hle/party.c)

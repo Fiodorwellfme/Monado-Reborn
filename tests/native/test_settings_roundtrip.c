@@ -218,5 +218,25 @@ int main(int argc, char **argv) {
         assert(settings_mod_priority("mod_z") == 0 && settings_mod_priority("mod_a") == 1);
         assert(settings_mod_priority("unlisted") > settings_mod_priority("mod_a"));
     }
+    // Quest drops alone must round-trip and mark unlocks Casual only at >1x.
+    g_settings = (Settings){0};
+    f = fopen(argv[1], "w"); assert(f);
+    fputs("cheat_quest_material_drops = 1\ncheat_quest_material_drops_percent = 500\n", f); fclose(f);
+    settings_load();
+    assert(g_cheats_reported == 1);
+    settings_save();
+    f = fopen(argv[1], "r"); assert(f);
+    memset(data, 0, sizeof data);
+    assert(fread(data, 1, sizeof data - 1, f)); fclose(f);
+    assert(strstr(data, "cheat_quest_material_drops = 1\n"));
+    assert(strstr(data, "cheat_quest_material_drops_percent = 500\n"));
+    f = fopen(argv[1], "w"); assert(f);
+    fputs("cheat_quest_material_drops = 1\ncheat_quest_material_drops_percent = 99\n", f); fclose(f);
+    settings_load();
+    assert(g_cheats_reported == 0);
+    f = fopen(argv[1], "w"); assert(f);
+    fputs("cheat_quest_material_drops = 0\ncheat_quest_material_drops_percent = 500\n", f); fclose(f);
+    settings_load();
+    assert(g_cheats_reported == 0);
     assert(!remove(argv[1])); puts("settings round-trip: stable GPU ID, policies, 1.5x, window size, unknown keys and default reset OK"); return 0;
 }

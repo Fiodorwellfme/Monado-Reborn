@@ -88,3 +88,81 @@ void xcde_cheats_gold(Cpu *c) {
     c->x[1] = xcde_cheat_scale(amount, percent, GOLD_CAP);
     if (ENV("XCDE_CHEAT_TRACE")) LOG("[cheats] gold %u -> %u\n", amount, (uint32_t)c->x[1]);
 }
+
+// The drop roll already resolved the current story's save at x19 - 0x41c0
+// and kept its root handle at [sp+8]. Read the item quest tables from
+// the same BDAT manager slots as f_700013d448..0x700013d46c, without caching pointers.
+static uint64_t quest_drop_table(uint64_t save, uint32_t slot) {
+    const uint64_t address = save + 0x1b0640 + 0xfd0 + 8ull * slot;
+    if (!range(address, 8)) return 0;
+    const uint64_t table = LD64(address);
+    return range(table, 0x18) ? table : 0;
+}
+
+void xcde_cheats_quest_material_roll(Cpu *c) {
+    // These are return PCs from the two rate getters in f_70000c8750.
+    const bool first = c->x[30] == 0x70000c87f0ull;
+    if (!first && c->x[30] != 0x70000c88e8ull) return;
+    const uint32_t rate = (uint8_t)c->x[0];
+    const uint32_t roll = (uint32_t)c->x[first ? 23 : 22];
+    if (rate == 0 || rate >= 100 || roll < rate || (c->x[25] & 1)) return;
+    // A native slot-1 miss guarantees slot 2. With room for only one material
+    // we cannot boost slot 1 without displacing that fallback.
+    if (first && (uint32_t)c->x[22] < 2) return;
+    const XcdeCheats options = xcde_cheats_snapshot();
+    const int percent = xcde_cheats_effective_percent(&options, XCDE_CHEAT_QUEST_MATERIAL_DROPS);
+    if (percent == 100) return;
+    const uint32_t boosted = (uint32_t)xcde_cheat_scale(rate, percent, 100);
+    if (roll >= boosted) return;
+
+    const uint64_t sp = c->sp;
+    enum { CONTEXT_BYTES = 0xe0 };
+    if ((sp & 15) || sp < GUEST_LO + CONTEXT_BYTES || !range(sp - CONTEXT_BYTES, CONTEXT_BYTES + 80)) return;
+    // Limit this to the three material-roll calls from enemy chest generation.
+    const uint64_t caller = LD64(sp + 72);
+    if (caller != 0x70000c959cull && caller != 0x70000c95c8ull && caller != 0x70000c9614ull) return;
+    const uint64_t root = LD64(sp + 8);
+    if (!range(root, 8) || c->x[19] < GUEST_LO + 0x41c0) return;
+    const uint64_t save = c->x[19] - 0x41c0;
+    const uint64_t drops = quest_drop_table(save, 0x175);
+    const uint64_t item_index = quest_drop_table(save, 0x1c6);  // qst_itemlist
+    const uint64_t item_quests = quest_drop_table(save, 0x1c7); // qst_itemlistQst
+    if (!drops || c->x[21] != drops || !item_index || !item_quests) return;
+
+    const Cpu saved = *c;
+    c->x[0] = drops;
+    c->x[1] = (uint16_t)c->x[20];
+    guest_call(c, first ? 0x70000cd410ull : 0x70000cd4c0ull);
+    const uint16_t item = (uint16_t)c->x[0];
+    bool needed = false;
+    if (item) {
+        // f_70000ffd20 is the game's own "still needed by a current quest?"
+        // check for field collectibles. It only uses these four fields of its
+        // context and doesn't retain it. Put the adapter above the guest
+        // callee's SP, not in global or host-thread-local memory.
+        const uint64_t scratch = sp - CONTEXT_BYTES;
+        const uint64_t context = scratch + 0x10;
+        uint8_t previous[CONTEXT_BYTES];
+        memcpy(previous, (const void *)(uintptr_t)scratch, sizeof previous);
+        ST64(scratch + 8, context);
+        ST64(context + 8, root);
+        ST64(context + 0xb8, item_index);
+        ST64(context + 0xc0, item_quests);
+        c->sp = scratch;
+        c->x[0] = scratch;
+        c->x[1] = item;
+        guest_call(c, 0x70000ffd20ull);
+        needed = (c->x[0] & 1) != 0;
+        memcpy((void *)(uintptr_t)scratch, previous, sizeof previous);
+    }
+    *c = saved;
+    if (needed) {
+        (void)subs32(c, roll, boosted);
+        // BIC leaves the successful slot-1 result unchanged, and the same
+        // bit then guarantees slot 2 just as the vanilla miss would have.
+        if (first) c->x[25] = 1;
+    }
+    if (item && getenv("XCDE_CHEAT_TRACE"))
+        LOG("[cheats] quest material %u slot %u roll %u rate %u -> %u (needed=%d)\n",
+            (unsigned)item, first ? 1u : 2u, roll, rate, needed ? boosted : rate, needed);
+}

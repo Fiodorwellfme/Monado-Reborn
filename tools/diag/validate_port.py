@@ -87,6 +87,7 @@ def main():
     extra_sources = {
         'test_settings_roundtrip': ['runtime/host/settings_ini.c', 'runtime/hle/cheats_options.c', 'runtime/hle/graphics.c', 'runtime/hle/foliage_distance.c',
                                     str(sdk / 'lib/libwinpthread.dll.a')],
+        'test_quest_material_drops': ['runtime/hle/cheats_rewards.c'],
         'test_output_scale': ['runtime/nvn/output_scale.c'],
         'test_log_timestamp': ['runtime/log.c'],
         'test_host_fma': ['-O1', '-fno-strict-aliasing'],  # [XCDE] FMA3 path vs the library fma
@@ -112,7 +113,7 @@ def main():
     strict_tests = {
         'test_cliff_batch', 'test_display_options', 'test_foliage_distance', 'test_gpu_probe', 'test_memory_policy',
         'test_graphics_options', 'test_port_core', 'test_render_policy', 'test_precompile_sig',
-        'test_settings_roundtrip', 'test_stick_click', 'test_tex_resize', 'test_title_exit_model', 'test_ui_scale',
+        'test_settings_roundtrip', 'test_quest_material_drops', 'test_stick_click', 'test_tex_resize', 'test_title_exit_model', 'test_ui_scale',
         'test_window_size',
     }
     standalone_tests = [

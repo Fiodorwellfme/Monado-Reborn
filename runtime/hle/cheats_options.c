@@ -6,10 +6,10 @@
 
 static pthread_mutex_t request_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int enemy_health_percent = 100;
-static XcdeCheats request = {.percent = {100, 100, 100, 100, 100, 100, 100}};
+static XcdeCheats request = {.percent = {100, 100, 100, 100, 100, 100, 100, 100}};
 
 void xcde_cheats_publish(const Settings *settings) {
-    XcdeCheats next = {.percent = {100, 100, 100, 100, 100, 100, 100}};
+    XcdeCheats next = {.percent = {100, 100, 100, 100, 100, 100, 100, 100}};
     if (settings) {
 #define COPY(kind, name) next.enabled[kind] = settings->cheat_##name; \
     next.percent[kind] = xcde_cheat_percent_bound(settings->cheat_##name##_percent, xcde_cheats_minimum_percent(kind));
@@ -20,6 +20,7 @@ void xcde_cheats_publish(const Settings *settings) {
         COPY(XCDE_CHEAT_SP, sp)
         COPY(XCDE_CHEAT_GOLD, gold)
         COPY(XCDE_CHEAT_ENEMY_HEALTH, enemy_health)
+        COPY(XCDE_CHEAT_QUEST_MATERIAL_DROPS, quest_material_drops)
 #undef COPY
         next.no_fall_damage = settings->cheat_no_fall_damage;
         next.high_jump = settings->cheat_high_jump;  // [XCDE] T276

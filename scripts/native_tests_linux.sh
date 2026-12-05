@@ -44,6 +44,7 @@ run_test test_output_scale -std=c11 -Wall -Wextra -Werror tests/native/test_outp
 run_test test_port_core -std=c11 -Wall -Wextra -Werror tests/native/test_port_core.c -lm
 run_test test_prop_lod -std=c11 -Wall -Wextra -Werror tests/native/test_prop_lod.c runtime/hle/graphics.c runtime/hle/foliage_distance.c -lm
 run_test test_render_policy -std=c11 -Wall -Wextra -Werror tests/native/test_render_policy.c
+run_test test_quest_material_drops -std=gnu11 -Wall -Wextra -Werror tests/native/test_quest_material_drops.c runtime/hle/cheats_rewards.c
 run_test test_upscaler_policy -std=c11 -Wall -Wextra -Werror tests/native/test_upscaler_policy.c
 run_test test_memory_policy -std=c11 -Wall -Wextra -Werror tests/native/test_memory_policy.c
 run_test test_settings_roundtrip -std=gnu11 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200112L tests/native/test_settings_roundtrip.c runtime/host/settings_ini.c runtime/hle/cheats_options.c runtime/hle/graphics.c runtime/hle/foliage_distance.c -lpthread -lm
