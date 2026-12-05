@@ -66,13 +66,14 @@ class Plan:
         """Locals at the top of the function, loaded from the Cpu."""
         return 'uint64_t ' + ', '.join(f'{name(r)} = {cpu(r)}' for r in self.regs) + ';' if self.regs else ''
 
-    def resolve(self, i, text):
+    def resolve(self, i, text, *, rewrite=True):
         """text of instruction i with its registers on the locals and its sync markers expanded."""
         def local(m):
             r = SP if m.group(0) == 'c->sp' else int(m.group(1))
             return name(r) if r in self.local else m.group(0)
 
-        text = REG.sub(local, text)
+        if rewrite:
+            text = REG.sub(local, text)
         spill = ''.join(f'{cpu(r)} = {name(r)}; ' for r in sorted(self.spill[i]))
         reload = ''.join(f' {name(r)} = {cpu(r)};' for r in self.regs)
         reload_call = ''.join(f' {name(r)} = {cpu(r)};' for r in self.regs if r not in self.kept)

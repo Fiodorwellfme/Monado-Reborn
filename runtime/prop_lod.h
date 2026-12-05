@@ -55,6 +55,29 @@ static inline int pl_model(const uint8_t *p,size_t size,const PropLodLayout *h,u
     }
     return 1;
 }
+/* These grass models have their own final cutoff in the decoded prop stream. */
+static inline int prop_lod_grass_entry(const uint8_t *p, size_t size, size_t field,
+                                      unsigned group_index, const char *material) {
+    PropLodLayout h;
+    if (!prop_lod_layout(p, size, &h) || group_index >= h.pc) return 0;
+    const uint8_t *group = p + h.props + group_index * 8;
+    uint32_t first = pl_u32(group);
+    if (pl_u32(group + 4) != 1 || first >= h.lc || field != h.entries + first * 12 + 4)
+        return 0;
+    uint32_t model = pl_u32(p + field + 4);
+    if (model >= h.nm) return 0;
+    const uint8_t *record = p + h.models + model * 68;
+    uint64_t geometry = h.model_base + (uint64_t)pl_u32(record);
+    if (pl_u32(record + 4) != 1 || !pl_span(h.material_base, geometry, 1, 48)) return 0;
+    uint16_t index;
+    memcpy(&index, p + geometry + 14, sizeof index);
+    if (index >= h.nmat) return 0;
+    uint64_t name = h.material_base + (uint64_t)pl_u32(p + h.materials + index * 116);
+    size_t length = strlen(material) + 1;
+    return pl_span(h.lod, name, 1, length) && !memcmp(p + name, material, length);
+}
+
+
 static inline unsigned prop_lod_adjust(uint8_t *p,size_t size,float scale) {
     if(scale==1 || !isfinite(scale) || scale<.5f || scale>2)return 0;
     PropLodLayout h;if(!prop_lod_layout(p,size,&h))return 0;

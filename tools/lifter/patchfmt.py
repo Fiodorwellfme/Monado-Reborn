@@ -28,6 +28,39 @@ class Patch:
         return self.emit(gen, addr)
 
 
+class LocalOpPatch(Patch):
+    """Plain instruction replacement with no hidden access to guest registers.
+
+    General registers must use the same direct field syntax as lifted C.
+    """
+
+
+class SyncedOpPatch(Patch):
+    """An original instruction with a Cpu helper at a register synchronization point.
+
+    A helper with a target returns whether to jump there after the original
+    instruction and the helper have both run.
+    """
+
+    def __init__(self, expected, helper, req, note='', *, target=None, condition=None):
+        def emit(gen, addr):
+            if target is None:
+                return f'extern void {helper}(Cpu *); {helper}(c);'
+            return f'extern _Bool {helper}(Cpu *); _Bool take_patch_branch = {helper}(c);'
+
+        super().__init__(expected, emit, req, note)
+        self.target = target
+        self.condition = condition
+
+
+class CallPatch(Patch):
+    """Replacement for a returning BL that reads and writes registers through Cpu.
+
+    The generated code must fall through to the next guest instruction.
+    It cannot access generated locals or transfer control directly.
+    """
+
+
 class JumpTable:
     """A verified byte-offset switch whose cases may cross lifted function boundaries."""
 

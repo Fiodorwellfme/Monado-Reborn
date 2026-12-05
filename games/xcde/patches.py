@@ -3,7 +3,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools", "lifter"))
-from patchfmt import JumpTable, Patch  # noqa: E402,F401
+from patchfmt import CallPatch, JumpTable, LocalOpPatch, Patch, SyncedOpPatch  # noqa: E402,F401
 
 
 def _hook_then_original(fn):
@@ -174,6 +174,28 @@ for _site in (0x7000655e80, 0x7000655f8c):
     PATCHES[_site] = Patch(0xbd400908, _foliage_radius, 'T-FOLIAGE-DISTANCE',
                           'ldr s8, [x8, #8] - extend MPF CPU patch-selection radius')
 
+# MPF authored placements do their own admission and fade before building
+# the per-mesh instance streams. The broad test adds a node bounding radius to
+# the authored distance. Extend the authored portion of that sum.
+def _foliage_placement_radius(site, bounds):
+    def emit(gen, addr):
+        ins = gen.lift(addr)
+        if ins.kind != 'op':
+            raise ValueError(f'{addr:#x}: foliage placement hook needs a plain instruction')
+        reg = 0 if bounds else 1
+        return (ins.code + ' { extern uint32_t xcde_foliage_placement_radius(uint32_t, uint32_t, unsigned); '
+                f'c->v[{reg}] = xcde_foliage_placement_radius((uint32_t)c->v[{reg}], '
+                f'{"(uint32_t)c->v[8]" if bounds else "0"}, {site}); }}')
+    return emit
+
+
+for _site in (0x700065b620, 0x700065b820):
+    PATCHES[_site] = LocalOpPatch(0x1e282800, _foliage_placement_radius(0, True), 'T-FOLIAGE-PLACEMENT-DISTANCE',
+                          'fadd s0, s0, s8 - extend authored distance in the placement bounds test')
+for _site in (0x700065b950, 0x700065bd4c):
+    PATCHES[_site] = LocalOpPatch(0xbd400741, _foliage_placement_radius(1, False), 'T-FOLIAGE-PLACEMENT-DISTANCE',
+                          'ldr s1, [x26, #4] - extend MPF placement cutoff and fade')
+
 # The type-3 default selector discards that input and loads a fixed 50-unit
 # radius for its 5-unit cells. Scale AFTER this replacement as well; otherwise
 # increasing the upstream radius leaves this grass edge unchanged. The original
@@ -210,11 +232,8 @@ PATCHES[0x700067eae4] = Patch(0x9401693b, _foliage_live_materials, 'T-FOLIAGE-LI
                           'bl f_70006d8fd0 - request normal material upload after live change')
 
 
-# T-FOLIAGE-STREAMING: high presets exhausted the authored 3.5 MiB patch pool.
-# Provision the complete contiguous native allocation for 3x coverage (9x the
-# authored area) with 24x pool capacity and a 2x bitmap for dense zones. Keep the
-# bitmap, free-list pool, metadata and scratch/table offsets coherent; no live
-# pool is resized, reset or freed outside the guest's normal lifetime.
+# T-FOLIAGE-STREAMING: keep the bitmap, patch pool, placement lists and
+# scratch offsets coherent for all presets. The pool keeps its native lifetime.
 def _foliage_pool(reg, part, base=False):
     def emit(gen, addr):
         ins = gen.lift(addr)
@@ -247,6 +266,108 @@ PATCHES[0x7000687520] = Patch(0x97fdbb78, _foliage_allocate, 'T-FOLIAGE-STREAMIN
                            'allocate MPF scratch/pool outside the fixed map heap')
 PATCHES[0x7000687714] = Patch(0x97fdbb2b, _foliage_release, 'T-FOLIAGE-STREAMING',
                            'release MPF private storage on native destruction')
+
+
+# The shared world instance upload buffer alternates between two banks.
+# Dense foliage at the extended presets needs larger banks.
+def _world_instance_buffer_size(gen, addr):
+    ins = gen.lift(addr)
+    if ins.kind != 'op':
+        raise ValueError('world instance buffer hook requires a plain load')
+    return ins.code + ' c->x[1] = 0x1000000u;'
+
+
+PATCHES[0x700068b734] = LocalOpPatch(0xb9400101, _world_instance_buffer_size, 'T-FOLIAGE-STREAMING',
+                          'load world instance buffer capacity (two 8 MiB banks)')
+
+
+def _world_instance_buffer_init(gen, addr):
+    ins = gen.lift(addr)
+    if ins.kind != 'op':
+        raise ValueError('world instance buffer init requires its plain prologue')
+    return ('{ extern _Bool xcde_world_upload_init(uint64_t owner); '
+            'if (c->x[30] == 0x700068b740ull && xcde_world_upload_init(c->x[0])) return; } ' + ins.code)
+
+
+def _world_instance_buffer_release(gen, addr):
+    ins = gen.lift(addr)
+    if ins.kind != 'op':
+        raise ValueError('world instance buffer release requires its plain prologue')
+    return ('{ extern _Bool xcde_world_upload_release(uint64_t owner); '
+            'if (xcde_world_upload_release(c->x[0])) return; } ' + ins.code)
+
+
+PATCHES[0x7000616a90] = Patch(0xf81d0ff5, _world_instance_buffer_init, 'T-FOLIAGE-STREAMING',
+                          'allocate the world instance banks in reserved GPU-visible memory')
+for _site in (0x7000616a70, 0x7000616a80):
+    PATCHES[_site] = Patch(0x91006000, _world_instance_buffer_release, 'T-FOLIAGE-STREAMING',
+                           'release the owner of the reserved world instance banks')
+
+
+def _world_instance_bank_usage(gen, addr):
+    ins = gen.lift(addr)
+    if ins.kind != 'op':
+        raise ValueError('world instance bank trace requires a plain load')
+    return (ins.code + ' { extern void xcde_foliage_trace_upload(uint64_t buffer); '
+            'xcde_foliage_trace_upload(c->x[0]); }')
+
+
+PATCHES[0x7000616b10] = LocalOpPatch(0x29412408, _world_instance_bank_usage, 'T-FOLIAGE-STREAMING',
+                                 'watch world instance bank usage before cache flush (grass step-down)')
+
+
+# Native per-draw counts are 16-bit. The upload cursor covers every group,
+# so use the full accumulated count or byte size from the layout loop.
+def _world_instance_cursor(expression, preserve=False):
+    def emit(gen, addr):
+        ins = gen.lift(addr)
+        if ins.kind != 'op':
+            raise ValueError(f'{addr:#x}: instance cursor hook requires a plain instruction')
+        return (ins.code + ' ' if preserve else '') + expression
+    return emit
+
+
+for _site, _word, _code, _preserve in (
+    # Unsplit 56-byte stream. Save the two full counts before they are reused.
+    (0x700065d54c, 0x7900010a, 'c->x[12] = (uint32_t)(c->x[10] + c->x[9]);', True),
+    (0x700065d580, 0x1b082928, 'c->x[8] = (uint32_t)(c->x[12] * 56 + c->x[10]);', False),
+    # Split 56-byte stream. Its loop leaves the byte total in w17.
+    (0x700065da3c, 0x1b092908, 'c->x[8] = (uint32_t)(c->x[17] + c->x[10]);', False),
+    # Unsplit 24-byte billboard stream. Preserve both counts before reuse.
+    (0x700065e164, 0x7900014c, 'c->x[13] = (uint32_t)(c->x[12] + c->x[11]);', True),
+    (0x700065e1a0, 0x1b0a2128, 'c->x[8] = (uint32_t)(c->x[8] + c->x[13] * 24);', False),
+    # Both split billboard streams already compute the byte total.
+    (0x700065e2cc, 0x1b0a2128, 'c->x[8] = (uint32_t)(c->x[8] + c->x[16]);', False),
+    (0x700065e690, 0x1b0a2128, 'c->x[8] = (uint32_t)(c->x[8] + c->x[17]);', False),
+    # The other 56-byte writer joins both paths with the byte total in w10.
+    (0x700065ecd4, 0x79004eb3, 'c->x[10] = (uint32_t)(c->x[9] - c->x[20]);', True),
+    (0x700065edd8, 0x321d0bea, '(void)c;', False),
+    (0x700065ede0, 0x1b0a2128, 'c->x[8] = (uint32_t)(c->x[8] + c->x[10]);', False),
+):
+    PATCHES[_site] = LocalOpPatch(_word, _world_instance_cursor(_code, _preserve), 'T-FOLIAGE-STREAMING',
+                                  'advance the instance upload cursor by the full byte count')
+
+
+# Scale the live uses of FLD_maplist monster thresholds. The second consumer
+# stores horizontal values already squared. Keep the native vertical test.
+def _enemy_map_radius(reg, site):
+    def emit(gen, addr):
+        ins = gen.lift(addr)
+        if ins.kind != 'op':
+            raise ValueError(f'{addr:#x}: monster radius hook requires a plain instruction')
+        return (ins.code + ' { extern uint32_t xcde_live_enemy_radius(uint32_t bits, unsigned site); '
+                f'c->v[{reg}] = xcde_live_enemy_radius((uint32_t)c->v[{reg}], {site}); }}')
+    return emit
+
+
+for _site, _word, _reg, _field in (
+    (0x70000ff670, 0xbd40caa0, 0, 0),
+    (0x70000ff028, 0xbd40ce82, 2, 1),
+    (0x7000134a84, 0xbd40b800, 0, 2),
+    (0x7000134a64, 0xbd40bc01, 1, 3),
+):
+    PATCHES[_site] = LocalOpPatch(_word, _enemy_map_radius(_reg, _field), 'T-ENEMY-DISTANCE',
+                                  'scale the native live monster radius with the separate actor preset')
 
 
 # [XCDE] Follower footsteps above 30 FPS: keep the normal marker eligibility
@@ -363,6 +484,34 @@ def _prop_lod_prepare(gen,addr):
 PATCHES[0x700067b77c]=Patch(0xb9403908,_prop_lod_prepare,'T-PROP-LOD','ldr w8,[x8,#0x38] - guarded prop stream preparation')
 
 
+def _live_prop_lod(owner, entry, output, remaining):
+    def emit(gen, addr):
+        ins = gen.lift(addr)
+        if ins.kind != 'op':
+            raise ValueError(f'{addr:#x}: prop LOD hook needs a plain load')
+        return (ins.code + ' { extern uint32_t xcde_live_prop_lod(uint64_t, uint64_t, uint32_t, uint32_t); '
+                f'c->v[{output}] = xcde_live_prop_lod(c->x[{owner}], c->x[{entry}] - 4, '
+                f'{remaining}, (uint32_t)c->v[{output}]); }}')
+    return emit
+
+
+def _live_prop_group_cull(gen, addr):
+    ins = gen.lift(addr)
+    if ins.kind != 'op':
+        raise ValueError(f'{addr:#x}: prop group cull hook needs a plain load')
+    return (ins.code + ' { extern uint32_t xcde_live_prop_cull_radius_squared(uint32_t); '
+            'c->v[1] = xcde_live_prop_cull_radius_squared((uint32_t)c->v[1]); }')
+
+
+PATCHES[0x70006d4ab4] = LocalOpPatch(0xbd401021, _live_prop_group_cull,
+                             'T-PROP-LOD-LIVE', 'load squared prop group cull radius')
+PATCHES[0x70006d4c74] = LocalOpPatch(0xbc5fc308, _live_prop_lod(20, 24, 8, '(uint32_t)(c->x[10] - c->x[23])'),
+                             'T-PROP-LOD-LIVE', 'load prop selection threshold')
+PATCHES[0x70006d5dc8] = LocalOpPatch(0xbc5fc260, _live_prop_lod(21, 19, 0, '(uint32_t)c->x[24]'),
+                             'T-PROP-LOD-LIVE', 'load grouped prop threshold')
+PATCHES[0x70006d6f58] = LocalOpPatch(0xbc5fc161, _live_prop_lod(20, 11, 1, '(uint32_t)(c->x[10] - c->x[12])'),
+                             'T-PROP-LOD-LIVE', 'load alternate prop selection threshold')
+
 # Undo the prior frame's overlay even when the working configuration is reused.
 def _graphics_begin(gen, addr):
     ins=gen.lift(addr)
@@ -420,6 +569,64 @@ def _native_call(gen, addr, target):
         raise ValueError(f'{addr:#x}: hook requires its checked native call to {target:#x}')
     return (f'extern void f_{target:x}(Cpu *c); '
             f'c->x[30] = 0x{addr + 4:x}ull; f_{target:x}(c); ')
+
+
+def _foliage_sphere_test(gen, addr):
+    native = _native_call(gen, addr, 0x70006f5460)
+    return ('{ extern _Bool xcde_foliage_sphere_visible(uint64_t planes, uint64_t position, uint32_t radius); '
+            '\n#ifdef MONADO_FAST_FP\n'
+            f'c->x[30] = 0x{addr + 4:x}ull; '
+            'c->x[0] = xcde_foliage_sphere_visible(c->x[0], c->x[1], (uint32_t)c->v[0]);\n'
+            '#else\n' + native + '\n#endif\n}')
+
+
+for _site, _word in (
+    (0x700065b478, 0x940267fa),
+    (0x700065b6dc, 0x94026761),
+    (0x700065b8dc, 0x940266e1),
+    (0x700065ba58, 0x94026682),
+    (0x700065be14, 0x94026593),
+):
+    PATCHES[_site] = CallPatch(_word, _foliage_sphere_test, 'T-FOLIAGE-CPU',
+                           'run the native five-plane foliage sphere comparison in host code')
+
+
+def _foliage_static_rotation(target, component):
+    def emit(gen, addr):
+        native = _native_call(gen, addr, target)
+        return ('{ \n#if defined(MONADO_FAST_FP) && defined(__x86_64__)\n'
+                f'extern void f_{target:x}(Cpu *c); '
+                'extern void xcde_foliage_static_rotation(Cpu *, void (*)(Cpu *), unsigned); '
+                f'c->x[30] = 0x{addr + 4:x}ull; '
+                f'xcde_foliage_static_rotation(c, f_{target:x}, {component});\n'
+                '#else\n' + native + '\n#endif\n}')
+    return emit
+
+
+for _site, _word, _target, _component in (
+    (0x700065ef04, 0x94095f55, 0x70008b6c58, 0),
+    (0x700065ef0c, 0x94095f57, 0x70008b6c68, 1),
+    (0x700065f144, 0x94095ec5, 0x70008b6c58, 0),
+    (0x700065f150, 0x94095ec6, 0x70008b6c68, 1),
+    (0x700065f3bc, 0x94095e27, 0x70008b6c58, 2),
+    (0x700065f3c4, 0x94095e29, 0x70008b6c68, 3),
+    (0x700065f7e0, 0x94095d1e, 0x70008b6c58, 2),
+    (0x700065f7ec, 0x94095d1f, 0x70008b6c68, 3),
+    (0x700065fa88, 0x94095c74, 0x70008b6c58, 2),
+    (0x700065fa94, 0x94095c75, 0x70008b6c68, 3),
+    (0x700065fd04, 0x94095bd5, 0x70008b6c58, 2),
+    (0x700065fd0c, 0x94095bd7, 0x70008b6c68, 3),
+    (0x700065ff60, 0x94095b3e, 0x70008b6c58, 2),
+    (0x700065ff6c, 0x94095b3f, 0x70008b6c68, 3),
+    (0x70006601dc, 0x94095a9f, 0x70008b6c58, 2),
+    (0x70006601e4, 0x94095aa1, 0x70008b6c68, 3),
+    (0x7000660614, 0x94095991, 0x70008b6c58, 2),
+    (0x7000660620, 0x94095992, 0x70008b6c68, 3),
+    (0x70006608e0, 0x940958de, 0x70008b6c58, 2),
+    (0x70006608ec, 0x940958df, 0x70008b6c68, 3),
+):
+    PATCHES[_site] = CallPatch(_word, _foliage_static_rotation(_target, _component),
+                               'T-FOLIAGE-CPU', 'reuse the guest-computed static rotation component')
 
 
 def _prefix(helper, returns=False):
@@ -1312,3 +1519,23 @@ PATCHES[0x700077d710] = Patch(
     lambda gen, addr: '{ extern void xcde_anim_eval_quat(Cpu *c); xcde_anim_eval_quat(c); return; }',
     'PERF', 'native cubic quat keyframe eval + normalize (f_700077d710)',
 )
+
+
+# The fully visible forward cell can replay packed output at the native loop
+# boundary. The original loop remains the fallback for every other cell.
+_CELL_BULK_FAST_FP = 'defined(MONADO_FAST_FP) && defined(__x86_64__)'
+PATCHES[0x7000660194] = SyncedOpPatch(
+    0xb9400168, 'xcde_foliage_block_verify_begin', 'T-FOLIAGE-CPU',
+    'observe or replay primary block', target=0x7000660a7c, condition=_CELL_BULK_FAST_FP)
+PATCHES[0x7000660a7c] = SyncedOpPatch(
+    0xf9400d6b, 'xcde_foliage_block_verify_end', 'T-FOLIAGE-CPU',
+    'observe native primary block output', condition=_CELL_BULK_FAST_FP)
+PATCHES[0x70006601d0] = SyncedOpPatch(
+    0xbd00d3e0, 'xcde_foliage_cell_bulk', 'T-FOLIAGE-CPU', 'reuse packed cell output',
+    target=0x7000660a68, condition=_CELL_BULK_FAST_FP)
+PATCHES[0x7000660a68] = SyncedOpPatch(
+    0xa94027e8, 'xcde_foliage_cell_bulk_record', 'T-FOLIAGE-CPU', 'record completed cell',
+    condition=_CELL_BULK_FAST_FP)
+PATCHES[0x7000660a98] = SyncedOpPatch(
+    0x910e43ff, 'xcde_foliage_cell_bulk_end', 'T-FOLIAGE-CPU', 'record cache counters',
+    condition=_CELL_BULK_FAST_FP)

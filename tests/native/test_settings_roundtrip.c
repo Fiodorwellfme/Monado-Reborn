@@ -55,20 +55,24 @@ int main(int argc, char **argv) {
     assert(!settings_mod_enabled("icons_xbox") && !settings_mod_enabled("icons_playstation"));
     assert(g_settings.audio_channels == AUDIO_OUT_SURROUND_51);
     assert(g_settings.grass_lod == GRASS_ULTRA);
-    // [XCDE] GitHub #171: the enlarged MPF block supports Ultra (3x), legacy
-    // `extreme` / index 5 maps to Ultra (3x), and the diagnostic override caps at 3x.
+    // Legacy Extreme still loads as Ultra. Extended presets round-trip by name.
     assert(grass_lod_parse("ultra") == GRASS_ULTRA);
     assert(grass_lod_parse("extreme") == GRASS_ULTRA);
     assert(grass_lod_valid(4) == GRASS_ULTRA && grass_lod_valid(5) == GRASS_ULTRA);
-    assert(grass_lod_valid(-1) == GRASS_DEFAULT && grass_lod_valid(6) == GRASS_DEFAULT);
+    assert(grass_lod_valid(-1) == GRASS_DEFAULT && grass_lod_valid(GRASS_PRESET_COUNT) == GRASS_DEFAULT);
     assert(grass_lod_scale(GRASS_ULTRA) == 3.f);
+    for (int preset = GRASS_4X; preset < GRASS_PRESET_COUNT; ++preset)
+        if (!grass_lod_retired(preset)) assert(grass_lod_parse(grass_lod_ini[preset]) == preset);
+    assert(grass_lod_scale(GRASS_RETIRED_20X) == 10.f);
+    assert(grass_lod_parse("20x") == GRASS_10X);  // retired: an old ini's 20x loads as 10x
+    assert(grass_lod_retired(GRASS_RETIRED_20X) && grass_lod_retired(GRASS_RETIRED_EXTREME) && !grass_lod_retired(GRASS_10X));
 #ifdef _WIN32
     assert(!_putenv_s("XCDE_GRASS_DISTANCE", "5"));
 #else
     assert(!setenv("XCDE_GRASS_DISTANCE", "5", 1));
 #endif
     xcde_foliage_configure(GRASS_ULTRA);
-    assert(xcde_foliage_requested_scale() == 3.f);
+    assert(xcde_foliage_requested_scale() == 5.f);
 #ifdef _WIN32
     assert(!_putenv_s("XCDE_GRASS_DISTANCE", ""));
 #else
@@ -98,6 +102,8 @@ int main(int argc, char **argv) {
     xcde_quality_apply(&g_settings,QUALITY_POTATO); g_settings.effects_off=EFFECT_SSR;
     g_settings.cheat_sp = true; g_settings.cheat_sp_percent = 2500;  // [XCDE] out of range: saved as 1x
     g_settings.cheat_no_fall_damage = true;
+    g_settings.environment_draw_distance = 530;
+    xcde_set_prop_lod_percent(530);
     g_settings.stick_deadzone = 0; settings_save();
     g_settings.gpu_uuid[0] = 0; g_settings.gpu_index = -1; g_settings.fps_overlay_style = FPS_OVERLAY_DETAILED;
     g_settings.cheat_damage_dealt = false; g_settings.cheat_damage_dealt_percent = 100; g_settings.cheat_enemy_health = false;
@@ -105,6 +111,7 @@ int main(int argc, char **argv) {
     g_settings.cheat_high_jump = false; g_settings.camera_follow_jump = false; settings_load();
     assert(g_settings.fps_overlay_style == FPS_OVERLAY_SIMPLE);  // [XCDE] GitHub #39
     assert(g_settings.gpu_uuid[0] && g_settings.gpu_index == 1 && g_settings.stick_deadzone == 0);
+    assert(xcde_prop_lod_percent() == 530);
     assert(g_settings.grass_lod == GRASS_LOW);  // [XCDE] Potato sets Low grass
     assert(g_settings.vulkan_api == 12 && !g_settings.fps_overlay && !g_settings.upscaler_auto);
     assert(g_settings.quality_preset==QUALITY_POTATO && g_settings.gpu_performance && g_settings.taa_off);

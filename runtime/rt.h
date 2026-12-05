@@ -16,6 +16,11 @@
 // guest lives in a 12.5 GB window at 0x70_0000_0000 claimed at startup (see main.c).
 #define GUEST_LO     0x7000000000ull
 #define GUEST_HI     0x7320000000ull
+// Host-owned foliage slots are reserved after the guest's advertised range.
+#define FOLIAGE_ARENA_BASE GUEST_HI
+#define FOLIAGE_ARENA_STRIDE 0x80000000ull
+#define FOLIAGE_ARENA_SLOTS 8
+#define GUEST_RESERVE_HI (FOLIAGE_ARENA_BASE + FOLIAGE_ARENA_STRIDE * FOLIAGE_ARENA_SLOTS)
 #define MAIN_BASE    0x7000000000ull
 #define SDK_BASE     0x7004000000ull
 #define HLE_BASE     0x7080000000ull   // fake addresses for host-implemented functions
@@ -27,7 +32,24 @@
 #define ALIAS_BASE   0x7100000000ull   // alias region (svcMapMemory targets)
 #define ALIAS_SIZE   0x0100000000ull
 #define HEAP_BASE    0x7240000000ull
-#define HEAP_MAX     0x00D0000000ull   // 3.25 GB
+#define GAME_HEAP_MAX 0x00D0000000ull  // maximum reported to SetHeapSize/GetInfo callers
+// Linux imports the host backing as one GPU-visible buffer.
+#if defined(__linux__)
+#define HEAP_MAX     (GAME_HEAP_MAX + (64ull << 20))
+#define XCDE_WORLD_UPLOAD_BYTES (96ull << 20)
+#else
+#define HEAP_MAX     GAME_HEAP_MAX
+#define XCDE_WORLD_UPLOAD_BYTES (56ull << 20)
+#endif
+
+// CPU-write snapshots occupy the top of the GPU-visible guest heap.
+#define GPU_SNAPSHOT_BYTES (48ull << 20)
+#define XCDE_WORLD_UPLOAD_OFFSET (HEAP_MAX - GPU_SNAPSHOT_BYTES - XCDE_WORLD_UPLOAD_BYTES)
+// The game's writers never check bank capacity. The banks get the region less this guard, so a group that
+// still runs past the end of bank B lands in unused memory, not in the snapshots above it.
+#define XCDE_WORLD_UPLOAD_GUARD (4ull << 20)
+#define XCDE_WORLD_UPLOAD_BANKS (XCDE_WORLD_UPLOAD_BYTES - XCDE_WORLD_UPLOAD_GUARD)
+bool xcde_world_upload_active(void);
 
 // ---- loader.c
 typedef struct Module {

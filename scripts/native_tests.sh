@@ -47,9 +47,9 @@ build/test/test_fps_limiter.exe
 # [XCDE] T277: GitHub #218 - a non-ASCII folder through the UTF-8 path wrappers (utf8_path.h).
 $Z -std=c11 -Wall -Wextra -Werror -o build/test/test_utf8_paths.exe tests/native/test_utf8_paths.c
 build/test/test_utf8_paths.exe build/test
-$Z -std=c11 -O1 -w -Iruntime -o build/test/test_graphics_options.exe tests/native/test_graphics_options.c runtime/hle/graphics.c  # [XCDE]
+$Z -std=c11 -O1 -w -Iruntime -o build/test/test_graphics_options.exe tests/native/test_graphics_options.c runtime/hle/graphics.c runtime/hle/foliage_distance.c  # [XCDE]
 build/test/test_graphics_options.exe
-$Z -std=c11 -O1 -w -Iruntime -o build/test/test_prop_lod.exe tests/native/test_prop_lod.c runtime/hle/graphics.c
+$Z -std=c11 -O1 -w -Iruntime -o build/test/test_prop_lod.exe tests/native/test_prop_lod.c runtime/hle/graphics.c runtime/hle/foliage_distance.c
 build/test/test_prop_lod.exe
 $Z -std=c11 -Wall -Wextra -Werror -o build/test/test_display_options.exe tests/native/test_display_options.c
 build/test/test_display_options.exe

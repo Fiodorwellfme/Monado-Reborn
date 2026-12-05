@@ -29,6 +29,7 @@
 #include "shaders.h"
 #include "vk.h"
 #include "vkq.h"  // [XCDE] T-LINUX-THREE: ordered recording worker
+#include "../../hle/foliage_distance.h"
 #include "cliff_batch.h"  // [XCDE] T-CLIFF-BATCH
 #include "batch_census.h"  // [XCDE] XCDE_BATCH_CENSUS=1
 #include "draw_cull.h"
@@ -1821,6 +1822,7 @@ void vk_prof_frame(uint64_t frame, uint64_t present_ns) {
 }
 
 const char *renderer_stats(void) {
+    xcde_foliage_cpu_report(renderer_present_count());
     if (cliff_batch_groups) {  // [XCDE] T-CLIFF-BATCH
         LOG("[cliff-batch] %llu logical draws in %llu instanced draws\n",
             (unsigned long long)(cliff_batch_groups + cliff_batch_saved), (unsigned long long)cliff_batch_groups);
@@ -7852,7 +7854,7 @@ static bool gmem_import(uint64_t size) {
     return true;
 }
 
-#define CW_SLACK (48ull << 20)  // (the top of the heap import, past the game's heap: 3 frames x 16 MB of snapshots)
+#define CW_SLACK GPU_SNAPSHOT_BYTES  // (the top of the heap import, past the game's heap: 3 frames x 16 MB of snapshots)
 static uint64_t gmem_tried;  // heap size the import was last attempted for (gmem_info imports / re-imports)
 
 static VkDescriptorBufferInfo gmem_info(void) {
@@ -7864,6 +7866,10 @@ static VkDescriptorBufferInfo gmem_info(void) {
     // [XCDE] Reserve CW_SLACK above the guest heap so hoisted GPU skinning writers (gw_draw) have a snapshot area
     // on host-pointer import platforms (Windows), matching Linux dma-buf (which imports the full HEAP_MAX).
     if (base_want && base_want <= HEAP_MAX - CW_SLACK) want = base_want + CW_SLACK;
+    // The world instance banks (runtime/hle/foliage_pool.c) sit just below the snapshots, from the first map load
+    // on. Import up to HEAP_MAX from the start whenever they fit, so the snapshot area never moves onto them: a
+    // later grow would leave in-flight snapshot thirds and kept gw windows inside the banks.
+    if (base_want && base_want <= XCDE_WORLD_UPLOAD_OFFSET) want = HEAP_MAX;
     if (!off && want > gmem_size) {
         if (want > base_want) plat_commit(HEAP_BASE + base_want, want - base_want);
         if (!gmem_import(want)) {
@@ -16280,6 +16286,20 @@ static uint32_t nvn_attrib_byte_width(uint32_t fmt) {
     default: return 0;
     }
 }
+static bool foliage_draw_program(void) {
+    if (!st.program) return false;
+    switch (st.program->stages[0].code_hash) {
+    case UINT64_C(0x3999c9b97be1b9bd):
+    case UINT64_C(0x28a1f7dce965ef1e):
+    case UINT64_C(0x2958029a97d16d30):
+    case UINT64_C(0xcd7868e8522b06e2):
+    case UINT64_C(0x7e26da1c71769b93):
+        return true;
+    default:
+        return false;
+    }
+}
+
 static VkCliffBatch cliff_batch_try(CmdRec *r, Prog *pr) {
     VkCliffBatch none = {.draws = 1};
     static int on = -1;
@@ -16323,7 +16343,19 @@ static VkCliffBatch cliff_batch_try(CmdRec *r, Prog *pr) {
         XfbShadow *sh = xsh_find(first.addr, first.size);
         if (sh && first.size > sh->base + sh->size - first.addr) first.size = sh->base + sh->size - first.addr;
     }
-    VkCliffBatch batch = vk_inst_batch_scan(r, first, st.stream, (uint32_t)st.nstream, inst_stream, 512);
+    VkCliffRange bindings[16];
+    static int foliage_batching = -1;
+    if (foliage_batching < 0) {
+        const char *setting = getenv("XCDE_FOLIAGE_BATCH");
+        foliage_batching = !setting || strcmp(setting, "0") != 0;
+    }
+    bool foliage = foliage_batching && foliage_draw_program();
+    if (foliage)
+        for (int i = 0; i < st.nstream; ++i)
+            bindings[i] = (VkCliffRange){st.vbuf[i].addr, st.vbuf[i].size};
+    VkCliffBatch batch = vk_inst_batch_scan_state(r, first, st.stream, (uint32_t)st.nstream,
+                                                inst_stream, 512, foliage ? bindings : NULL,
+                                                foliage ? (uint64_t)(uintptr_t)st.program : 0);
     if (batch.draws < 2) return none;
     // Live feedback reads stay per-draw. Only the already resolved, visibility-
     // scoped colour snapshot can remain constant across a group.
@@ -16957,8 +16989,12 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         case CMD_DISPATCH: flush_pending_clear(); dispatch_compute((uint32_t)r->x[0], (uint32_t)r->x[1], (uint32_t)r->x[2]); break;
         case CMD_DRAW_ARRAYS: draw(r, false); split_submit(); break;
-        case CMD_DRAW_ELEMENTS:
+        case CMD_DRAW_ELEMENTS: {
+            static int foliage_profile = -1;  // (XCDE_FOLIAGE_CPU_PROFILE: read once, not per draw)
+            if (foliage_profile < 0) foliage_profile = xcde_foliage_cpu_profile_enabled();
+            uint64_t foliage_start = foliage_profile && foliage_draw_program() ? xcde_foliage_cpu_stamp() : 0;
             draw(r, true);
+            if (foliage_start) xcde_foliage_cpu_elapsed(FOLIAGE_CPU_VULKAN, foliage_start);
             if (cliff_batch_pending.draws > 1) {  // [XCDE] T-CLIFF-BATCH: the group's commands were executed as one draw
                 uint32_t saved = cliff_batch_pending.draws - 1;
                 st.vbuf[cliff_batch_pending.inst_stream] = (Range){cliff_batch_pending.last.addr, cliff_batch_pending.last.size};
@@ -16985,6 +17021,7 @@ static void exec_list(uint64_t handle, int depth) {
             }
             split_submit();
             break;
+        }
         case CMD_UPDATE_UNIFORM_BUFFER:
             watch_mem_note("inline uniform update", r->x[0] + r->x[2], r->x[3]);
             cw_ndone = 0;  // (T-SKIN-ONCE: a writer's inputs may have changed in place)

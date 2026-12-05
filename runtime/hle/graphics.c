@@ -4,6 +4,7 @@
 #include <stdatomic.h>
 #include <pthread.h>
 #include "../prop_lod.h"
+#include "foliage_distance.h"
 static _Atomic uint64_t request;
 void xcde_graphics_publish(const GraphicsOptions *o) { atomic_store_explicit(&request,gfx_pack(o),memory_order_release); }
 // [XCDE] T283: renderer reads the published live Bloom choice.
@@ -103,6 +104,88 @@ uint32_t xcde_shadow_map_size(void) {
     }
     return size;
 }
+static _Atomic int prop_lod_percent = 100;
+
+int xcde_prop_lod_percent(void) { return atomic_load_explicit(&prop_lod_percent, memory_order_relaxed); }
+void xcde_set_prop_lod_percent(int value) {
+    if (value >= XCDE_DRAW_DISTANCE_MIN_PERCENT && value <= XCDE_DRAW_DISTANCE_MAX_PERCENT)
+        atomic_store_explicit(&prop_lod_percent, value, memory_order_relaxed);
+}
+
+// The two native consumers read linear and pre-squared monster radii.
+uint32_t xcde_live_enemy_radius(uint32_t bits, unsigned site) {
+    int preset = gfx_value(atomic_load_explicit(&request, memory_order_acquire), GFX_ACTOR_DISTANCE);
+    int percent = gfx_actor_distance_percent[preset];
+    if (percent == 100) return bits;
+    float radius;
+    memcpy(&radius, &bits, sizeof radius);
+    float scale = (float)percent / 100.f;
+    float scaled = radius * (site >= 2 ? scale * scale : scale);
+    static _Thread_local int traced_percent[4];
+    if (traced_percent[site] != percent) {
+        traced_percent[site] = percent;
+        if (getenv("XCDE_ENEMY_DISTANCE_TRACE"))
+            LOG("[enemy-distance] field %u %.1f -> %.1f at %d%%\n",
+                site, (double)radius, (double)scaled, percent);
+    }
+    memcpy(&bits, &scaled, sizeof bits);
+    return bits;
+}
+
+/* A group may contain environment props and grass-only meshes. Give the
+ * shared traversal enough reach for either preset. The leaf selectors
+ * apply the distance for the individual prop or grass mesh.
+ * Environment distance scales the whole radius. Grass only needs the reach
+ * its two prop meshes gained (final cutoffs 34.2 and 57): a group holding
+ * one already reaches that cutoff, so adding 57 * (scale - 1) covers it
+ * without widening every large group by the grass factor. */
+uint32_t xcde_live_prop_cull_radius_squared(uint32_t bits) {
+    float environment_scale = (float)xcde_prop_lod_percent() / 100.f;
+    float grass_scale = xcde_foliage_requested_scale();
+    if (environment_scale <= 1.f && grass_scale <= 1.f) return bits;
+
+    float radius_squared;
+    memcpy(&radius_squared, &bits, sizeof radius_squared);
+    if (!(radius_squared > 0.f) || !isfinite(radius_squared)) return bits;
+    float radius = sqrtf(radius_squared);
+    float extended = radius * (environment_scale > 1.f ? environment_scale : 1.f);
+    if (grass_scale > 1.f) extended = fmaxf(extended, radius + 57.f * (grass_scale - 1.f));
+    extended *= extended;
+    if (isfinite(extended) && extended > radius_squared)
+        memcpy(&bits, &extended, sizeof bits);
+    return bits;
+}
+
+uint32_t xcde_live_prop_lod(uint64_t owner, uint64_t field, uint32_t remaining, uint32_t bits) {
+    int percent = xcde_prop_lod_percent();
+    if (!remaining || remaining > 256) return bits;
+
+    float distance;
+    memcpy(&distance, &bits, sizeof distance);
+    if (!isfinite(distance) || distance <= 0.f) return bits;
+
+    float scale = (float)percent / 100.f;
+    if (remaining == 1 && (distance == 34.2f || distance == 57.f) &&
+        owner >= HEAP_BASE && owner <= HEAP_BASE + HEAP_MAX - 0x28) {
+        uint64_t data = LD64(owner + 0x20);
+        size_t size = distance == 34.2f ? 1769472 : 1073152;
+        size_t field_offset = distance == 34.2f ? 0x22690 : 0x110d8;
+        if (data >= HEAP_BASE && data <= HEAP_BASE + HEAP_MAX - size &&
+            field == data + field_offset &&
+            prop_lod_grass_entry((const uint8_t *)(uintptr_t)data, size, field_offset,
+                                 distance == 34.2f ? 85 : 25,
+                                 distance == 34.2f ? "ma0101_Grass_RE_node" : "iseki_kusa_B_RE"))
+            scale = xcde_foliage_requested_scale();
+    }
+    if (scale == 1.f) return bits;
+    float scaled = distance * scale;
+    if (!isfinite(scaled)) return bits;
+
+    distance = scaled;
+    memcpy(&bits, &distance, sizeof bits);
+    return bits;
+}
+
 static int prop_choice=-1;
 typedef struct { uint64_t addr,hash;uint32_t size; } PropSeen;
 static PropSeen *prop_seen;

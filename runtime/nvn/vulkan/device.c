@@ -1908,6 +1908,8 @@ void backend_present(NvnTexture *t) {
     native_cycle_start=SDL_GetTicksNS();
     frames++;
     total_frames++;
+    extern void xcde_foliage_replay_presented(uint64_t frame);
+    xcde_foliage_replay_presented(total_frames);
     g_frame_counter++;
     diag_frame_tick(total_frames);
     extern void vk_pace_frame(void);

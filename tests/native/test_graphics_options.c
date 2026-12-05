@@ -4,6 +4,14 @@
 void rt_logf(const char *fmt, ...) { (void)fmt; }
 #include <assert.h>
 #include <stdlib.h>
+
+extern uint32_t xcde_live_enemy_radius(uint32_t bits, unsigned site);
+extern uint32_t xcde_live_prop_cull_radius_squared(uint32_t bits);
+#include "../../runtime/grass_lod.h"
+#include "../../runtime/hle/foliage_distance.h"
+
+static uint32_t fbits(float v) { uint32_t b; memcpy(&b, &v, sizeof b); return b; }
+static float bitsf(uint32_t b) { float v; memcpy(&v, &b, sizeof v); return v; }
 int main(void) {
     uint8_t source[0x1220],dest[0x1220];
     memset(source,0x55,sizeof source);
@@ -50,6 +58,68 @@ int main(void) {
         gfx_fold_effects_off(&l,&mask);
         assert(!mask && l.value[GFX_AO]==1 && l.value[GFX_REFLECTIONS]==1 && l.value[GFX_BLOOM]==2);
         assert(l.value[GFX_GODRAYS]==1 && l.value[GFX_CLOUD]==1 && !l.value[GFX_SHAFTS]);
+    }
+    {
+        GraphicsOptions settings = gfx_defaults();
+        float radius = 80.f, radius_squared = 6400.f;
+        uint32_t radius_bits, squared_bits;
+        memcpy(&radius_bits, &radius, sizeof radius_bits);
+        memcpy(&squared_bits, &radius_squared, sizeof squared_bits);
+        xcde_set_prop_lod_percent(1000);
+        xcde_graphics_publish(&settings);
+        assert(xcde_live_enemy_radius(radius_bits, 0) == radius_bits);
+        assert(xcde_live_enemy_radius(squared_bits, 2) == squared_bits);
+        const char *const choices[] = {"0.5x", "1x", "2x", "3x"};
+        const float scales[] = {0.5f, 1.f, 2.f, 3.f};
+        for (unsigned i = 0; i < 4; ++i) {
+            assert(gfx_load_key(&settings, "actor_distance", choices[i]));
+            xcde_graphics_publish(&settings);
+            uint32_t linear = xcde_live_enemy_radius(radius_bits, 0);
+            uint32_t squared = xcde_live_enemy_radius(squared_bits, 2);
+            float actual_linear, actual_squared;
+            memcpy(&actual_linear, &linear, sizeof linear);
+            memcpy(&actual_squared, &squared, sizeof squared);
+            assert(actual_linear == radius * scales[i]);
+            assert(actual_squared == radius_squared * scales[i] * scales[i]);
+            assert(xcde_prop_lod_percent() == 1000);
+        }
+    }
+    {
+        // Environment distance: numbers clamp to the range, anything else is the default.
+        assert(xcde_environment_distance_parse("100") == 100);
+        assert(xcde_environment_distance_parse("530") == 530);
+        assert(xcde_environment_distance_parse("1200") == XCDE_DRAW_DISTANCE_MAX_PERCENT);
+        assert(xcde_environment_distance_parse("49") == XCDE_DRAW_DISTANCE_MIN_PERCENT);
+        assert(xcde_environment_distance_parse("-5") == XCDE_DRAW_DISTANCE_MIN_PERCENT);
+        assert(xcde_environment_distance_parse("") == 100);
+        assert(xcde_environment_distance_parse("far") == 100);
+        assert(xcde_environment_distance_parse("300%") == 100);
+    }
+    {
+        // Prop group cull radius: environment scales it, grass only adds its two meshes' extra reach.
+        const float r = 500.f, r2 = r * r;
+        xcde_set_prop_lod_percent(100);
+        xcde_foliage_set_preset(GRASS_ORIGINAL);
+        assert(xcde_live_prop_cull_radius_squared(fbits(r2)) == fbits(r2));
+        xcde_foliage_set_preset(GRASS_HIGH);
+        float high = bitsf(xcde_live_prop_cull_radius_squared(fbits(r2)));
+        float expected = r + 57.f * (1.7f - 1.f);
+        assert(fabsf(high - expected * expected) <= expected * expected * 1e-6f);
+        assert(high < r2 * 1.7f * 1.7f);  // not the whole group widened by the grass factor
+        // a group that only holds the 57-unit grass mesh still reaches its scaled cutoff
+        float small = bitsf(xcde_live_prop_cull_radius_squared(fbits(57.f * 57.f)));
+        assert(small >= 57.f * 1.7f * 57.f * 1.7f * 0.9999f);
+        xcde_set_prop_lod_percent(200);
+        float env = bitsf(xcde_live_prop_cull_radius_squared(fbits(r2)));
+        assert(fabsf(env - 4.f * r2) <= 4.f * r2 * 1e-6f);
+        xcde_foliage_set_preset(GRASS_10X);
+        float grass = bitsf(xcde_live_prop_cull_radius_squared(fbits(r2)));
+        assert(fabsf(grass - (r + 57.f * 9.f) * (r + 57.f * 9.f)) <= grass * 1e-6f);
+        assert(xcde_live_prop_cull_radius_squared(fbits(NAN)) == fbits(NAN));
+        assert(xcde_live_prop_cull_radius_squared(fbits(-1.f)) == fbits(-1.f));
+        assert(xcde_live_prop_cull_radius_squared(0) == 0);  // the native zero sentinel
+        xcde_set_prop_lod_percent(100);
+        xcde_foliage_set_preset(GRASS_DEFAULT);
     }
     puts("Graphics choices, authored-copy restoration and invalid-address guards: OK");
 }
