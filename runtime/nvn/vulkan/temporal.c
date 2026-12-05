@@ -254,6 +254,15 @@ uint64_t renderer_present_count(void);
 static TexBackend *game_vel;
 static uint64_t game_vel_frame = ~0ull;
 void tmp_set_velocity(TexBackend *v) { game_vel = v; game_vel_frame = renderer_present_count(); }
+// [XCDE] GitHub #359 (audit): game_vel outlived its texture. When the game frees the velocity buffer, tmp_upscale
+// still read the freed TexBackend (a layout barrier from its stale VkImage, cur_layout written into freed memory).
+void tmp_texture_gone(const TexBackend *b) {
+    if (!b || b != game_vel) return;
+    game_vel = NULL;
+    game_vel_frame = ~0ull;
+    static int nl;
+    if (nl++ < 4) LOG("[tmp] game velocity buffer released: no longer tracked\n");
+}
 // [XCDE] T228: the readers run only with the game's own AA / motion blur on (launcher "Antialiasing y desenfoque de
 // movimiento del juego"); with it off (the user's setting) the buffer is still written by the G-buffer pass but was
 // never found, and DLSS / FSR got camera-only motion for characters and grass (MV captures, meadow frame 3500:
