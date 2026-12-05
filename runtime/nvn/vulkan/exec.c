@@ -894,9 +894,11 @@ static VkQueryPool gp_qp;
 static int gp_n;
 static char gp_label[1024][192];
 static uint32_t gp_draws[1024];
-// LARECOMP_VK_DEVLOST_TRACE=1: the last 64 GPU operations, dumped on device loss (with LARECOMP_SYNC_SUBMIT=1 the
+// LARECOMP_VK_DEVLOST_TRACE=1: the last 1024 GPU operations (#359: 64 did not reach back to the start of the
+// faulting submission), dumped on device loss (with LARECOMP_SYNC_SUBMIT=1 the
 // dump ends with the command list that faulted).
-static char dl_ring[64][128];
+#define DL_RING 1024
+static char dl_ring[DL_RING][128];
 static unsigned dl_n;
 static int dl_on = -1;
 static void dl_note(const char *fmt, ...) {
@@ -904,7 +906,7 @@ static void dl_note(const char *fmt, ...) {
     if (!dl_on) return;
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(dl_ring[dl_n++ & 63], sizeof dl_ring[0], fmt, ap);
+    vsnprintf(dl_ring[dl_n++ & (DL_RING - 1)], sizeof dl_ring[0], fmt, ap);
     va_end(ap);
 }
 void vk_dl_note_upload(void *img, uint32_t w, uint32_t h, uint32_t lv) { dl_note("  upload %p %ux%u lv%u", img, w, h, lv); }
@@ -914,7 +916,7 @@ void vk_dl_note_storage(void *old_img, void *new_img, uint32_t w, uint32_t h, in
 void vk_devlost_dump(void) {
     if (!dl_on) return;
     LOG("[vk] last GPU operations before the device loss (oldest first):\n");
-    for (unsigned i = dl_n > 64 ? dl_n - 64 : 0; i < dl_n; i++) LOG("[vk]   %s\n", dl_ring[i & 63]);
+    for (unsigned i = dl_n > DL_RING ? dl_n - DL_RING : 0; i < dl_n; i++) LOG("[vk]   %s\n", dl_ring[i & (DL_RING - 1)]);
 }
 void vk_gp_mark(VkCommandBuffer cb, const char *fmt, ...) {
     if (!g_gpuprof_frame || gp_n >= 1023) return;
@@ -2711,8 +2713,12 @@ static void begin_pass(void) {
     pass_barrier(cb, was_in_pass, next_discard);  // [XCDE] T162 (was: a full barrier before every pass)
     {
         NvnTexture *t0n = st.rt.ncolor ? st.rt.color[0] : NULL;
-        dl_note("pass %d color %ux%u fmt %#x depth %p", st.rt.ncolor, t0n ? t0n->width : 0, t0n ? t0n->height : 0, t0n ? t0n->format : 0,
-                (void *)st.rt.depth);
+        NvnTexture *t1n = st.rt.ncolor > 1 ? st.rt.color[1] : NULL;
+        // [XCDE] #359: the attachments' VkImages too, to match them against T192 re-creations in the trace
+        dl_note("pass %d color %ux%u fmt %#x @%llx img %p %p depth %p", st.rt.ncolor, t0n ? t0n->width : 0, t0n ? t0n->height : 0,
+                t0n ? t0n->format : 0, t0n ? (unsigned long long)t0n->addr : 0ull,
+                t0n && t0n->backend ? (void *)((TexBackend *)t0n->backend)->image : NULL,
+                t1n && t1n->backend ? (void *)((TexBackend *)t1n->backend)->image : NULL, (void *)st.rt.depth);
     }
     if (g_gpuprof_frame) {
         if (next_discard) {
