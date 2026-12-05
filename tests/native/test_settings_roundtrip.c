@@ -254,6 +254,19 @@ int main(int argc, char **argv) {
         settings_load();
         assert(settings_mod_priority("mod_z") == 0 && settings_mod_priority("mod_a") == 1);
         assert(settings_mod_priority("unlisted") > settings_mod_priority("mod_a"));
+        // [XCDE] F1 Mods tab: a new order keeps the entries it doesn't name (a mod folder moved away) after it, and
+        // both the order and a switched-off mod survive a save + load.
+        const char *order[] = {"mod_a", "mod_new"};
+        settings_mod_order_set(order, 2);
+        assert(settings_mod_priority("mod_a") == 0 && settings_mod_priority("mod_new") == 1 && settings_mod_priority("mod_z") == 2);
+        settings_mod_set("mod_new", false);
+        assert(!settings_mod_enabled("mod_new") && settings_mod_enabled("mod_a"));
+        settings_save();
+        settings_load();
+        assert(settings_mod_priority("mod_a") == 0 && settings_mod_priority("mod_new") == 1 && settings_mod_priority("mod_z") == 2);
+        assert(!settings_mod_enabled("mod_new"));
+        settings_mod_set("mod_new", true);
+        assert(settings_mod_enabled("mod_new"));
     }
     // Quest drops alone must round-trip and mark unlocks Casual only at >1x.
     g_settings = (Settings){0};

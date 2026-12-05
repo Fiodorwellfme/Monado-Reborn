@@ -91,3 +91,14 @@ and Future Connected. The gem must not also be in ordinary equipment. *See Gem E
 Assignments are stored per save file in a hidden `.monado-quickstep` folder inside the save mount
 (`save/save_0/`). Back up the whole save folder, hidden files included, to keep them. Saves without that metadata
 load normally with an empty slot.
+
+## Mods (launcher → Mods, F1 → Mods)
+
+Put each mod in `mods/<name>/romfs/...` (the Ryujinx / yuzu layout). Mods load from top to bottom, so when two mods
+change the same file, the lower one wins. Code mods (exefs, `.pchtxt` / IPS) do not apply to recompiled code.
+
+The F1 Mods tab lists the same folders as the launcher's Mods tab, with on/off and Up/Down (`mod_<name>` and
+`mod_order` in `xcde.ini`), plus what each mod changed in this run. The game's files are built into one image at
+boot and the game keeps what it has loaded, so changes apply at the next start. **Restart game** (press twice)
+saves the settings and starts the game again, back to the title screen; progress since the last in-game save is
+lost. *Refresh list* picks up mod folders added or removed while the game runs.

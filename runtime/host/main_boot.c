@@ -142,7 +142,8 @@ __attribute__((constructor(101))) static void reserve_guest_space(void) {
             // the new process dies with this one (a test's timeout or a closed console must not leave it running)
             HANDLE job = CreateJobObjectW(NULL, NULL);
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION jl = {0};
-            jl.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            jl.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+                                                  JOB_OBJECT_LIMIT_BREAKAWAY_OK;  // (the F1 restart: plat_restart)
             if (job) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jl, sizeof jl);
             if (exe_len && exe_len < XCDE_PATH_W &&
                 CreateProcessW(exe, GetCommandLineW(), NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &si, &pi)) {

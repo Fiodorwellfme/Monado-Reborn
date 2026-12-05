@@ -279,29 +279,61 @@ static int by_mod_order(const void *a, const void *b) {
     if (pa != pb) return pa < pb ? -1 : 1;
     return strcmp(sa, sb);
 }
-static void apply_mods(Dir *root) {
-    if (getenv("XCDE_NO_MODS")) return;
-    char mods_env[1100];
-    const char *base = xcde_utf8_getenv("XCDE_MODS_DIR", mods_env, sizeof mods_env) ? mods_env : "mods";
+static const char *mods_base(char *buf, size_t size) {
+    return xcde_utf8_getenv("XCDE_MODS_DIR", buf, size) ? buf : "mods";
+}
+// The folders in base with a romfs/ inside, in load order (xcde.ini mod_order, then alphabetical). Caller frees.
+static int mod_folders(const char *base, char **names, int max) {
     XcdeDir *d = xcde_opendir(base);
-    if (!d) return;
-    char *names[256];
+    if (!d) return 0;
     int n = 0;
     XcdeDirent *e;
-    while ((e = xcde_readdir(d)) && n < 256) if (e->d_name[0] != '.') names[n++] = strdup(e->d_name);
+    while ((e = xcde_readdir(d)) && n < max) {
+        if (e->d_name[0] == '.') continue;
+        char p[1024];
+        snprintf(p, sizeof p, "%s/%s/romfs", base, e->d_name);
+        struct stat st;
+        if (xcde_utf8_stat(p, &st) == 0 && S_ISDIR(st.st_mode)) names[n++] = strdup(e->d_name);
+    }
     xcde_closedir(d);
     qsort(names, n, sizeof *names, by_mod_order);
+    return n;
+}
+
+// [XCDE] F1 Mods tab (runtime/ui/menu_vk.cpp): what this run applied, so the tab can tell a restart is needed.
+static RvfsMod g_boot_mods[RVFS_MODS_MAX];
+static int g_boot_nmods;
+int rvfs_boot_mods(const RvfsMod **out) { *out = g_boot_mods; return g_boot_nmods; }
+
+int rvfs_mod_folders(char (*names)[RVFS_MOD_NAME], int max) {
+    if (getenv("XCDE_NO_MODS")) return 0;
+    char mods_env[1100], *found[RVFS_MODS_MAX];
+    int n = mod_folders(mods_base(mods_env, sizeof mods_env), found, max < RVFS_MODS_MAX ? max : RVFS_MODS_MAX), k = 0;
+    for (int i = 0; i < n; i++) {
+        if (strlen(found[i]) < RVFS_MOD_NAME) snprintf(names[k++], RVFS_MOD_NAME, "%s", found[i]);
+        free(found[i]);
+    }
+    return k;
+}
+
+static void apply_mods(Dir *root) {
+    g_boot_nmods = 0;
+    if (getenv("XCDE_NO_MODS")) return;
+    char mods_env[1100], *names[RVFS_MODS_MAX];
+    const char *base = mods_base(mods_env, sizeof mods_env);
+    int n = mod_folders(base, names, RVFS_MODS_MAX);
     extern bool settings_mod_enabled(const char *name);
     for (int i = 0; i < n; i++) {
         char p[1024];
         snprintf(p, sizeof p, "%s/%s/romfs", base, names[i]);
-        struct stat st;
-        if (xcde_utf8_stat(p, &st) != 0 || !S_ISDIR(st.st_mode)) { free(names[i]); continue; }
+        RvfsMod *m = strlen(names[i]) < RVFS_MOD_NAME ? &g_boot_mods[g_boot_nmods++] : NULL;
+        if (m) *m = (RvfsMod){.on = false}, snprintf(m->name, sizeof m->name, "%s", names[i]);
         if (!settings_mod_enabled(names[i])) { rt_logf("[mods] %s: off (xcde.ini)\n", names[i]); free(names[i]); continue; }
         int rep_ = 0, add = 0;
         rt_logf("[mods] %s:\n", names[i]);
         overlay(root, p, 0, &rep_, &add);
         rt_logf("[mods] %s: %d files replaced, %d added\n", names[i], rep_, add);
+        if (m) m->on = true, m->replaced = rep_, m->added = add;
         free(names[i]);
     }
 }

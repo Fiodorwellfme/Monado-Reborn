@@ -67,6 +67,24 @@ static void mod_set(const char *name, bool on) {
     snprintf(g_mods[g_nmods].name, sizeof g_mods[g_nmods].name, "%s", name);
     g_mods[g_nmods++].on = on;
 }
+// [XCDE] F1 Mods tab (runtime/ui/menu_vk.cpp): the same keys as the launcher's Mods tab; they apply at the next start.
+void settings_mod_set(const char *name, bool on) {
+    if (name && *name && strlen(name) < sizeof g_mods[0].name) mod_set(name, on);
+}
+void settings_mod_order_set(const char *const *names, int n) {  // (entries not named keep their order, after these)
+    char old[128][96];
+    int old_n = g_mod_order_n;
+    memcpy(old, g_mod_order, sizeof old);
+    g_mod_order_n = 0;
+    for (int i = 0; i < n && g_mod_order_n < 128; i++)
+        if (names[i] && *names[i] && strlen(names[i]) < sizeof g_mod_order[0])
+            snprintf(g_mod_order[g_mod_order_n++], sizeof g_mod_order[0], "%s", names[i]);
+    for (int i = 0; i < old_n && g_mod_order_n < 128; i++) {
+        bool named = false;
+        for (int k = 0; k < n && !named; k++) named = names[k] && !strcmp(names[k], old[i]);
+        if (!named) memcpy(g_mod_order[g_mod_order_n++], old[i], sizeof old[i]);
+    }
+}
 static char g_button_icons[16] = "auto";  // [XCDE] the launcher's choice (button_icons), kept when the game saves
 // [XCDE] RecompLauncher: with button_icons = auto, Monado's launcher (which resolves auto to the connected controller's
 // prompt pack) never ran; RecompLauncher names that controller in RECOMPLAUNCHER_PAD (xbox | playstation) instead.

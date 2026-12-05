@@ -170,6 +170,9 @@ void settings_load(void);
 void settings_save(void);
 bool settings_read_game_dump(char *out, size_t cap);  // [XCDE] remembered dump folder/package from xcde.ini (game_dump)
 int settings_mod_priority(const char *name);  // [XCDE] lower index = applied earlier; later wins on conflict
+bool settings_mod_enabled(const char *name);  // [XCDE] xcde.ini mod_<name> (a folder not listed is on)
+void settings_mod_set(const char *name, bool on);                // [XCDE] F1 Mods tab; applies at the next start
+void settings_mod_order_set(const char *const *names, int n);   // [XCDE] replaces mod_order (load order)
 // The language code to serve the game ("es", "en-US", ...): the setting, or the host locale for LANG_AUTO
 const char *settings_language(void);
 // That code's name for the menu ("Spanish")
