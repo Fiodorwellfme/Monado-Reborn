@@ -681,6 +681,25 @@ for _site, _word in ((0x70000c87f0, 0x6b2002ff), (0x70000c88e8, 0x6b2002df)):
     PATCHES[_site] = SyncedOpPatch(_word, 'xcde_cheats_quest_material_roll', 'GH-348',
                                    'optional active-quest enemy material rate; keep native roll and loot path')
 
+# GH-303: party-pair affinity delta (w3), after the game validates both character IDs and the pair.
+# Replace mov w24, w3; the native add, 0..5000 clamp, save update and skill-link events all remain.
+CHEATS_PARTY_AFFINITY_CONTEXT = {
+    0x70000b63fc: 0x0b180109,  # add w9, w8, w24: current points + delta
+    0x70000b6400: 0x5282710a,  # mov w10, #5000: native cap
+}
+
+
+def _cheats_party_affinity(gen, addr):
+    for site, expected in CHEATS_PARTY_AFFINITY_CONTEXT.items():
+        if gen.word(site) != expected:
+            raise ValueError(f'{site:#x}: native party affinity add/cap changed')
+    return ('{ extern uint32_t xcde_cheats_party_affinity(uint32_t); '
+            'c->x[24] = xcde_cheats_party_affinity((uint32_t)c->x[3]); }')
+
+
+PATCHES[0x70000b63cc] = LocalOpPatch(0x2a0303f8, _cheats_party_affinity, 'GH-303',
+                                     'scale only positive party affinity gains before the native add')
+
 # LINUX-072 (runtime/hle/cheats_combat.c): scale positive native event-9 HP loss once, after the native source/target
 # lookup. Normal and linked damage dispatch keep their own immunity / presentation.
 for _site, (_word, _helper) in {0x700049eabc: (0xb0003788, 'cheats_combat_hit'),

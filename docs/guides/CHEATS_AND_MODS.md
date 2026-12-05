@@ -20,12 +20,13 @@ Each one starts off. Changes apply at once during play; **Apply** writes them to
 | EXP / AP / SP gained | `cheat_exp`, `cheat_ap`, `cheat_sp` (+ `_percent`) | Scales new awards. Native eligibility, level-ups and caps still apply. Expert Mode's EXP transfer is not scaled again. |
 | Gold gained | `cheat_gold`, `cheat_gold_percent` | Scales new positive gold gains. Spending is unchanged. |
 | Quest material drop rate | `cheat_quest_material_drops`, `cheat_quest_material_drops_percent` | Boosts existing enemy chest material rolls while an active quest still needs the item. Rates cap at 100%; chest rarity, field collectibles and scripted rewards are unchanged. |
+| Party affinity gained | `cheat_party_affinity`, `cheat_party_affinity_percent` | Boosts new affinity gains between party members (1x–20x). Native caps, affinity losses and regional affinity are unchanged. |
 | No fall damage | `cheat_no_fall_damage` | Ordinary landing damage for party characters is skipped. Forced or scripted deaths still happen. |
 | High jump | `cheat_high_jump` | Jump height x8, the community "jump x8" code adapted to the 2.0.0 main. The game still computes the impulse, resolves collisions and lands the character. |
 | Camera follows jumps | `camera_follow_jump` | Raises the field camera's vertical look target with the controlled character's jump, so an 8x jump stays in view. The game still computes the camera position, pitch, collisions and cutscenes. |
 
-Multipliers are percentages: 100 = 1.00x, from 0 to 2000 (enemy health from 10; quest material drops from 100). Anything malformed reads as 1x.
-EXP, AP, SP and gold already earned stay in the save after a cheat is turned off. Damage over time and separate
+Multipliers are percentages: 100 = 1.00x, from 0 to 2000 (enemy health from 10; quest material drops and party affinity from 100). Anything malformed reads as 1x.
+EXP, AP, SP, gold and party affinity already earned stay in the save after a cheat is turned off. Damage over time and separate
 status-effect paths are not covered.
 
 The high jump is the XCDE community code for 1.1.2 (`040B0000 004E2F08 1E241000`, jump height x8). The 2.0.0 main
@@ -38,7 +39,7 @@ character leaves the frame. **Camera follows jumps** raises that target with the
 alone. It is independent of the high jump option and off by default. `XCDE_CAM_TRACE=1` logs the followed values as
 `[camera]` lines.
 
-`XCDE_CHEAT_TRACE=1` logs each scaled hit, landing, jump-height scale, award, gold gain and enemy maximum HP as a
+`XCDE_CHEAT_TRACE=1` logs each scaled hit, landing, jump-height scale, award, gold gain, party affinity gain and enemy maximum HP as a
 `[cheats]` line, with native and scaled values. With the cheats off it still logs native hits and landings at 1x.
 For quest materials it logs only rolls in the range where the multiplier could change the result, with the item ID,
 slot, original and effective rates, and the game's `needed` result.

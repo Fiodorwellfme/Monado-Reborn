@@ -24,20 +24,22 @@ using CheatSlider = bool (*)(const char *, int *, int, int, const char *, ImGuiS
 static inline bool monado_cheat_controls(Settings *s, bool english, CheatSlider slider = nullptr) {
     bool changed = false;
     if (!slider)
-        ImGui::TextWrapped("%s", english ? "Enemy health: 0.1x to 20x. Quest material drops: 1x to 20x. Other multipliers: 0x to 20x. 1x is unchanged."
-            : "Vida enemiga: de 0.1x a 20x. Materiales de misión: de 1x a 20x. Otros: de 0x a 20x. 1x no cambia la cantidad.");
+        ImGui::TextWrapped("%s", english ? "Enemy health: 0.1x to 20x. Quest material drops and party affinity: 1x to 20x. Other multipliers: 0x to 20x. 1x is unchanged."
+            : "Vida enemiga: de 0.1x a 20x. Materiales de misión y afinidad del grupo: de 1x a 20x. Otros: de 0x a 20x. 1x no cambia la cantidad.");
     bool *enabled[] = {&s->cheat_damage_dealt, &s->cheat_damage_received, &s->cheat_exp,
-                       &s->cheat_ap, &s->cheat_sp, &s->cheat_gold, &s->cheat_enemy_health, &s->cheat_quest_material_drops};
+                       &s->cheat_ap, &s->cheat_sp, &s->cheat_gold, &s->cheat_enemy_health, &s->cheat_quest_material_drops, &s->cheat_party_affinity};
     int *percent[] = {&s->cheat_damage_dealt_percent, &s->cheat_damage_received_percent, &s->cheat_exp_percent,
                       &s->cheat_ap_percent, &s->cheat_sp_percent, &s->cheat_gold_percent, &s->cheat_enemy_health_percent,
-                      &s->cheat_quest_material_drops_percent};
+                      &s->cheat_quest_material_drops_percent, &s->cheat_party_affinity_percent};
     const char *labels[] = {english ? "Party damage dealt" : "Daño causado por el grupo",
         english ? "Party damage received" : "Daño recibido por el grupo", english ? "EXP gained" : "EXP obtenida",
         english ? "AP gained" : "AP obtenidos", english ? "SP gained" : "SP obtenidos",
         english ? "Gold gained" : "Dinero obtenido", english ? "Enemy health" : "Vida de los enemigos",
-        english ? "Quest material drop rate" : "Probabilidad de obtener materiales de misión"};
+        english ? "Quest material drop rate" : "Probabilidad de obtener materiales de misión",
+        english ? "Party affinity gained" : "Afinidad del grupo obtenida"};
     const int order[] = {XCDE_CHEAT_DAMAGE_DEALT, XCDE_CHEAT_DAMAGE_RECEIVED, XCDE_CHEAT_ENEMY_HEALTH,
-                         XCDE_CHEAT_EXP, XCDE_CHEAT_AP, XCDE_CHEAT_SP, XCDE_CHEAT_GOLD, XCDE_CHEAT_QUEST_MATERIAL_DROPS};
+                         XCDE_CHEAT_EXP, XCDE_CHEAT_AP, XCDE_CHEAT_SP, XCDE_CHEAT_GOLD, XCDE_CHEAT_QUEST_MATERIAL_DROPS,
+                         XCDE_CHEAT_PARTY_AFFINITY};
     for (int i : order) {
         if (i == 0) ImGui::SeparatorText(english ? "Combat" : "Combate");
         if (i == 2) ImGui::SeparatorText(english ? "Rewards" : "Recompensas");
@@ -49,6 +51,9 @@ static inline bool monado_cheat_controls(Settings *s, bool english, CheatSlider 
         if (i == XCDE_CHEAT_QUEST_MATERIAL_DROPS) ImGui::SetItemTooltip("%s", english
             ? "Boosts normal enemy chest materials still needed for an active quest. Does not change chest rarity."
             : "Aumenta la probabilidad de obtener de cofres enemigos los materiales que faltan para una misión activa. No cambia la rareza del cofre.");
+        if (i == XCDE_CHEAT_PARTY_AFFINITY) ImGui::SetItemTooltip("%s", english
+            ? "Boosts new affinity gains between party members. Losses and regional affinity are unchanged."
+            : "Aumenta la afinidad ganada entre los miembros del grupo. No cambia las pérdidas ni la afinidad regional.");
         ImGui::BeginDisabled(!*enabled[i]);
         float amount_width = ImGui::CalcTextSize("20.00x").x;
         ImGui::SetNextItemWidth(std::max(40.f, std::min(360.f, ImGui::GetContentRegionAvail().x - amount_width -
@@ -65,7 +70,7 @@ static inline bool monado_cheat_controls(Settings *s, bool english, CheatSlider 
         ImGui::SeparatorText(english ? "Exploration" : "Exploración");
         changed |= monado_cheat_exploration(s, english);
     }
-    ImGui::TextWrapped("%s", english ? "EXP, AP, SP and gold already earned remain in your save after disabling cheats."
-        : "La EXP, AP, SP y el dinero ganados permanecen en la partida al desactivar los trucos.");
+    ImGui::TextWrapped("%s", english ? "EXP, AP, SP, gold and party affinity already earned remain in your save after disabling cheats."
+        : "La EXP, AP, SP, el dinero y la afinidad ganados permanecen en la partida al desactivar los trucos.");
     return changed;
 }

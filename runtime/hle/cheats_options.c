@@ -1,15 +1,17 @@
 // [XCDE] Cheat settings published to the guest hooks (ported from Monado II, MIT; LINUX-120/129).
 #include "../cheats_options.h"
+#include "../platform.h"
+#include "cheats_math.h"
 #include "achievements.h"
 #include <pthread.h>
 #include <stdatomic.h>
 
 static pthread_mutex_t request_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int enemy_health_percent = 100;
-static XcdeCheats request = {.percent = {100, 100, 100, 100, 100, 100, 100, 100}};
+static XcdeCheats request = {.percent = {100, 100, 100, 100, 100, 100, 100, 100, 100}};
 
 void xcde_cheats_publish(const Settings *settings) {
-    XcdeCheats next = {.percent = {100, 100, 100, 100, 100, 100, 100, 100}};
+    XcdeCheats next = {.percent = {100, 100, 100, 100, 100, 100, 100, 100, 100}};
     if (settings) {
 #define COPY(kind, name) next.enabled[kind] = settings->cheat_##name; \
     next.percent[kind] = xcde_cheat_percent_bound(settings->cheat_##name##_percent, xcde_cheats_minimum_percent(kind));
@@ -21,6 +23,7 @@ void xcde_cheats_publish(const Settings *settings) {
         COPY(XCDE_CHEAT_GOLD, gold)
         COPY(XCDE_CHEAT_ENEMY_HEALTH, enemy_health)
         COPY(XCDE_CHEAT_QUEST_MATERIAL_DROPS, quest_material_drops)
+        COPY(XCDE_CHEAT_PARTY_AFFINITY, party_affinity)
 #undef COPY
         next.no_fall_damage = settings->cheat_no_fall_damage;
         next.high_jump = settings->cheat_high_jump;  // [XCDE] T276
@@ -43,4 +46,16 @@ XcdeCheats xcde_cheats_snapshot(void) {
     XcdeCheats result = request;
     pthread_mutex_unlock(&request_lock);
     return result;
+}
+
+uint32_t xcde_cheats_party_affinity(uint32_t delta) {
+    if (!delta || delta > INT32_MAX) return delta;  // leave zero and losses alone
+    const XcdeCheats options = xcde_cheats_snapshot();
+    const int percent = xcde_cheats_effective_percent(&options, XCDE_CHEAT_PARTY_AFFINITY);
+    if (percent == 100) return delta;
+    // Limit the gain before the native signed add. The guest still clamps the total to 5000.
+    const uint32_t scaled = (uint32_t)xcde_cheat_scale(delta, percent, 5000);
+    if (scaled != delta && getenv("XCDE_CHEAT_TRACE"))
+        rt_logf("[cheats] party affinity gain %u -> %u\n", delta, scaled);
+    return scaled;
 }

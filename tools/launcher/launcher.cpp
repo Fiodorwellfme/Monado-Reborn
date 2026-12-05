@@ -790,7 +790,8 @@ static void load() {
     g.cheats = {};
     g.cheats.cheat_damage_dealt_percent = g.cheats.cheat_damage_received_percent = g.cheats.cheat_exp_percent =
         g.cheats.cheat_ap_percent = g.cheats.cheat_sp_percent = g.cheats.cheat_gold_percent =
-        g.cheats.cheat_enemy_health_percent = g.cheats.cheat_quest_material_drops_percent = 100;
+        g.cheats.cheat_enemy_health_percent = g.cheats.cheat_quest_material_drops_percent =
+        g.cheats.cheat_party_affinity_percent = 100;
     for (int i = 0; i < NPAD; i++) g.pad[i] = k_def_pad[i];
     for (int i = 0; i < NACT; i++) g.key[i] = k_def_key[i], g.key2[i] = k_def_key2[i];
     FILE *f = xcde_utf8_fopen(path("xcde.ini").c_str(), "r");

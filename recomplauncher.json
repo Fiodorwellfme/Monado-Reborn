@@ -1170,6 +1170,19 @@
       "defaults": { "cheat_quest_material_drops": "0", "cheat_quest_material_drops_percent": "100" }
     },
     {
+      "id": "cheat_party_affinity", "label": "Party affinity gained",
+      "group": "Cheats",
+      "help": "Boosts new affinity gains between party members, not regional affinity. Achievements earned with it on count as Casual.",
+      "choices": [
+        { "label": "Off", "set": { "cheat_party_affinity": "0" } },
+        { "label": "2x", "set": { "cheat_party_affinity": "1", "cheat_party_affinity_percent": "200" } },
+        { "label": "5x", "set": { "cheat_party_affinity": "1", "cheat_party_affinity_percent": "500" } },
+        { "label": "10x", "set": { "cheat_party_affinity": "1", "cheat_party_affinity_percent": "1000" } },
+        { "label": "20x", "set": { "cheat_party_affinity": "1", "cheat_party_affinity_percent": "2000" } }
+      ],
+      "defaults": { "cheat_party_affinity": "0", "cheat_party_affinity_percent": "100" }
+    },
+    {
       "id": "cheat_no_fall_damage", "label": "No fall damage",
       "group": "Cheats",
       "help": "Falls from any height do no damage. Achievements earned with it on count as Casual.",

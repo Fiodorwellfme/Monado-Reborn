@@ -4,6 +4,7 @@
 // Movement speed is not here: this recomp already has its own leader-only run speed (T270, runtime/hle/party.c). The
 // optional high jump (T276) is a jump-height scale, not a speed, so it lives with the other cheats.
 #pragma once
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "settings.h"
@@ -14,7 +15,7 @@ extern "C" {
 enum {
     XCDE_CHEAT_DAMAGE_DEALT, XCDE_CHEAT_DAMAGE_RECEIVED,
     XCDE_CHEAT_EXP, XCDE_CHEAT_AP, XCDE_CHEAT_SP, XCDE_CHEAT_GOLD,
-    XCDE_CHEAT_ENEMY_HEALTH, XCDE_CHEAT_QUEST_MATERIAL_DROPS, XCDE_CHEAT_COUNT
+    XCDE_CHEAT_ENEMY_HEALTH, XCDE_CHEAT_QUEST_MATERIAL_DROPS, XCDE_CHEAT_PARTY_AFFINITY, XCDE_CHEAT_COUNT
 };
 typedef struct {
     bool enabled[XCDE_CHEAT_COUNT];
@@ -26,7 +27,7 @@ typedef struct {
 // The cheat multipliers as (name, minimum %) for the settings loader / saver / frontends.
 #define XCDE_CHEAT_MULTIPLIERS(X) \
     X(damage_dealt, 0) X(damage_received, 0) X(exp, 0) X(ap, 0) X(sp, 0) X(gold, 0) X(enemy_health, 10) \
-    X(quest_material_drops, 100)
+    X(quest_material_drops, 100) X(party_affinity, 100)
 
 // xcde.ini parsing, shared by the game (settings_ini.c) and the launcher (tools/launcher/launcher.cpp): only an exact
 // 1 / true opts in; malformed or out-of-range percentages read as 1x instead of silently mis-scaling the game.
@@ -48,8 +49,10 @@ XcdeCheats xcde_cheats_snapshot(void);
 void xcde_cheats_publish(const Settings *settings);
 // Cheap coherent effective value, without a per-enemy mutex.
 int xcde_cheats_enemy_health_percent(void);
+// Native party affinity delta (a signed value carried in a 32-bit guest register).
+uint32_t xcde_cheats_party_affinity(uint32_t delta);
 static inline int xcde_cheats_minimum_percent(int kind) {
-    if (kind == XCDE_CHEAT_QUEST_MATERIAL_DROPS) return 100;
+    if (kind == XCDE_CHEAT_QUEST_MATERIAL_DROPS || kind == XCDE_CHEAT_PARTY_AFFINITY) return 100;
     return kind == XCDE_CHEAT_ENEMY_HEALTH ? 10 : 0;
 }
 static inline int xcde_cheats_effective_percent(const XcdeCheats *options, int kind) {
