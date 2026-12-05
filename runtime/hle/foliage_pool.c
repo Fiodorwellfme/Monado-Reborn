@@ -25,16 +25,16 @@ RT_ON_RESET(foliage_arena_reset) {
     }
 }
 
-/* The slot is sized for 20x (512x the authored pool). Commit what the current scale needs up front, as before the
+/* The slot is sized for 10x (XCDE_FOLIAGE_POOL_PARTS times the authored pool). Commit what the current scale needs up front, as before the
  * larger presets: 24x the authored pool up to Ultra, then in proportion to the covered area (scale^2 * 8/3, the
  * same headroom). Windows commits anything past that on first touch; a live preset increase grows into it. */
 static void foliage_pool_commit(uint64_t base) {
     float scale = xcde_foliage_requested_scale();
     uint64_t parts = (uint64_t)ceilf(scale * scale * 8.f / 3.f);
     if (parts < 24) parts = 24;
-    if (parts > 512) parts = 512;
+    if (parts > XCDE_FOLIAGE_POOL_PARTS) parts = XCDE_FOLIAGE_POOL_PARTS;
     uint64_t pool = 0x380000ull * parts;
-    uint64_t metadata = (uint64_t)XCDE_FOLIAGE_METADATA_BYTES * parts / 512;
+    uint64_t metadata = (uint64_t)XCDE_FOLIAGE_METADATA_BYTES * parts / XCDE_FOLIAGE_POOL_PARTS;
     plat_commit(base, XCDE_FOLIAGE_BITMAP_BYTES + pool);
     plat_commit(base + xcde_foliage_pool_layout(4), metadata);
     plat_commit(base + xcde_foliage_pool_layout(2), xcde_foliage_pool_layout(0) - xcde_foliage_pool_layout(2));

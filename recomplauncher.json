@@ -485,7 +485,7 @@
     {
       "id": "grass_lod", "label": "Grass distance",
       "group": "Graphics details",
-      "help": "How far away grass is still drawn. Higher costs frame rate.",
+      "help": "How far away grass is still drawn. Higher costs frame rate; above 4x it is very CPU heavy.",
       "choices": [
         { "label": "Low (0.5x)", "set": { "grass_lod": "low" } },
         { "label": "Original (1x)", "set": { "grass_lod": "original" } },
@@ -498,8 +498,7 @@
         { "label": "7x", "set": { "grass_lod": "7x" } },
         { "label": "8x", "set": { "grass_lod": "8x" } },
         { "label": "9x", "set": { "grass_lod": "9x" } },
-        { "label": "10x", "set": { "grass_lod": "10x" } },
-        { "label": "20x", "set": { "grass_lod": "20x" } }
+        { "label": "10x", "set": { "grass_lod": "10x" } }
       ],
       "defaults": { "grass_lod": "high" }
     },
@@ -525,7 +524,7 @@
     {
       "id": "actor_distance", "label": "Monster draw distance",
       "group": "Graphics details",
-      "help": "How far away field monsters stay visible. Applies during play.",
+      "help": "How far away field monsters stay visible. Applies during play. 3x is very CPU heavy.",
       "choices": [
         { "label": "0.5x", "set": { "actor_distance": "0.5x" } },
         { "label": "1x", "set": { "actor_distance": "1x" } },

@@ -938,15 +938,17 @@ static void ui(void) {
                 if (overlay_field_combo(g_settings.ui_lang ? "Grass distance" : "Distancia de la hierba",
                                       grass_choice < 0 ? custom_grass : labels[grass_choice])) {
                     for (int i = 0; i < GRASS_PRESET_COUNT; ++i) {
-                        if (i == GRASS_RETIRED_EXTREME) continue;
+                        if (grass_lod_retired(i)) continue;
                         if (ImGui::Selectable(labels[i], i == grass_choice)) { g_settings.grass_lod = i; xcde_foliage_set_preset(i); }
                         if (i == grass_choice) ImGui::SetItemDefaultFocus();
                     }
                     ImGui::EndCombo();
                 }
                 ImGui::SetItemTooltip("%s", g_settings.ui_lang
-                    ? "Scales grass, flowers, and other foliage while playing. Higher settings increase rendering cost."
-                    : "Escala la distancia de la hierba, las flores y el resto de la vegetación durante el juego. Los valores más altos aumentan el coste de renderizado.");
+                    ? "Scales grass, flowers, and other foliage while playing. Higher settings increase rendering cost.\n"
+                      "Above 4x the CPU work grows with the covered area (10x: 100 times Original): very CPU heavy."
+                    : "Escala la distancia de la hierba, las flores y el resto de la vegetación durante el juego. Los valores más altos aumentan el coste de renderizado.\n"
+                      "Por encima de 4x el trabajo de la CPU crece con el área cubierta (10x: 100 veces Original): muy exigente para la CPU.");
             }
             if (overlay_slider<int>(en ? "Environment Draw Distance" : "Distancia de dibujado del entorno",
                                &g_settings.environment_draw_distance, XCDE_DRAW_DISTANCE_MIN_PERCENT,

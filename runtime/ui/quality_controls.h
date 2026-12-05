@@ -99,8 +99,10 @@ static inline const char *monado_gfx_tooltip(int i, bool en) {
     case GFX_CLOUD: return en ? "Shadows Off takes priority over this setting." : "Sombras Desactivado tiene prioridad sobre este ajuste.";
     case GFX_PROP_LOD: return en ? "Intermediate mesh-LOD transitions of recognized trees, ivy and rocks only; final distances stay."
                                  : "Solo las transiciones intermedias de LOD de árboles, hiedra y rocas reconocidos; las distancias finales no cambian.";
-    case GFX_ACTOR_DISTANCE: return en ? "Scales the known monster visibility thresholds live. NPC coverage is still under investigation."
-                                        : "Ajusta en tiempo real los umbrales de visibilidad de monstruos identificados. Los PNJ siguen en investigación.";
+    case GFX_ACTOR_DISTANCE: return en ? "Scales the known monster visibility thresholds live. NPC coverage is still under investigation.\n"
+                                             "3x keeps many more monsters loaded and simulated: very CPU heavy."
+                                        : "Ajusta en tiempo real los umbrales de visibilidad de monstruos identificados. Los PNJ siguen en investigación.\n"
+                                          "3x mantiene cargados y simulados muchos más monstruos: muy exigente para la CPU.";
     case GFX_BLOOM: return en ? "Enhanced uses a wider bloom filter to reduce shimmer in motion."
                                : "Mejorado usa un filtro de bloom más amplio para reducir el parpadeo en movimiento.";
     case GFX_AO: return en ? "Original / Off / On: the game's temporal SSAO. Classic: its per-frame SSAO, without the faint trail\n"

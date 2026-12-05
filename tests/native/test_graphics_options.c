@@ -112,9 +112,9 @@ int main(void) {
         xcde_set_prop_lod_percent(200);
         float env = bitsf(xcde_live_prop_cull_radius_squared(fbits(r2)));
         assert(fabsf(env - 4.f * r2) <= 4.f * r2 * 1e-6f);
-        xcde_foliage_set_preset(GRASS_20X);
+        xcde_foliage_set_preset(GRASS_10X);
         float grass = bitsf(xcde_live_prop_cull_radius_squared(fbits(r2)));
-        assert(fabsf(grass - (r + 57.f * 19.f) * (r + 57.f * 19.f)) <= grass * 1e-6f);
+        assert(fabsf(grass - (r + 57.f * 9.f) * (r + 57.f * 9.f)) <= grass * 1e-6f);
         assert(xcde_live_prop_cull_radius_squared(fbits(NAN)) == fbits(NAN));
         assert(xcde_live_prop_cull_radius_squared(fbits(-1.f)) == fbits(-1.f));
         assert(xcde_live_prop_cull_radius_squared(0) == 0);  // the native zero sentinel

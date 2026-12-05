@@ -62,8 +62,10 @@ int main(int argc, char **argv) {
     assert(grass_lod_valid(-1) == GRASS_DEFAULT && grass_lod_valid(GRASS_PRESET_COUNT) == GRASS_DEFAULT);
     assert(grass_lod_scale(GRASS_ULTRA) == 3.f);
     for (int preset = GRASS_4X; preset < GRASS_PRESET_COUNT; ++preset)
-        assert(grass_lod_parse(grass_lod_ini[preset]) == preset);
-    assert(grass_lod_scale(GRASS_20X) == 20.f);
+        if (!grass_lod_retired(preset)) assert(grass_lod_parse(grass_lod_ini[preset]) == preset);
+    assert(grass_lod_scale(GRASS_RETIRED_20X) == 10.f);
+    assert(grass_lod_parse("20x") == GRASS_10X);  // retired: an old ini's 20x loads as 10x
+    assert(grass_lod_retired(GRASS_RETIRED_20X) && grass_lod_retired(GRASS_RETIRED_EXTREME) && !grass_lod_retired(GRASS_10X));
 #ifdef _WIN32
     assert(!_putenv_s("XCDE_GRASS_DISTANCE", "5"));
 #else

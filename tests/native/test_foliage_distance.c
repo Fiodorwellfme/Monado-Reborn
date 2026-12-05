@@ -105,7 +105,7 @@ int main(void) {
         assert(xcde_foliage_far_scaled(0, far, 1) == far);
         float expected = far * 1.5f;
         assert(xcde_foliage_far_scaled(0, far, 1.5f) == expected);
-        const float scales[] = {1.f, 1.5f, 2.f, 2.2f, 3.f, 4.f, 5.f, 6.f, 7.f, 8.f, 9.f, 10.f, 20.f};
+        const float scales[] = {1.f, 1.5f, 2.f, 2.2f, 3.f, 4.f, 5.f, 6.f, 7.f, 8.f, 9.f, 10.f};
         for (unsigned s = 0; s < sizeof scales / sizeof scales[0]; ++s) {
             float radius = xcde_foliage_far_scaled(0, far, scales[s]);
             assert(radius >= far && radius <= XCDE_FOLIAGE_MAX_RADIUS);
@@ -126,15 +126,17 @@ int main(void) {
     assert(xcde_foliage_pool_layout(0) == xcde_foliage_pool_layout(3) + 0x1c20);
     {
         // Bank-pressure step-down lowers the effective scale; a new preset clears it.
-        xcde_foliage_set_preset(13);  // 20x
-        assert(xcde_foliage_requested_scale() == 20.f);
-        assert(xcde_foliage_step_down("test"));
+        xcde_foliage_set_preset(12);  // 10x
         assert(xcde_foliage_requested_scale() == 10.f);
+        assert(xcde_foliage_step_down("test"));
+        assert(xcde_foliage_requested_scale() == 9.f);
         assert(xcde_foliage_cap_scale(3.f, "test"));
         assert(xcde_foliage_requested_scale() == 3.f);
         assert(!xcde_foliage_cap_scale(5.f, "test"));  // a cap only lowers
-        xcde_foliage_set_preset(13);
-        assert(xcde_foliage_requested_scale() == 20.f);
+        xcde_foliage_set_preset(12);
+        assert(xcde_foliage_requested_scale() == 10.f);
+        xcde_foliage_set_preset(13);  // retired 20x
+        assert(xcde_foliage_requested_scale() == 10.f);
         xcde_foliage_set_preset(1);  // Original 1x: nothing lower than 1x
         assert(!xcde_foliage_step_down("test"));
         assert(xcde_foliage_requested_scale() == 1.f);

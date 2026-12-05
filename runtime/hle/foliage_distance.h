@@ -6,14 +6,16 @@
 
 #define XCDE_FOLIAGE_DEFAULT_SCALE 1.7f
 #define XCDE_FOLIAGE_MIN_SCALE .5f
-#define XCDE_FOLIAGE_MAX_SCALE 20.f
+#define XCDE_FOLIAGE_MAX_SCALE 10.f
 #define XCDE_FOLIAGE_AUTHORED_MAX_RADIUS 500.f
 #define XCDE_FOLIAGE_MAX_RADIUS 10000.f
 /* Five layers of 5-unit cells need about 10 MB at the largest radius.
- * A 20x radius covers 400x the authored area, so reserve 512x patch capacity
- * and keep the placement lists separate from the grid-selector scratch. */
+ * A 10x radius covers 100x the authored area, so reserve 256x patch capacity
+ * (the 2.56x headroom Ultra had) and keep the placement lists separate from
+ * the grid-selector scratch. */
 #define XCDE_FOLIAGE_BITMAP_BYTES 0x1000000u
-#define XCDE_FOLIAGE_POOL_BYTES (0x380000u * 512u)
+#define XCDE_FOLIAGE_POOL_PARTS 256u
+#define XCDE_FOLIAGE_POOL_BYTES (0x380000u * XCDE_FOLIAGE_POOL_PARTS)
 #define XCDE_FOLIAGE_METADATA_BYTES 0x4000000u
 
 /* Scale the fade interval and preserve the broad 7000/8000 fallbacks. */

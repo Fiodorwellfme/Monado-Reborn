@@ -2629,15 +2629,17 @@ static void tab_graphics() {
     ImGui::SetNextItemWidth(260 * g_scale);
     if (monado_begin_combo(en ? "Grass distance" : "Distancia de la hierba", grass_labels[g.grass_lod])) {
         for (int i = 0; i < GRASS_PRESET_COUNT; ++i) {
-            if (i == GRASS_RETIRED_EXTREME) continue;
+            if (grass_lod_retired(i)) continue;
             if (ImGui::Selectable(grass_labels[i], i == g.grass_lod)) g.grass_lod = i;
             if (i == g.grass_lod) ImGui::SetItemDefaultFocus();
         }
         ImGui::EndCombo();
     }
     ImGui::SetItemTooltip("%s", en
-        ? "Scales grass, flowers, and other foliage. Higher settings increase rendering cost."
-        : "Escala la distancia de la hierba, las flores y el resto de la vegetación. Los valores más altos aumentan el coste de renderizado.");
+        ? "Scales grass, flowers, and other foliage. Higher settings increase rendering cost.\n"
+          "Above 4x the CPU work grows with the covered area (10x: 100 times Original): very CPU heavy."
+        : "Escala la distancia de la hierba, las flores y el resto de la vegetación. Los valores más altos aumentan el coste de renderizado.\n"
+          "Por encima de 4x el trabajo de la CPU crece con el área cubierta (10x: 100 veces Original): muy exigente para la CPU.");
     ImGui::SetNextItemWidth(260 * g_scale);
     ImGui::SliderInt(en ? "Environment Draw Distance" : "Distancia de dibujado del entorno",
                      &g.environment_draw_distance, XCDE_DRAW_DISTANCE_MIN_PERCENT,
