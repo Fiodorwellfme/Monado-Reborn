@@ -2910,7 +2910,7 @@ static void pass_size(int *w, int *h) {
     *h = (int)lroundf(*h * pass_sy);
 }
 
-static VkRect2D scissor_rect(void) {
+static VkRect2D scissor_rect(int inset_x, int inset_y) {
     int w, h;
     pass_size(&w, &h);
     if (!w) return (VkRect2D){{0, 0}, {pass_w, pass_h}};
@@ -2929,8 +2929,10 @@ static VkRect2D scissor_rect(void) {
         if (y1 > 1e9) y1 = 1e9;
         x = (int)x0; y = (int)y0; sw = (int)(x1 - x0); sh = (int)(y1 - y0);
     }
-    if (x < 0) { sw += x; x = 0; }
-    if (y < 0) { sh += y; y = 0; }
+    if (x < inset_x) { sw += x - inset_x; x = inset_x; }
+    if (y < inset_y) { sh += y - inset_y; y = inset_y; }
+    w -= inset_x;
+    h -= inset_y;
     if (w > (int)pass_w) w = (int)pass_w;
     if (h > (int)pass_h) h = (int)pass_h;
     if (x >= w || y >= h) { x = y = 0; sw = sh = 0; }
@@ -2941,8 +2943,8 @@ static VkRect2D scissor_rect(void) {
     return (VkRect2D){{x, y}, {(uint32_t)sw, (uint32_t)sh}};
 }
 
-static void apply_scissor(void) {
-    VkRect2D r = scissor_rect();
+static void apply_scissor(int inset_x, int inset_y) {
+    VkRect2D r = scissor_rect(inset_x, inset_y);
     if (!ss_need(SS_SC, !memcmp(&r, &ss.sc, sizeof r))) return;
     ss.sc = r;
     vkCmdSetScissor(vk_cmd(), 0, 1, &r);
@@ -3226,7 +3228,7 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
     begin_pass();
     VkCommandBuffer cb = vk_cmd();
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0; vp_wide = 0;
-    VkRect2D rect = scissor_rect();
+    VkRect2D rect = scissor_rect(0, 0);
     if (!rect.extent.width || !rect.extent.height) return;
     if (index >= 0 && (index >= (int)pass_ncolor || pass_color[index] == VK_FORMAT_UNDEFINED)) return;
     if (simple) {
@@ -14237,6 +14239,7 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
     g_wide_hud_scale = 0.0f;
     VkDescriptorImageInfo fii[64];
     float box_u = 1, box_ox = 0, box_oy = 0;
+    int menu_inset_x = 0, menu_inset_y = 0;
     uint8_t wide_ui = 0;
     float ui_s = ui_scale_factor();  // [XCDE] GitHub #121: HUD scale (1 = the game's own size)
     bool ui_s_draw = false;
@@ -14548,6 +14551,13 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
             }
             else if (ui_s != 1.0f && g_debug_frame && getenv("XCDE_UI_SCALE_LOG"))
                 LOG("[ui-scale] vs %llx: menu open (not scaled)\n", (unsigned long long)st.program->stages[0].code_addr);
+            // Clip the menu's sub-viewports (such as the selection glow at guest x=-17)
+            // without moving them. Field HUD can return before the menu latch expires;
+            // leave edge-shifted HUD and widened world overlays unclipped.
+            if (menu_open && hud_shift_x == 0 && !wide_ui) {
+                menu_inset_x = (int)floorf(fmaxf(box_ox, 0));
+                menu_inset_y = (int)floorf(fmaxf(box_oy, 0));
+            }
         }
         }  // (if !ui_stretch ...)
     }
@@ -15005,7 +15015,7 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
         }
         set_viewport(vx, vy, vw, vh, zn, zf);
         if (g_debug_frame) {
-            VkRect2D sr = scissor_rect();
+            VkRect2D sr = scissor_rect(menu_inset_x, menu_inset_y);
             LOG("[draw]   vp %.2f %.2f %.2f %.2f (stretch %.3f, fs hash %016llx) scissor %d %d %u %u | guest sc %d %d %d %d | pass %ux%u s %.4f %.4f | code %016llx %016llx\n",
                 vx, vp[1] * vp_sy + vp_oy, vw, vp[3] * vp_sy, k, (unsigned long long)g_cur_fs_hash, sr.offset.x, sr.offset.y,
                 sr.extent.width, sr.extent.height, st.scissor[0][0], st.scissor[0][1], st.scissor[0][2], st.scissor[0][3], pass_w, pass_h,
@@ -15016,7 +15026,7 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
         VkRect2D z = {{0, 0}, {0, 0}};
         if (ss_need(SS_SC, !memcmp(&z, &ss.sc, sizeof z))) { ss.sc = z; vkCmdSetScissor(cb, 0, 1, &z); }
     } else {
-        apply_scissor();
+        apply_scissor(menu_inset_x, menu_inset_y);
     }
     float rs0[4] = {vp_sx, vp_sy, vp_ox, vp_oy};
     uint64_t prof_t1_ = prof ? SDL_GetTicksNS() : 0;
