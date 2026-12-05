@@ -139,11 +139,13 @@ NVN(nvnCommandBufferBeginRecording) {
     rec(c, cb, CMD_BARRIER, 0);  // makes sure memory exists; the list starts here
     cb->start = cb->mem + cb->used - sizeof(CmdRec);
 }
+uint64_t g_nvn_last_list;  // [XCDE] T-EARLY-EXEC (objects.c): the list the game finished recording last
 NVN(nvnCommandBufferEndRecording) {
     NvnCmdBuf *cb = cb_of(A(0));
     rec(c, cb, CMD_END, 0);
     cb->recording = false;
     cmdbuf_cache_reset(cb);
+    __atomic_store_n(&g_nvn_last_list, cb->start, __ATOMIC_RELEASE);
     RET(cb->start);
 }
 NVN(nvnCommandBufferIsRecording) { RET(cb_of(A(0))->recording); }

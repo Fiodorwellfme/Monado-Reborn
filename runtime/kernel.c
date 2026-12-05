@@ -1,5 +1,6 @@
 // A small Horizon kernel: handles, threads, synchronization, memory, and the SVC dispatcher.
 #include "diag/diag.h"
+#include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -409,6 +410,15 @@ static void thread_start(KThread *t) {
     }
     pthread_mutex_unlock(&g_klock);
     int err = pthread_create(&t->host, &attr, thread_main, t);
+#ifndef _WIN32
+    // [XCDE] memory plan: under strict overcommit (vm.overcommit_memory=2) or a container limit the 256 MB stack can be
+    // refused; deep guest recursion is rare, so a 64 MB stack beats ending the game here
+    if (err == EAGAIN || err == ENOMEM) {
+        LOG("[kernel] guest thread %llu: 256 MB host stack refused (%d), retrying with 64 MB\n", (unsigned long long)t->id, err);
+        pthread_attr_setstacksize(&attr, 64ull << 20);
+        err = pthread_create(&t->host, &attr, thread_main, t);
+    }
+#endif
     pthread_attr_destroy(&attr);
     if (err) {  // a guest thread that cannot exist would hang the game (or the deterministic baton) later, silently
         LOG("FATAL: cannot create the host thread for guest thread %llu (entry %llx): error %d\n", (unsigned long long)t->id,

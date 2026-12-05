@@ -110,13 +110,13 @@ def main():
         'test_precompile_sig': ['runtime/nvn/vulkan/precompile_sig.c', '-DXCDE_SHADER_SIG="native"'],
     }
     strict_tests = {
-        'test_cliff_batch', 'test_display_options', 'test_foliage_distance', 'test_gpu_probe',
+        'test_cliff_batch', 'test_display_options', 'test_foliage_distance', 'test_gpu_probe', 'test_memory_policy',
         'test_graphics_options', 'test_port_core', 'test_render_policy', 'test_precompile_sig',
         'test_settings_roundtrip', 'test_stick_click', 'test_tex_resize', 'test_title_exit_model', 'test_ui_scale',
         'test_window_size',
     }
     standalone_tests = [
-        'test_cliff_batch', 'test_display_options', 'test_port_core', 'test_gpu_probe',
+        'test_cliff_batch', 'test_display_options', 'test_port_core', 'test_gpu_probe', 'test_memory_policy',
         'test_render_policy', 'test_settings_roundtrip', 'test_stick_click', 'test_tex_resize',
         'test_time_math', 'test_movie_buf', 'test_title_exit_model', 'test_ui_scale', 'test_window_size',
         'test_utf8_paths',

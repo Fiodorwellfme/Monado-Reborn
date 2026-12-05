@@ -179,6 +179,7 @@ extern "C" bool menu_handle_event(const SDL_Event *e) {
         return true;
     }
     if (open_ && key_pressed && e->key.scancode == SDL_SCANCODE_ESCAPE) {
+        if (menu_hud_preview_active() && hud_preview_fullscreen.exchange(false)) return true;
         open_ = false;
         input_reset();
         return true;
@@ -303,6 +304,7 @@ static ImGuiKey pad_key(Uint8 b) {
     case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return ImGuiKey_GamepadL1;
     case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return ImGuiKey_GamepadR1;
     case SDL_GAMEPAD_BUTTON_START: return ImGuiKey_GamepadStart;
+    case SDL_GAMEPAD_BUTTON_BACK: return ImGuiKey_GamepadBack;
     default: return ImGuiKey_None;
     }
 }
@@ -328,6 +330,10 @@ static void overlay_controller_back() {
     if (g.ActiveId) ImGui::ClearActiveID();
     if (g.OpenPopupStack.Size > 0) {
         ImGui::ClosePopupToLevel(g.OpenPopupStack.Size-1, true);
+        return;
+    }
+    if (menu_hud_preview_active() && hud_preview_fullscreen.exchange(false)) {
+        hud_selecting = false;
         return;
     }
     ImGuiWindow *child = g.NavWindow ? g.NavWindow->RootWindowForNav : nullptr;
@@ -1523,7 +1529,7 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
             ctx->IO.AddKeyAnalogEvent(ImGuiKey_GamepadRStickDown, false, 0.f);
         }
     }
-    if (!open_ && !show_counter && hint_done && !show_toast) { perf_overlay_draw(false, 1, w, h); return; }  // (stops its GPU timing / sampling)
+    if (!open_ && !show_counter && hint_done && !show_toast) { perf_overlay_draw(false, 1, w, h, w, h); return; }  // (stops its GPU timing / sampling)
     if (!ctx) {
         ctx = ImGui::CreateContext();
         ImGui::SetCurrentContext(ctx);
@@ -1611,7 +1617,7 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
     want_text_input = open_ && io.WantTextInput;
     // Hidden under the Options panels, except while a picture setting (or its own size / corner) is previewed.
     const bool counter_visible = show_counter && !hud_preview_open && (!open_ || options_preview_t > 0.f);
-    perf_overlay_draw(counter_visible, font_h / 16.0f, logical.x, logical.y);  // [XCDE] GitHub #39: simple / detailed (perf_overlay.h)
+    perf_overlay_draw(counter_visible, font_h / 16.0f, logical.x, logical.y, w, h);  // [XCDE] GitHub #39: simple / detailed (perf_overlay.h)
     if (!hint_done && !open_ && !show_toast) launch_hint(font_h / 16.0f, now);
     if (show_toast) draw_toast(font_h / 16.0f, now);
     ImGui::Render();

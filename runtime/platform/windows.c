@@ -34,7 +34,23 @@ static bool lazy_commit(uint64_t a) {
     if (mi.State == MEM_COMMIT) return (mi.Protect & 0xFF) == PAGE_READWRITE && !(mi.Protect & PAGE_GUARD);
     if (mi.State != MEM_RESERVE) return false;
     uint64_t base = a & ~(COMMIT_CHUNK - 1);
-    return VirtualAlloc((void *)(uintptr_t)base, COMMIT_CHUNK, MEM_COMMIT, PAGE_READWRITE) != NULL;
+    if (VirtualAlloc((void *)(uintptr_t)base, COMMIT_CHUNK, MEM_COMMIT, PAGE_READWRITE)) return true;
+    // [XCDE] memory plan: out of commit charge (RAM + pagefile). A system-managed pagefile grows on demand and other
+    // programs (and the renderer's pressure trims) give memory back, so wait for it - a stall - for up to ~5 s before
+    // the access is reported as the crash it then is, with the cause in the log.
+    DWORD err = GetLastError();
+    if (err != ERROR_COMMITMENT_LIMIT && err != ERROR_NOT_ENOUGH_MEMORY && err != ERROR_OUTOFMEMORY) return false;
+    for (int i = 0; i < 100; i++) {
+        Sleep(50);
+        if (VirtualAlloc((void *)(uintptr_t)base, COMMIT_CHUNK, MEM_COMMIT, PAGE_READWRITE)) return true;
+    }
+    MEMORYSTATUSEX ms = {.dwLength = sizeof ms};
+    GlobalMemoryStatusEx(&ms);
+    rt_logf("FATAL: out of memory: Windows refused to commit 64 KB of game memory at %llx for 5 s (error %lu; %llu MB "
+            "RAM free, %llu MB commit charge left). Close other programs or enlarge the pagefile.\n",
+            (unsigned long long)base, err, (unsigned long long)(ms.ullAvailPhys >> 20),
+            (unsigned long long)(ms.ullAvailPageFile >> 20));
+    return false;
 }
 
 static bool g_report_crashes;
@@ -105,9 +121,9 @@ bool plat_reset_guest(uint64_t lo, uint64_t hi) {
 void plat_commit(uint64_t addr, uint64_t size) {
     if (!size) return;
     uint64_t a = addr & ~0xFFFull, e = (addr + size + 0xFFF) & ~0xFFFull;
-    if (!VirtualAlloc((void *)(uintptr_t)a, e - a, MEM_COMMIT, PAGE_READWRITE))
-        rt_logf("[plat] commit %llx+%llx failed (%lu)\n", (unsigned long long)addr,
-                (unsigned long long)size, GetLastError());
+    if (!VirtualAlloc((void *)(uintptr_t)a, e - a, MEM_COMMIT, PAGE_READWRITE))  // (pages then commit on first touch)
+        rt_logf("[plat] commit %llx+%llx failed (%lu): committed on first use instead (low RAM + pagefile)\n",
+                (unsigned long long)addr, (unsigned long long)size, GetLastError());
 }
 
 int plat_protect(uint64_t addr, uint64_t size, int prot) {
@@ -423,6 +439,40 @@ void plat_mem_info(uint64_t *priv, uint64_t *ws, uint64_t *guest_commit) {
         a = (uint64_t)(uintptr_t)mi.BaseAddress + mi.RegionSize;
     }
     *guest_commit = c;
+}
+
+bool plat_range_touched(uint64_t addr, uint64_t size) {
+    // the working set: a committed page the game never touched has never been in it
+    typedef BOOL(WINAPI * QwsFn)(HANDLE, PVOID, DWORD);
+    static QwsFn qws;
+    static int init;
+    if (!init) {
+        init = 1;
+        qws = (QwsFn)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "K32QueryWorkingSetEx");
+    }
+    if (!qws) return true;
+    typedef struct { PVOID va; ULONG_PTR attr; } Ws;  // (PSAPI_WORKING_SET_EX_INFORMATION; bit 0 of attr: Valid)
+    static Ws ws[512];  // (render thread only)
+    for (uint64_t at = addr & ~4095ull, end = addr + size; at < end;) {
+        uint64_t n = (end - at + 4095) / 4096;
+        if (n > 512) n = 512;
+        for (uint64_t i = 0; i < n; i++) ws[i] = (Ws){(PVOID)(uintptr_t)(at + i * 4096), 0};
+        if (!qws(GetCurrentProcess(), ws, (DWORD)(n * sizeof ws[0]))) return true;
+        for (uint64_t i = 0; i < n; i++)
+            if (ws[i].attr & 1) return true;
+        at += n * 4096;
+    }
+    return false;
+}
+
+bool plat_mem_status(uint64_t *total, uint64_t *avail, uint64_t *commit_avail) {
+    MEMORYSTATUSEX ms = {.dwLength = sizeof ms};
+    *total = *avail = *commit_avail = 0;
+    if (!GlobalMemoryStatusEx(&ms)) return false;
+    *total = ms.ullTotalPhys;
+    *avail = ms.ullAvailPhys;
+    *commit_avail = ms.ullAvailPageFile;  // (the commit charge left: RAM plus pagefile)
+    return true;
 }
 
 // [XCDE] T169: XCDE_MEM_MAP - committed private memory outside the guest window, grouped by allocation (the largest 24
