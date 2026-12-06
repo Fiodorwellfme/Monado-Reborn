@@ -888,6 +888,8 @@ TITLE_EXIT_PATCHES = {
     0x70002979f8: (0xb8787b56, _title_rows, 'first native row-label iteration; insert into verified spare capacity'),
     0x7000297a50: (0xb9400328, _title_render_action, 'native label-render action; preserve stored Exit action'),
     0x7000297c80: (0x940b9138, _title_label, 'native row text setter; authored Exit label'),
+    0x7000298450: (0xd10103ff, _prefix('xcde_title_exit_select'), 'native title initial select; scroll desired action into the 7-row window'),
+    0x70002986c0: (0xd10103ff, _prefix('xcde_title_exit_move', True), 'native title cursor move; scroll across 8+ logical rows'),
     0x70003c48e0: (0x7100181f, _title_confirm_action, 'confirmed selection; enter existing native confirmation route'),
     0x70003c4be4: (0xaa0003f3, _title_force_prompt, 'checked title owner; Exit always asks, including Future Connected'),
     0x70003c4c54: (0x12800014, _title_prompt_label, 'native confirmation construction after original bypass conditions'),
@@ -920,6 +922,11 @@ def _system_child(gen, addr):
             'extern void xcde_system_exit_child(Cpu *c); xcde_system_exit_child(c); }')
 
 
+def _system_move(gen, addr):
+    return ('{ ' + _native_call(gen, addr, 0x70002944c0) +
+            'extern void xcde_system_exit_after_move(Cpu *c); xcde_system_exit_after_move(c); }')
+
+
 def _system_options_sound(gen, addr):
     # The Monado Options row leaves through the native rejected-selection path (it only opens the host overlay):
     # play the confirm sound (0x6b, as the native rows do) instead of the reject sound there.
@@ -941,6 +948,7 @@ SYSTEM_EXIT_PATCHES = {
     0x7000294690: (0xa9be4ff4, _prefix('xcde_system_exit_update'), 'native System frame update; update seventh widget, mirror Title Screen permission'),
     0x7000294070: (0xd10103ff, _prefix('xcde_system_exit_help', True), 'native help setter; authored Exit help only on the seventh row'),
     0x7000294680: (0xb9402808, _prefix('xcde_system_exit_selected', True), 'native selected row getter; accept verified seventh row'),
+    0x70003b59cc: (0x97fb7abd, _system_move, 'native System cursor move; sync physical rows when ListCursor scrolls'),
     0x70003b5a18: (0x97fb7b1a, _system_action, 'confirmed System selection; route Exit through native Title Screen confirmation'),
     0x70003b5a48: (0x97fb7b0e, _system_action, 'native System action validation; temporary Exit action alias'),
     0x70003b5aac: (0x97fb7af5, _system_action, 'native System dispatch; retain original Title Screen enabled check'),
