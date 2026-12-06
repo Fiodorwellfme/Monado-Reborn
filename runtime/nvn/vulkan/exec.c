@@ -11493,6 +11493,23 @@ static bool world_hp_fill(CmdRec *r, bool indexed, unsigned w0, unsigned h0,
            st.viewport[0][2] == 40 && st.viewport[0][3] == 8;
 }
 
+// These overlays keep their native size even when field HUD scaling is enabled.
+static bool loading_logo_draw(const CmdRec *r, bool indexed, const ShaderInfo *fi, uint64_t frame) {
+    if (!indexed || r->x[6] != 1) return false;
+    static uint64_t backdrop_frame = UINT64_MAX;
+    uint64_t vs = st.program->stages[0].code_hash, fs = st.program->stages[1].code_hash;
+    unsigned w = tex_wh[1][0][0], h = tex_wh[1][0][1];
+    if (vs == 0x667acba11fccef3full && fs == 0x2f27feadc02db328ull &&
+        fi->ntex == 1 && r->x[2] == 6) {
+        if (w == 584 && h == 584) backdrop_frame = frame;
+        return (w == 248 && h == 504) ||
+               (backdrop_frame == frame && w == h && (w == 584 || w == 80 || w == 144));
+    }
+    return vs == 0x81502cc47d5be13eull && fs == 0x22d2d0ca8e135fe4ull &&
+           fi->ntex == 2 && r->x[2] == 4 && w == 248 && h == 504 &&
+           tex_wh[1][1][0] == w && tex_wh[1][1][1] == h;
+}
+
 static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax, float *ay,
                              HudScaleGroup *group, bool *party_spell_draw, float hit_box[4]) {
     *party_spell_draw = false;
@@ -11506,6 +11523,15 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
     static uint64_t uf_frame = ~0ull;
     if (uf_frame != frame) { uf_frame = frame; ui_scale_frame_begin(&uf, fw, fh); }
     uint64_t vs = st.program->stages[0].code_hash, fs = st.program->stages[1].code_hash;
+    static uint64_t expanded_minimap_frame = UINT64_MAX;
+    // The expanded map tiles and icons use their own centered mask.
+    if (ntex == 2 && tex_wh[1][1][0] == 696 && tex_wh[1][1][1] == 696 &&
+        ((vs == 0x81502cc47d5be13eull && fs == 0x22d2d0ca8e135fe4ull) ||
+         (vs == 0x4fc8fb32ce0e7f7eull && fs == 0xe306e8d82c797fe4ull) ||
+         (vs == 0x1683e251045be13eull && fs == 0x8b0e20708e135fe4ull))) {
+        expanded_minimap_frame = frame;
+        return false;
+    }
     // Route dots use the minimap viewport, with many small quads in one draw.
     if (vs == 0x1683e251045be13eull && fs == 0x8b0e20708e135fe4ull && ntex == 2 &&
         tex_wh[1][0][0] == 16 && tex_wh[1][0][1] == 16 &&
@@ -11542,7 +11568,11 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
     }
     uint32_t count = (uint32_t)r->x[2], inst = (uint32_t)(indexed ? r->x[6] : r->x[4]);
     static uint64_t achievement_frame = UINT64_MAX;
-    static float achievement_plate[4];
+    static UiNoticeStack achievement_plates;
+    if (achievement_frame != frame) {
+        achievement_frame = frame;
+        achievement_plates.count = 0;
+    }
     // Match the plate before the portrait draws, which have their own viewports.
     static uint64_t affinity_portrait_frame = UINT64_MAX;
     static float affinity_portrait_center[2];
@@ -11556,7 +11586,7 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         affinity_portrait_center[1] = vp[1] + 16;
         float portrait_box[4] = {vp[0], vp[1], vp[0] + 32, vp[1] + 32};
         if (hit_box) memcpy(hit_box, portrait_box, sizeof portrait_box);
-        bool in_notice = achievement_frame == frame && ui_scale_in_plate(portrait_box, achievement_plate);
+        bool in_notice = ui_scale_notice_contains(&achievement_plates, portrait_box);
         *ax = fw;
         *ay = in_notice ? 0.5f * fh : fh;
         *group = in_notice ? HUD_SCALE_ACHIEVEMENT : HUD_SCALE_AFFINITY;
@@ -11685,39 +11715,38 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
     bool achievement_backdrop = vs == 0x81502cc47d5be13eull && fs == 0x2ce1fef6d2fe4bd0ull &&
         indexed && count == 4 && inst == 1 && ntex == 3 && sprite_w == 344 && sprite_h == 88 &&
         tex_wh[1][1][0] == 8 && tex_wh[1][1][1] == 8 &&
-        vp[0] >= 0.65f * fw && vp[1] >= 0.35f * fh && vp[1] <= 0.60f * fh &&
+        vp[0] >= 0.65f * fw && vp[1] >= 0.25f * fh && vp[1] <= 0.70f * fh &&
         vp[2] == 344 && vp[3] == 88;
     bool achievement_sprite = have_box && sprite && indexed && count == 6 && inst == 1 &&
         sprite_w == 344 && sprite_h == 88 && box[0] >= 0.65f * fw &&
-        box[1] >= 0.35f * fh && box[1] <= 0.60f * fh;
+        box[1] >= 0.25f * fh && box[1] <= 0.70f * fh;
     if (achievement_backdrop || achievement_sprite) {
-        achievement_frame = frame;
-        if (achievement_backdrop) {
-            achievement_plate[0] = vp[0];
-            achievement_plate[1] = vp[1];
-            achievement_plate[2] = vp[0] + vp[2];
-            achievement_plate[3] = vp[1] + vp[3];
-        } else {
-            memcpy(achievement_plate, box, sizeof achievement_plate);
-        }
+        const float backdrop_box[4] = {vp[0], vp[1], vp[0] + vp[2], vp[1] + vp[3]};
+        ui_scale_record_notice(&achievement_plates, achievement_backdrop ? backdrop_box : box, serial);
     }
-    bool pickup_icon = have_box && achievement_frame == frame &&
+    bool pickup_icon = have_box && achievement_plates.count &&
         vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
         ntex == 1 && count == 4 && inst == 1 && sprite_w == 416 && sprite_h == 320 &&
-        ui_scale_in_plate(box, achievement_plate);
-    bool affinity_hearts = have_box && achievement_frame == frame &&
+        ui_scale_notice_contains(&achievement_plates, box);
+    bool affinity_hearts = have_box && achievement_plates.count &&
         vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
         ntex == 1 && count == 4 && inst == 1 && sprite_w == 480 && sprite_h == 64 &&
-        ui_scale_in_plate(box, achievement_plate);
-    bool notice_icon = have_box && achievement_frame == frame &&
+        ui_scale_notice_contains(&achievement_plates, box);
+    bool notice_icon = have_box && achievement_plates.count &&
         vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
         ntex == 1 && count == 4 && inst == 1 &&
         ((sprite_w == 448 && sprite_h == 280) || (sprite_w == 512 && sprite_h == 256)) &&
-        box[2] >= achievement_plate[0] - 16 && box[0] <= achievement_plate[2] + 16 &&
-        box[3] >= achievement_plate[1] - 16 && box[1] <= achievement_plate[3] + 48;
-    if (achievement_backdrop || achievement_sprite || pickup_icon || affinity_hearts || notice_icon ||
-        (have_box && achievement_frame == frame && layout_text && glyph_text &&
-         ui_scale_in_plate(box, achievement_plate))) {
+        ui_scale_notice_prompt(&achievement_plates, box);
+    bool atlas_quad = vs == 0x8035ea9b9af67e59ull && fs == 0xb46dac89bce794eaull &&
+                      ntex == 1 && count == 4;
+    bool notice_badge = have_box && achievement_plates.count &&
+        indexed && inst == 1 &&
+        ((atlas_quad && !(sprite_w == 672 && sprite_h == 384) &&
+          !(sprite_w == 160 && sprite_h == 40)) || (sprite && count == 6)) &&
+        ui_scale_recent_notice_badge(&achievement_plates, box, serial);
+    if (achievement_backdrop || achievement_sprite || pickup_icon || affinity_hearts || notice_icon || notice_badge ||
+        (have_box && achievement_plates.count && layout_text && glyph_text &&
+         ui_scale_notice_contains(&achievement_plates, box))) {
         *ax = fw;
         *ay = 0.5f * fh;
         *group = HUD_SCALE_ACHIEVEMENT;
@@ -11751,7 +11780,7 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         fabsf(0.5f * (box[1] + box[3]) - affinity_portrait_center[1]) < 1.0f &&
         box[2] - box[0] >= 24 && box[2] - box[0] <= 40 &&
         box[3] - box[1] >= 24 && box[3] - box[1] <= 40) {
-        bool in_notice = achievement_frame == frame && ui_scale_in_plate(box, achievement_plate);
+        bool in_notice = ui_scale_notice_contains(&achievement_plates, box);
         *ax = fw;
         *ay = in_notice ? 0.5f * fh : fh;
         *group = in_notice ? HUD_SCALE_ACHIEVEMENT : HUD_SCALE_AFFINITY;
@@ -11821,9 +11850,6 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         *group = HUD_SCALE_ENEMY;
         return true;
     }
-    // The loading logo is a stack of sprites around the animated emblem.
-    // Use the large backdrop to identify the shared 80 and 144 px layers.
-    static uint64_t loading_logo_frame = UINT64_MAX;
     // The opening animation draws a masked line before the illustration.
     static uint64_t area_title_frame = UINT64_MAX;
     bool title_art = sprite && inst == 1 && count == 6 && sprite_w == 1024 && sprite_h == 296;
@@ -11846,15 +11872,6 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
                           box[1] >= 0.42f * fh && box[3] <= 0.60f * fh;
         if (title_effect || title_text) return false;
     }
-    bool logo_backdrop = sprite && count == 6 && sprite_w == 584 && sprite_h == 584;
-    if (logo_backdrop) loading_logo_frame = frame;
-    bool logo_layer = sprite && count == 6 && loading_logo_frame == frame &&
-                      sprite_w == sprite_h && (sprite_w == 80 || sprite_w == 144);
-    bool emblem_texture = sprite_w == 248 && sprite_h == 504;
-    bool static_emblem = sprite && count == 6 && emblem_texture;
-    bool animated_emblem = vs == 0x81502cc47d5be13eull && fs == 0x22d2d0ca8e135fe4ull &&
-                           count == 4 && ntex == 2 && emblem_texture &&
-                           tex_wh[1][1][0] == 248 && tex_wh[1][1][1] == 504;
     // Auto-save can draw without the loading-screen backdrop.
     bool autosave_sprite = false;
     if (have_box && sprite && count == 6 && inst == 1 && sprite_w == sprite_h &&
@@ -11867,13 +11884,12 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
                             addr == 0x72868d8000ull || addr == 0x72868dd000ull;
         }
     }
-    if (autosave_sprite && loading_logo_frame != frame) {
+    if (autosave_sprite) {
         *ax = 0;
         *ay = fh;
         *group = HUD_SCALE_AUTOSAVE;
         return true;
     }
-    if (logo_backdrop || logo_layer || static_emblem || animated_emblem) return false;
     static uint64_t chance_plate_frame = UINT64_MAX;
     static float chance_plate[4];
     if (have_box && sprite && inst == 1 && count == 6) {
@@ -11972,15 +11988,25 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         minimap_left = box[0];
         minimap_bottom = box[3];
     }
-    // The day/night icon and location name can sit below the minimap bounds.
+    // The clock is drawn before its day/night icon when the map is expanded.
     static uint64_t minimap_caption_frame = UINT64_MAX;
-    bool caption_bounds = box[0] >= 0.80f * fw && box[2] <= 1.02f * fw &&
-                          box[1] >= 0.18f * fh && box[3] <= 0.34f * fh;
-    bool caption_icon = minimap_frame == frame && caption_bounds && sprite &&
-                        indexed && r->x[0] == 4 && count == 6 && inst == 1 &&
-                        sprite_w == 56 && sprite_h == 56;
+    bool caption_bounds = ui_scale_minimap_caption(box, fw, fh);
+    bool caption_icon = (minimap_frame == frame || expanded_minimap_frame == frame) &&
+                        caption_bounds && sprite && indexed && r->x[0] == 4 &&
+                        count == 6 && inst == 1 && sprite_w == 56 && sprite_h == 56;
     if (caption_icon) minimap_caption_frame = frame;
-    if (caption_icon || (minimap_caption_frame == frame && caption_bounds && layout_text && glyph_text)) {
+    bool caption_text = (minimap_caption_frame == frame || expanded_minimap_frame == frame) &&
+                        caption_bounds && layout_text && glyph_text;
+    if (caption_icon || caption_text) {
+        *ax = fw;
+        *ay = 0;
+        *group = HUD_SCALE_MAP;
+        return true;
+    }
+    bool compact_minimap_active = expanded_minimap_frame != frame &&
+        minimap_frame != UINT64_MAX && frame - minimap_frame <= 1;
+    if (compact_minimap_active && indexed && inst == 1 && (sprite && count == 6) &&
+        sprite_w == 88 && sprite_h == 88 && ui_scale_minimap_side_icon(box, minimap_left, fw, fh)) {
         *ax = fw;
         *ay = 0;
         *group = HUD_SCALE_MAP;
@@ -12029,7 +12055,9 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         box[1] >= 0.30f * fh && box[3] <= 0.48f * fh &&
         ((layout_text && glyph_text) || (vs == 0x8035ea9b9af67e59ull &&
          fs == 0xb46dac89bce794eaull && ntex == 1 && sprite_w == 384 && sprite_h == 192));
-    if (command_legend) {
+    bool command_sheen = indexed && sprite && count == 6 && inst == 1 &&
+        sprite_w == 320 && sprite_h == 40 && ui_scale_command_sheen(box, fw, fh);
+    if (command_legend || command_sheen) {
         *ax = fw;
         *ay = 0;
         *group = HUD_SCALE_COMMANDS;
@@ -12074,12 +12102,12 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         box[1] >= 0.69f * fh && box[3] <= 1.02f * fh;
     // The collapsed Story shortcut has no memo panel in the draw stream.
     bool story_shortcut = false;
-    if (box[0] >= 0.88f * fw && box[1] >= 0.92f * fh &&
-        box[2] <= 1.02f * fw && box[3] <= 1.02f * fh) {
+    if (!(uf.footer || uf.footer_prev) && ui_scale_story_shortcut_slot(box, fw, fh)) {
         const NvnTexture *button = memo_sprite && sprite_w == 48 && sprite_h == 48
             ? shader_texture_object(1, &fi->tex[0]) : NULL;
-        story_shortcut = (button && button->format == 0x4d && button->addr == 0x728cac9000ull) ||
-            (glyph_text && layout_text && inst == 5 && sprite_w == 1852 && sprite_h == 2196 &&
+        bool button_atlas = indexed && atlas_quad && inst == 1 && sprite_w == 384 && sprite_h == 192;
+        story_shortcut = (button && button->format == 0x4d) || button_atlas ||
+            (glyph_text && layout_text && inst <= 16 &&
              (fs == 0xa273bfef2c460957ull || fs == 0x01d12398c94b9eefull || fs == 0x8cb487e7c14cf9bbull));
     }
     if (story_shortcut ||
@@ -14303,6 +14331,7 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
             scale_timing_flare = ui_s != 1.0f && hud_scale_group_enabled(disabled, HUD_SCALE_TIMING);
         }
     }
+    static uint64_t title_prompt_frame = UINT64_MAX;
     // Detect title art before the presented-target and HUD-preview checks.
     // The title layout can be emitted into the intermediate HUD target.
     if (st.rt.ncolor == 1 && st.rt.color[0] &&
@@ -14318,6 +14347,7 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
             if (g_debug_frame && ui_scale_menu_frame != ui_frame)
                 LOG("[ui-scale] frame %llu: title screen boundary\n", (unsigned long long)ui_frame);
             ui_scale_menu_frame = ui_frame;
+            if (tile->width == 600) title_prompt_frame = ui_frame;
         }
     }
 
@@ -14537,8 +14567,16 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
                 if (n < 1) n = 1;
                 if (n <= 127) wide_ui = (uint8_t)(n | (along_y ? 0x80 : 0));
             }
+            bool loading_logo = loading_logo_draw(r, indexed, pr->fi, ui_frame);
+            uint64_t prompt_vs = st.program->stages[0].code_hash, prompt_fs = st.program->stages[1].code_hash;
+            bool title_prompt = edge_hud && title_prompt_frame == ui_frame &&
+                indexed && mode == 7 && r->x[2] == 4 && draw_inst > 1 && pr->fi->ntex == 1 &&
+                ((prompt_vs == 0x6e9cb8abbdb6526aull && prompt_fs == 0xa273bfef2c460957ull) ||
+                 (prompt_vs == 0x1ab787fcb8842a77ull &&
+                  (prompt_fs == 0x01d12398c94b9eefull || prompt_fs == 0x8cb487e7c14cf9bbull)));
+            if (edge_hud && (loading_logo || title_prompt)) hud_shift_x = box_ox;
             // [XCDE] #121: the HUD only - menus are whole-screen layouts and stay as the game draws them
-            if ((ui_s != 1.0f || g_settings.hide_hud || preview || edge_hud) && !ui_menu) {
+            if (!loading_logo && (ui_s != 1.0f || g_settings.hide_hud || preview || edge_hud) && !ui_menu) {
                 bool party_spell_draw;
                 bool hud_draw = ui_scale_element(r, indexed, pr->fi, &ui_s_ax, &ui_s_ay, &preview_group,
                                                  &party_spell_draw, preview ? preview_box : NULL);

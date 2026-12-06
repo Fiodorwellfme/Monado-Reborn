@@ -26,8 +26,65 @@ int main(void) {
     assert(ui_scale_percent(0) == 100 && ui_scale_percent(30) == UI_SCALE_MIN && ui_scale_percent(75) == 75 &&
            ui_scale_percent(150) == 100);
 
+    // Approximate guest bounds from the 1720x720 screenshots, with the
+    // 220 px centered-box gutter removed from the detached layers.
+    const float notice_plate[] = {952, 395, 1296, 483};
+    const float notice_icon[] = {966, 427, 990, 451};
+    const float reputation_stars[] = {1052, 422, 1140, 454};
+    const float unrelated_marker[] = {925, 384, 941, 400};
+    assert(ui_scale_notice_badge(notice_icon, notice_plate));
+    assert(ui_scale_notice_badge(reputation_stars, notice_plate));
+    assert(!ui_scale_notice_badge(unrelated_marker, notice_plate));
+    assert(!ui_scale_notice_badge(notice_plate, notice_plate));
+
+    UiNoticeStack notices = {0};
+    const float upper_plate[] = {952, 310, 1296, 398};
+    const float upper_badge[] = {970, 343, 1002, 375};
+    const float upper_prompt[] = {1230, 400, 1260, 423};
+    ui_scale_record_notice(&notices, upper_plate, 100);
+    ui_scale_record_notice(&notices, notice_plate, 106);
+    ui_scale_record_notice(&notices, upper_plate, 108);
+    assert(notices.count == 2);
+    assert(ui_scale_notice_contains(&notices, upper_badge));
+    assert(ui_scale_notice_contains(&notices, notice_icon));
+    assert(ui_scale_notice_prompt(&notices, upper_prompt));
+    assert(ui_scale_recent_notice_badge(&notices, upper_badge, 120));
+    assert(ui_scale_recent_notice_badge(&notices, notice_icon, 120));
+    assert(ui_scale_recent_notice_badge(&notices, reputation_stars, 120));
+    assert(!ui_scale_recent_notice_badge(&notices, upper_badge, 141));
+    assert(!ui_scale_recent_notice_badge(&notices, unrelated_marker, 120));
+    notices.count = 0;
+    assert(!ui_scale_notice_contains(&notices, upper_badge));
+
+    const float compact_auto_run[] = {1059, 4, 1130.4f, 75.4f};
+    const float expanded_auto_run[] = {1207, 4, 1278.4f, 75.4f};
+    assert(ui_scale_minimap_side_icon(compact_auto_run, 1095, W, H));
+    assert(!ui_scale_minimap_side_icon(expanded_auto_run, 1095, W, H));
+
+    const float auto_run_sheen[] = {960, 274, 1280, 314};
+    const float auto_run_sweep[] = {1080, 274, 1400, 314};
+    const float map_panel[] = {316, 46, 944, 674};
+    const float story_button[] = {1221, 666, 1269, 714};
+    const float localized_story[] = {1100, 681, 1228, 705};
+    assert(ui_scale_command_sheen(auto_run_sheen, W, H));
+    assert(ui_scale_command_sheen(auto_run_sweep, W, H));
+    assert(!ui_scale_command_sheen(map_panel, W, H));
+    assert(ui_scale_story_shortcut_slot(story_button, W, H));
+    assert(ui_scale_story_shortcut_slot(localized_story, W, H));
+    assert(!ui_scale_story_shortcut_slot(auto_run_sheen, W, H));
+
+    // Clock layers precede the moon and area name in the expanded map capture.
+    const float clock[] = {1194.8f, 167.2f, 1251, 198.8f};
+    const float moon[] = {1144, 155, 1200, 211};
+    const float area_name[] = {1027.2f, 195.5f, 1251.3f, 230.5f};
+    assert(ui_scale_minimap_caption(clock, W, H));
+    assert(ui_scale_minimap_caption(moon, W, H));
+    assert(ui_scale_minimap_caption(area_name, W, H));
+    assert(!ui_scale_minimap_caption(map_panel, W, H));
+    assert(!ui_scale_minimap_caption(auto_run_sheen, W, H));
+
     // At native size, the 16:9 box moves without changing widget size or its authored edge margin.
-    const float widths[] = {1680, 2560, 3840}; // 21:9, 32:9, 48:9 at 720 px tall
+    const float widths[] = {1680, 1720, 2560, 3840}; // ultrawide output widths at 720 px tall
     for (unsigned i = 0; i < sizeof widths / sizeof widths[0]; i++) {
         const float gutter = (widths[i] - W) * 0.5f;
         assert(near_(gutter + 24 + hud_edge_offset(true, HUD_SCALE_PARTY, gutter, 0, W), 24));

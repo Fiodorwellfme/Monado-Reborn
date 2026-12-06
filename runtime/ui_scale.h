@@ -121,6 +121,92 @@ static inline bool ui_scale_in_plate(const float box[4], const float plate[4]) {
            box[1] >= plate[1] - 2 && box[3] <= plate[3] + 2;
 }
 
+// Notification badges are small quads drawn over the active card. The
+// glow and rating stars can overhang the plate during their animation.
+static inline bool ui_scale_notice_badge(const float box[4], const float plate[4]) {
+    const float width = box[2] - box[0], height = box[3] - box[1];
+    return width > 0 && width <= 128 && height > 0 && height <= 56 &&
+           0.5f * (box[0] + box[2]) >= plate[0] &&
+           0.5f * (box[1] + box[3]) >= plate[1] &&
+           box[0] >= plate[0] - 16 && box[2] <= plate[2] + 16 &&
+           box[1] >= plate[1] - 12 && box[3] <= plate[3] + 12;
+}
+
+typedef struct {
+    float bounds[4];
+    uint64_t serial;
+} UiNoticePlate;
+
+typedef struct {
+    UiNoticePlate plates[8];
+    unsigned count;
+} UiNoticeStack;
+
+static inline void ui_scale_record_notice(UiNoticeStack *stack, const float box[4], uint64_t serial) {
+    for (unsigned i = 0; i < stack->count; i++) {
+        UiNoticePlate *plate = &stack->plates[i];
+        if (fabsf(plate->bounds[0] - box[0]) < 1 && fabsf(plate->bounds[1] - box[1]) < 1 &&
+            fabsf(plate->bounds[2] - box[2]) < 1 && fabsf(plate->bounds[3] - box[3]) < 1) {
+            plate->serial = serial;
+            return;
+        }
+    }
+    if (stack->count == sizeof stack->plates / sizeof stack->plates[0]) return;
+    stack->plates[stack->count++] = (UiNoticePlate){{box[0], box[1], box[2], box[3]}, serial};
+}
+
+static inline bool ui_scale_notice_contains(const UiNoticeStack *stack, const float box[4]) {
+    for (unsigned i = 0; i < stack->count; i++)
+        if (ui_scale_in_plate(box, stack->plates[i].bounds)) return true;
+    return false;
+}
+
+static inline bool ui_scale_notice_prompt(const UiNoticeStack *stack, const float box[4]) {
+    for (unsigned i = 0; i < stack->count; i++) {
+        const float *plate = stack->plates[i].bounds;
+        if (box[2] >= plate[0] - 16 && box[0] <= plate[2] + 16 &&
+            box[3] >= plate[1] - 16 && box[1] <= plate[3] + 48) return true;
+    }
+    return false;
+}
+
+static inline bool ui_scale_recent_notice_badge(const UiNoticeStack *stack, const float box[4], uint64_t serial) {
+    for (unsigned i = 0; i < stack->count; i++) {
+        const UiNoticePlate *plate = &stack->plates[i];
+        if (serial - plate->serial <= 32 && ui_scale_notice_badge(box, plate->bounds)) return true;
+    }
+    return false;
+}
+
+// The Auto-run status icon sits just left of the circular minimap's upper edge.
+static inline bool ui_scale_minimap_side_icon(const float box[4], float left, float w, float h) {
+    return box[0] >= left - 0.045f * w && box[2] <= left + 0.035f * w &&
+           box[1] >= 0.0f && box[3] <= 0.14f * h &&
+           box[2] - box[0] <= 0.06f * w && box[3] - box[1] <= 0.10f * h;
+}
+
+// The clock and location stay in this right-side band in both map modes.
+static inline bool ui_scale_minimap_caption(const float box[4], float w, float h) {
+    return box[0] >= 0.80f * w && box[2] <= 1.02f * w &&
+           box[1] >= 0.18f * h && box[3] <= 0.34f * h;
+}
+
+// The Auto-run sweep can extend past the right edge as it animates.
+static inline bool ui_scale_command_sheen(const float box[4], float w, float h) {
+    return box[0] >= 0.70f * w && box[2] >= 0.95f * w &&
+           box[1] >= 0.30f * h && box[3] <= 0.48f * h &&
+           fabsf(box[2] - box[0] - 320) < 1 && fabsf(box[3] - box[1] - 40) < 1;
+}
+
+// The collapsed shortcut has a dedicated bottom-right slot. Its label
+// width varies with the language and its button texture can be reallocated.
+static inline bool ui_scale_story_shortcut_slot(const float box[4], float w, float h) {
+    const float width = box[2] - box[0], height = box[3] - box[1];
+    return box[0] >= 0.84f * w && box[2] <= 1.02f * w &&
+           box[1] >= 0.92f * h && box[3] <= 1.02f * h &&
+           width > 0 && height > 0 && height <= 0.08f * h;
+}
+
 // The Story Memo pages, arrows, and controls are all within the lower-right panel.
 static inline bool ui_scale_story_memo_piece(const float box[4], float w, float h) {
     // The left page arrow extends past the card to x=619 on a 1280-wide frame.
