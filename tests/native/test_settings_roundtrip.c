@@ -364,5 +364,17 @@ int main(int argc, char **argv) {
     settings_load();
     assert(g_settings.dpad_left_action == XCDE_DPAD_ACTION_PARTY_PREV);
     assert(g_settings.dpad_right_action == XCDE_DPAD_ACTION_PARTY_NEXT);
+    // GH-379: overflow inventory stash round-trips and is QoL (not a Casual cheat).
+    g_settings = (Settings){0};
+    f = fopen(argv[1], "w"); assert(f);
+    fputs("overflow_inventory_stash = 1\n", f); fclose(f);
+    settings_load();
+    assert(g_settings.overflow_inventory_stash && xcde_overflow_stash_enabled());
+    assert(g_cheats_reported == 0);
+    settings_save();
+    f = fopen(argv[1], "r"); assert(f);
+    memset(data, 0, sizeof data);
+    assert(fread(data, 1, sizeof data - 1, f)); fclose(f);
+    assert(strstr(data, "overflow_inventory_stash = 1\n"));
     assert(!remove(argv[1])); puts("settings round-trip: stable GPU ID, policies, 1.5x, window size, unknown keys and default reset OK"); return 0;
 }

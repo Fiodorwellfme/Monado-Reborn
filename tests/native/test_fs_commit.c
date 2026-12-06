@@ -95,6 +95,12 @@ void flags_ext_save_read(const char *path, uint64_t addr, int64_t off, int64_t s
 void flags_ext_save_written(const char *path, uint64_t addr, int64_t off, int64_t size) {
     (void)path; (void)addr; (void)off; (void)size;
 }
+void xcde_overflow_stash_save_write(const char *root, const char *path, const void *payload, int64_t off, int64_t size) {
+    (void)root; (void)path; (void)payload; (void)off; (void)size;
+}
+void xcde_overflow_stash_save_changed(const char *root, const char *path, const char *dest) {
+    (void)root; (void)path; (void)dest;
+}
 
 // The Windows linker keeps the service-section handlers even with --gc-sections; these make the whole fs.c unit link
 // without pulling in the rest of the runtime (the test never calls the service registration paths).

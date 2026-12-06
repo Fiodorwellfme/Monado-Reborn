@@ -172,6 +172,7 @@ typedef struct {
     bool camera_follow_jump; // [XCDE] T276: the field camera rises with the controlled character's jump (runtime/hle/party.c)
     bool auto_loot_enemy_drops; // [XCDE] GH-368: automatically collect defeated enemies' drops without spawning 3D chests
     bool suppress_loot_notifications; // [XCDE] GH-368: silently collect enemy chest drops without blocking popup (falls back when bag full)
+    bool overflow_inventory_stash; // [XCDE] GH-379: store overflow crystals, gems, and equipment in a per-save stash with auto-refill
     bool quickstep_slot; // [XCDE] dedicated character-owned Quick Step gem slot (Monado II port, runtime/hle/quickstep_*.c), opt-in
     bool save_slots_99;  // [XCDE] 99 manual save slots (Monado II port, runtime/hle/expanded_saves.c): false = the native three + autosave
     bool skip_launcher;  // [XCDE] Launch the game directly instead of the launcher (xcde.ini skip_launcher)

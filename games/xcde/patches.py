@@ -707,6 +707,17 @@ PATCHES[0x70003fb1ac] = Patch(0x9402e395, _cheats_auto_loot_spawn, 'GH-368',
 PATCHES[0x70000ebeb0] = Patch(0xa9ba6ffc, _prefix('xcde_cheats_suppress_loot_popup', returns=True), 'GH-368',
                               'stp x28, x27, [sp, #-0x60]! - optional silent enemy chest loot collection')
 
+# GitHub #379: optional overflow inventory stash for crystals, gems, and equipment when
+# XCDE's fixed 500-slot (450 for gems) native Bag arrays are full. Native saves stay unchanged.
+PATCHES[0x70000bf350] = Patch(0xd10203ff, _prefix('xcde_overflow_stash_add_item', returns=True), 'GH-379',
+                              'sub sp, sp, #0x80 - stash overflow equipment/crystals/gems in f_70000bf350')
+PATCHES[0x70000bf790] = Patch(0xd10143ff, _prefix('xcde_overflow_stash_add_crystal', returns=True), 'GH-379',
+                              'sub sp, sp, #0x50 - stash overflow crystals in f_70000bf790')
+PATCHES[0x70000c0830] = Patch(0xd10143ff, _prefix('xcde_overflow_stash_add_gem', returns=True), 'GH-379',
+                              'sub sp, sp, #0x50 - stash overflow gems in f_70000c0830')
+PATCHES[0x70000c1ef0] = Patch(0xf81c0ff7, _prefix('xcde_overflow_stash_add_cylinder', returns=True), 'GH-379',
+                              'str x23, [sp, #-0x40]! - stash overflow crafted cylinders in f_70000c1ef0')
+
 # GH-303: party-pair affinity delta (w3), after the game validates both character IDs and the pair.
 # Replace mov w24, w3; the native add, 0..5000 clamp, save update and skill-link events all remain.
 CHEATS_PARTY_AFFINITY_CONTEXT = {
@@ -1312,6 +1323,18 @@ QUICKSTEP_PATCHES = {
 }
 for _site, (_word, _emit, _note) in QUICKSTEP_PATCHES.items():
     PATCHES[_site] = Patch(_word, _emit, 'LINUX-040', _note)
+
+# GitHub #379: compose overflow-stash auto-refill trigger onto item destruction (0x700009bbd0).
+_STASH_DESTROY_BASE = PATCHES[0x700009bbd0].emit
+
+
+def _stash_destroy(gen, addr):
+    return ('{ extern void xcde_overflow_stash_on_destroy(Cpu *c); '
+            'xcde_overflow_stash_on_destroy(c); } ' + _STASH_DESTROY_BASE(gen, addr))
+
+
+PATCHES[0x700009bbd0] = Patch(0xb40001e1, _stash_destroy, 'GH-379',
+                              'cbz x1, +0x3c - trigger overflow stash auto-refill on item destroy')
 
 
 # [XCDE] LINUX-039: native payloads remain unchanged; optional character-slot

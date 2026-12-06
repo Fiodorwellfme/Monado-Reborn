@@ -29,6 +29,7 @@ static unsigned material_limit = 2;
 XcdeCheats xcde_cheats_snapshot(void) { return options; }
 bool xcde_auto_loot_enabled(void) { return options.auto_loot_enemy_drops; }
 bool xcde_suppress_loot_popup_enabled(void) { return options.suppress_loot_notifications; }
+bool xcde_overflow_stash_enabled(void) { return options.overflow_inventory_stash; }
 void rt_logf(const char *fmt, ...) { (void)fmt; }
 void rt_fatal_trace(void) { abort(); }
 

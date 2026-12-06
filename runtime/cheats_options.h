@@ -24,6 +24,7 @@ typedef struct {
     bool high_jump;
     bool auto_loot_enemy_drops;
     bool suppress_loot_notifications;
+    bool overflow_inventory_stash;
 } XcdeCheats;
 
 // The cheat multipliers as (name, minimum %) for the settings loader / saver / frontends.
@@ -53,6 +54,7 @@ void xcde_cheats_publish(const Settings *settings);
 int xcde_cheats_enemy_health_percent(void);
 bool xcde_auto_loot_enabled(void);
 bool xcde_suppress_loot_popup_enabled(void);
+bool xcde_overflow_stash_enabled(void);
 // Native party affinity delta (a signed value carried in a 32-bit guest register).
 uint32_t xcde_cheats_party_affinity(uint32_t delta);
 static inline int xcde_cheats_minimum_percent(int kind) {

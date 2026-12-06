@@ -18,6 +18,7 @@
 #include "romfs_virtual.h"  // [XCDE]
 #include "game_files.h"  // [XCDE] T280
 #include "../hle/quickstep_save.h"  // [XCDE] Quick Step slot metadata (Monado II port)
+#include "../hle/overflow_stash.h"  // [XCDE] GH-379: per-save overflow inventory stash
 #ifndef O_BINARY
 #define O_BINARY 0
 #endif
@@ -513,6 +514,7 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         } else if (plan.tracked && quickstep_save_stage(f->root, &plan)) {
             resp->result = errno_result();
         } else if (f->save) {
+            xcde_overflow_stash_save_write(f->root, f->path, (const void *)(uintptr_t)a->addr, off, size);  // [XCDE] GH-379
             extern void flags_ext_save_written(const char *path, uint64_t addr, int64_t off, int64_t size);
             flags_ext_save_written(f->path, a->addr, off, size);
         }
@@ -883,7 +885,10 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     }
     case 1:
         if (xcde_utf8_remove(p)) resp->result = errno_result();
-        else if (fs->save && quickstep_save_changed(fs->root, p, NULL)) LOG("[save] Quick Step metadata not updated for %s\n", p);
+        else if (fs->save) {
+            if (quickstep_save_changed(fs->root, p, NULL)) LOG("[save] Quick Step metadata not updated for %s\n", p);
+            xcde_overflow_stash_save_changed(fs->root, p, NULL);
+        }
         break;
     case 2: if (xcde_utf8_mkdir(p)) resp->result = errno_result(); break;
     case 3: if (xcde_utf8_rmdir(p)) resp->result = errno_result(); break;
@@ -891,7 +896,10 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     case 5: case 6:
         host_path(fs, in_path(req, 1), p2, sizeof p2);
         if (xcde_utf8_rename(p, p2)) resp->result = errno_result();
-        else if (fs->save && quickstep_save_changed(fs->root, p, p2)) LOG("[save] Quick Step metadata not moved for %s\n", p);
+        else if (fs->save) {
+            if (quickstep_save_changed(fs->root, p, p2)) LOG("[save] Quick Step metadata not moved for %s\n", p);
+            xcde_overflow_stash_save_changed(fs->root, p, p2);
+        }
         break;
     case 7: {  // GetEntryType
         struct stat sb;

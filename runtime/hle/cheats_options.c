@@ -10,6 +10,7 @@ static pthread_mutex_t request_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int enemy_health_percent = 100;
 static _Atomic bool auto_loot_enemy_drops = false;
 static _Atomic bool suppress_loot_notifications = false;
+static _Atomic bool overflow_inventory_stash = false;
 static XcdeCheats request = {.percent = {100, 100, 100, 100, 100, 100, 100, 100, 100}};
 
 void xcde_cheats_publish(const Settings *settings) {
@@ -31,6 +32,7 @@ void xcde_cheats_publish(const Settings *settings) {
         next.high_jump = settings->cheat_high_jump;  // [XCDE] T276
         next.auto_loot_enemy_drops = settings->auto_loot_enemy_drops;  // [XCDE] GH-368
         next.suppress_loot_notifications = settings->suppress_loot_notifications;  // [XCDE] GH-368
+        next.overflow_inventory_stash = settings->overflow_inventory_stash;  // [XCDE] GH-379
     }
     // Hold only for the copy: reward callbacks can yield or re-enter guest hooks.
     pthread_mutex_lock(&request_lock);
@@ -39,6 +41,7 @@ void xcde_cheats_publish(const Settings *settings) {
         xcde_cheats_effective_percent(&next, XCDE_CHEAT_ENEMY_HEALTH), memory_order_release);
     atomic_store_explicit(&auto_loot_enemy_drops, next.auto_loot_enemy_drops, memory_order_release);
     atomic_store_explicit(&suppress_loot_notifications, next.suppress_loot_notifications, memory_order_release);
+    atomic_store_explicit(&overflow_inventory_stash, next.overflow_inventory_stash, memory_order_release);
     pthread_mutex_unlock(&request_lock);
     xcde_achievements_cheats(xcde_cheats_any_active(&next));  // [XCDE] Recomp Achievements: cheats make unlocks Casual
 }
@@ -53,6 +56,10 @@ bool xcde_auto_loot_enabled(void) {
 
 bool xcde_suppress_loot_popup_enabled(void) {
     return atomic_load_explicit(&suppress_loot_notifications, memory_order_acquire);
+}
+
+bool xcde_overflow_stash_enabled(void) {
+    return atomic_load_explicit(&overflow_inventory_stash, memory_order_acquire);
 }
 
 XcdeCheats xcde_cheats_snapshot(void) {

@@ -841,6 +841,7 @@ static uint32_t lim_spin_iters;
 void xcde_limiter_done(void) {
     lim_spin_iters = 0;
     xcde_achievements_frame();  // [XCDE] RecompLauncher's messages (a no-op without RL_SESSION)
+    { extern void xcde_overflow_stash_frame_tick(void); xcde_overflow_stash_frame_tick(); }  // [XCDE] GH-379
     xcde_frame_clock_step(&xcde_clock, xcde_frame_now_ns());
     fvalfind();
     floatfind();
