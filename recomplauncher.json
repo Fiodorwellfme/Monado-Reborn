@@ -1028,6 +1028,16 @@
       "defaults": { "run_speed": "1.00" }
     },
     {
+      "id": "run_speed_combat_default", "label": "Default speed during combat",
+      "group": "Gameplay",
+      "help": "Keeps the game's normal (1x) movement speed during combat while using a faster run speed in the field.",
+      "choices": [
+        { "label": "Off", "set": { "run_speed_combat_default": "0" } },
+        { "label": "On", "set": { "run_speed_combat_default": "1" } }
+      ],
+      "defaults": { "run_speed_combat_default": "0" }
+    },
+    {
       "id": "party_switch", "label": "Switch party leader",
       "group": "Gameplay",
       "help": "Hold L2 and press L1 or R1 to take control of another party member, as in Xenoblade 3.",
