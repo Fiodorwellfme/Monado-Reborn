@@ -166,3 +166,200 @@ void xcde_cheats_quest_material_roll(Cpu *c) {
         LOG("[cheats] quest material %u slot %u roll %u rate %u -> %u (needed=%d)\n",
             (unsigned)item, first ? 1u : 2u, roll, rate, needed ? boosted : rate, needed);
 }
+
+// [XCDE] GH-368: Optional automatic collection of enemy drops and suppression of
+// blocking enemy-chest loot popups. Both options are independent and default off.
+// Static drop buffer filled by f_70000c9420 (4 entries x 0x30 bytes, count at +0xc0).
+#define DROP_BUF_ITEMS_ADDR   0x7000b9c508ull
+#define DROP_BUF_COUNT_ADDR   0x7000b9c5c8ull
+#define DROP_BUF_MAX          4u
+#define DROP_ITEM_BYTES       0x30u
+#define FN_GET_MENU_MGR       0x7000592a90ull
+#define FN_GET_SAVE           0x7000592b80ull
+#define FN_ROLL_ENEMY_CHEST   0x70000c9420ull
+#define FN_OPEN_ENEMY_LOOT_UI 0x70000ebeb0ull
+#define FN_CLEAR_DROP_BUF     0x70000c9740ull
+#define FN_CHEST_AWARD_COUNT  0x700007c120ull
+#define FN_ADD_ITEM_TO_BAG    0x70000bf350ull
+#define BAG_STACK_SLOTS       500u
+#define BAG_STACK_STRIDE      0x14u
+#define BAG_STACK_BASE_OFF    0x2de60ull  // type 0xa..0xd tables (stride 500 * 0x14 = 0x2710 each)
+#define BAG_STACK_TABLE_BYTES 0x2710ull
+#define BAG_STACK_CAP         99u
+
+// Returns remaining stack room for stackable item types (0xa..0xd), or UINT16_MAX
+// if not currently in the bag / not stackable. Avoids f_70000bf350's overwrite
+// branch when an existing stack is already at 99.
+static uint16_t bag_stack_room(uint64_t bag, uint16_t item_type, uint16_t item_id) {
+    if (item_type < 0xa || item_type > 0xd) return UINT16_MAX;
+    const uint64_t table = bag + BAG_STACK_BASE_OFF + (uint64_t)(item_type - 0xa) * BAG_STACK_TABLE_BYTES;
+    if (!range(table, BAG_STACK_TABLE_BYTES)) return UINT16_MAX;
+    for (uint32_t i = 0; i < BAG_STACK_SLOTS; ++i) {
+        const uint64_t slot = table + (uint64_t)i * BAG_STACK_STRIDE;
+        if (LD8(slot + 0x10) != 0 && LD16(slot + 4) == item_id) {
+            const uint16_t cur = LD16(slot + 8);
+            return cur >= BAG_STACK_CAP ? 0u : (uint16_t)(BAG_STACK_CAP - cur);
+        }
+    }
+    return UINT16_MAX;
+}
+
+bool xcde_cheats_suppress_loot_popup(Cpu *c) {
+    if (!xcde_suppress_loot_popup_enabled()) return false;
+    const uint64_t menu_mgr = c->x[0];
+    if (!range(menu_mgr, 8)) return false;
+    const uint64_t root = LD64(menu_mgr);
+    if (!range(root, 8)) return false;
+    if (!range(DROP_BUF_ITEMS_ADDR, DROP_BUF_MAX * DROP_ITEM_BYTES + 8)) return false;
+    const uint64_t count = LD64(DROP_BUF_COUNT_ADDR);
+    if (count == 0) return true;
+    if (count > DROP_BUF_MAX) return false;
+
+    const uint64_t old_sp = c->sp;
+    if ((old_sp & 15) || old_sp < GUEST_LO + 0x1000 || !range(old_sp - 0x40, 0x40)) return false;
+
+    uint8_t orig_items[DROP_BUF_MAX][DROP_ITEM_BYTES];
+    uint8_t remaining_items[DROP_BUF_MAX][DROP_ITEM_BYTES];
+    memcpy(orig_items, (const void *)(uintptr_t)DROP_BUF_ITEMS_ADDR, count * DROP_ITEM_BYTES);
+
+    const Cpu saved = *c;
+    const uint64_t scratch = old_sp - 0x10;
+    uint8_t prev_stack[0x10];
+    memcpy(prev_stack, (const void *)(uintptr_t)scratch, sizeof prev_stack);
+
+    c->sp = old_sp - 0x20;
+    ST64(scratch, root);
+    c->x[0] = scratch;
+    guest_call(c, FN_GET_SAVE);
+    const uint64_t save = c->x[0];
+    const uint64_t bag = save + 0x41c0;
+    if (!range(bag, BAG_STACK_BASE_OFF + 4 * BAG_STACK_TABLE_BYTES)) {
+        memcpy((void *)(uintptr_t)scratch, prev_stack, sizeof prev_stack);
+        *c = saved;
+        return false;
+    }
+
+    size_t remaining = 0;
+    unsigned collected = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        const uint64_t item_addr = DROP_BUF_ITEMS_ADDR + i * DROP_ITEM_BYTES;
+        const uint16_t item_id = LD16(item_addr + 4);
+        const uint16_t item_type = LD16(item_addr + 6);
+        uint16_t qty = LD16(item_addr + 8);
+        if (item_id == 0 || qty == 0) continue;
+
+        const uint16_t room = bag_stack_room(bag, item_type, item_id);
+        if (room == 0) {
+            // Stackable already at 99/99: silently discard excess instead of
+            // opening a blocking popup or overwriting the stack count.
+            ++collected;
+            continue;
+        }
+        if (qty > room) qty = room;
+
+        c->sp = old_sp - 0x20;
+        c->x[0] = root;
+        c->x[1] = item_addr;
+        c->x[2] = qty;
+        c->x[3] = 1;  // fire MsgAddItem (quest progress / collectopaedia / awards)
+        c->x[4] = 0;
+        guest_call(c, FN_ADD_ITEM_TO_BAG);
+        if ((uint32_t)c->x[0] != 0) {
+            ++collected;
+        } else {
+            memcpy(remaining_items[remaining++], orig_items[i], DROP_ITEM_BYTES);
+        }
+    }
+
+    memcpy((void *)(uintptr_t)scratch, prev_stack, sizeof prev_stack);
+    *c = saved;
+
+    if (remaining == 0) {
+        ST64(DROP_BUF_COUNT_ADDR, 0);
+        if (ENV("XCDE_CHEAT_TRACE"))
+            LOG("[cheats] suppressed loot popup (%u item(s) collected directly)\n", collected);
+        return true;
+    }
+
+    // Bag category is full for one or more items: keep only the uncollected items
+    // in the drop buffer (with updated low-16-bit slot indices) and fall through to
+    // the native Treasure Chest UI so the player can swap or discard them.
+    for (size_t j = 0; j < remaining; ++j) {
+        uint32_t handle;
+        memcpy(&handle, remaining_items[j], sizeof handle);
+        handle = (handle & 0xffff0000u) | (uint32_t)j;
+        memcpy(remaining_items[j], &handle, sizeof handle);
+        memcpy((void *)(uintptr_t)(DROP_BUF_ITEMS_ADDR + j * DROP_ITEM_BYTES),
+               remaining_items[j], DROP_ITEM_BYTES);
+    }
+    ST64(DROP_BUF_COUNT_ADDR, (uint64_t)remaining);
+    if (ENV("XCDE_CHEAT_TRACE"))
+        LOG("[cheats] loot popup fallback: %u collected, %zu remaining (bag full)\n", collected, remaining);
+    return false;
+}
+
+bool xcde_cheats_auto_loot_spawn(Cpu *c) {
+    if (!xcde_auto_loot_enabled()) return false;
+    const uint64_t root = c->x[0];
+    const uint64_t params = c->x[1];
+    if (!range(root, 8) || !range(params, 0x2c)) return false;
+    const uint32_t rank = LD32(params);
+    const uint16_t enemy_id = LD16(params + 0x24);
+    const int32_t slot = (int32_t)LD32(params + 0x28);
+    if (rank < 1 || rank > 3 || slot != -1) return false;
+    // Never clobber an already-populated drop buffer (e.g. pending boss/event drop).
+    if (!range(DROP_BUF_COUNT_ADDR, 8) || LD64(DROP_BUF_COUNT_ADDR) != 0) return false;
+
+    const uint64_t old_sp = c->sp;
+    if ((old_sp & 15) || old_sp < GUEST_LO + 0x1000 || !range(old_sp - 0x40, 0x40)) return false;
+
+    const Cpu saved = *c;
+    const uint64_t scratch = old_sp - 0x10;
+    uint8_t prev_stack[0x10];
+    memcpy(prev_stack, (const void *)(uintptr_t)scratch, sizeof prev_stack);
+
+    c->sp = old_sp - 0x20;
+    ST64(scratch, root);
+    c->x[0] = scratch;
+    guest_call(c, FN_GET_MENU_MGR);
+    const uint64_t menu_mgr = c->x[0];
+    if (!range(menu_mgr, 0x608)) {
+        memcpy((void *)(uintptr_t)scratch, prev_stack, sizeof prev_stack);
+        *c = saved;
+        return false;
+    }
+
+    // 1. Roll enemy chest contents (preserves native tables + GH-348 quest drop boost).
+    c->sp = old_sp - 0x20;
+    c->x[0] = root;
+    c->x[1] = rank;
+    c->x[2] = enemy_id;
+    guest_call(c, FN_ROLL_ENEMY_CHEST);
+
+    // 2. Collect through f_70000ebeb0 (silently if suppress_loot_notifications is on,
+    //    or via the native Treasure Chest modal if off / if bag is full).
+    if (LD64(DROP_BUF_COUNT_ADDR) > 0) {
+        c->sp = old_sp - 0x20;
+        c->x[0] = menu_mgr;
+        c->x[1] = 1;
+        c->x[2] = 0;
+        guest_call(c, FN_OPEN_ENEMY_LOOT_UI);
+
+        c->sp = old_sp - 0x20;
+        c->x[0] = root;
+        guest_call(c, FN_CLEAR_DROP_BUF);
+    }
+
+    // 3. Preserve native chest-opened achievement / stat counters.
+    c->sp = old_sp - 0x20;
+    c->x[0] = root;
+    c->x[1] = rank;
+    guest_call(c, FN_CHEST_AWARD_COUNT);
+
+    memcpy((void *)(uintptr_t)scratch, prev_stack, sizeof prev_stack);
+    *c = saved;
+    c->x[0] = 0;
+    if (ENV("XCDE_CHEAT_TRACE"))
+        LOG("[cheats] auto-loot enemy %u chest rank %u\n", (unsigned)enemy_id, rank);
+    return true;
+}

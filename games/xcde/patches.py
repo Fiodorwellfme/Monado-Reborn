@@ -681,6 +681,32 @@ for _site, _word in ((0x70000c87f0, 0x6b2002ff), (0x70000c88e8, 0x6b2002df)):
     PATCHES[_site] = SyncedOpPatch(_word, 'xcde_cheats_quest_material_roll', 'GH-348',
                                    'optional active-quest enemy material rate; keep native roll and loot path')
 
+# GitHub #368: optional automatic collection of enemy drops (f_70003fafa0 -> f_70004b4000)
+# and independent suppression of the blocking enemy-chest loot popup (f_70000ebeb0).
+AUTO_LOOT_SPAWN_CONTEXT = {
+    0x70003fb168: 0x97f332e6,  # bl 0x70000c7d00: native chest rank roll
+    0x70003fb178: 0xb90003e0,  # str w0, [sp]: chest rank in spawn params
+    0x70003fb1a0: 0x79004bf6,  # strh w22, [sp, #0x24]: enemy ID in spawn params
+    0x70003fb1a8: 0x910003e1,  # mov x1, sp: spawn params pointer
+    0x70003fb1b0: 0xaa1303e0,  # mov x0, x19: return value of spawn_tbox is ignored
+}
+
+
+def _cheats_auto_loot_spawn(gen, addr):
+    for site, expected in AUTO_LOOT_SPAWN_CONTEXT.items():
+        if gen.word(site) != expected:
+            raise ValueError(f'{site:#x}: GH-368 native enemy chest spawn context changed')
+    original = _native_call(gen, addr, 0x70004b4000)
+    return ('{ extern _Bool xcde_cheats_auto_loot_spawn(Cpu *c); '
+            f'c->x[30] = 0x{addr + 4:x}ull; '
+            'if (!xcde_cheats_auto_loot_spawn(c)) { ' + original + '} }')
+
+
+PATCHES[0x70003fb1ac] = Patch(0x9402e395, _cheats_auto_loot_spawn, 'GH-368',
+                              'bl f_70004b4000 - optional auto-loot on defeated enemy chest spawn')
+PATCHES[0x70000ebeb0] = Patch(0xa9ba6ffc, _prefix('xcde_cheats_suppress_loot_popup', returns=True), 'GH-368',
+                              'stp x28, x27, [sp, #-0x60]! - optional silent enemy chest loot collection')
+
 # GH-303: party-pair affinity delta (w3), after the game validates both character IDs and the pair.
 # Replace mov w24, w3; the native add, 0..5000 clamp, save update and skill-link events all remain.
 CHEATS_PARTY_AFFINITY_CONTEXT = {

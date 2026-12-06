@@ -11,3 +11,9 @@ void xcde_cheats_gold(Cpu *c);
 // Runs after the native material CMP. May replace its flags and carry the
 // original first-slot miss's guarantee into slot 2.
 void xcde_cheats_quest_material_roll(Cpu *c);
+// [XCDE] GH-368: called at enemy chest spawn (f_70003fafa0 -> f_70004b4000).
+// Returns true when the drop was collected directly without spawning a 3D chest.
+bool xcde_cheats_auto_loot_spawn(Cpu *c);
+// [XCDE] GH-368: called at f_70000ebeb0 entry. Returns true when all dropped
+// items fit into the bag and were added directly without opening the modal UI.
+bool xcde_cheats_suppress_loot_popup(Cpu *c);

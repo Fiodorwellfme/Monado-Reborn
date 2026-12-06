@@ -331,6 +331,8 @@ void settings_load(void) {
         else if (!strcmp(k, "cheat_no_fall_damage")) g_settings.cheat_no_fall_damage = xcde_cheat_enabled(v);
         else if (!strcmp(k, "cheat_high_jump")) g_settings.cheat_high_jump = xcde_cheat_enabled(v);  // [XCDE] T276: jump height x8
         else if (!strcmp(k, "camera_follow_jump")) g_settings.camera_follow_jump = xcde_cheat_enabled(v);  // [XCDE] T276: camera follows jumps
+        else if (!strcmp(k, "auto_loot_enemy_drops")) g_settings.auto_loot_enemy_drops = xcde_cheat_enabled(v);  // [XCDE] GH-368
+        else if (!strcmp(k, "suppress_loot_notifications")) g_settings.suppress_loot_notifications = xcde_cheat_enabled(v);  // [XCDE] GH-368
         else if (!strcmp(k, "quickstep_slot")) g_settings.quickstep_slot = xcde_cheat_enabled(v);  // [XCDE] Quick Step slot mod
         else if (!strcmp(k, "save_slots_99")) g_settings.save_slots_99 = xcde_cheat_enabled(v);  // [XCDE] 99 manual save slots, applied at the next start
         else if (!strcmp(k, "hud_scale_disabled"))
@@ -447,6 +449,8 @@ void settings_save(void) {
     fprintf(f, "cheat_no_fall_damage = %d\n", g_settings.cheat_no_fall_damage);
     fprintf(f, "cheat_high_jump = %d\n", g_settings.cheat_high_jump);  // [XCDE] T276
     fprintf(f, "camera_follow_jump = %d\n", g_settings.camera_follow_jump);  // [XCDE] T276: camera follows jumps
+    fprintf(f, "auto_loot_enemy_drops = %d\n", g_settings.auto_loot_enemy_drops);  // [XCDE] GH-368
+    fprintf(f, "suppress_loot_notifications = %d\n", g_settings.suppress_loot_notifications);  // [XCDE] GH-368
     fprintf(f, "quickstep_slot = %d\n", g_settings.quickstep_slot);
     fprintf(f, "save_slots_99 = %d\n", g_settings.save_slots_99);
     fprintf(f, "hud_scale_overrides = %u\n", (unsigned)g_settings.hud_scale_disabled);
