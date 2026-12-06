@@ -16,6 +16,14 @@ static inline bool monado_cheat_exploration(Settings *s, bool english) {
     ImGui::SetItemTooltip("%s", english
         ? "Raises the field camera with the controlled character's jumps, so a high jump stays in view.\nThe camera controls, collisions and cutscenes are unchanged."
         : "Sube la cámara del campo con los saltos del personaje controlado para que el salto alto siga a la vista.\nLos controles, las colisiones y las cinemáticas de la cámara no cambian.");
+    changed |= ImGui::Checkbox(english ? "Auto-loot enemy drops" : "Recoger botín enemigo automáticamente", &s->auto_loot_enemy_drops);  // [XCDE] GH-368
+    ImGui::SetItemTooltip("%s", english
+        ? "Automatically collects items dropped by defeated enemies without spawning treasure chests on the field.\nChest rarity, drop rates and achievements are unchanged."
+        : "Recoge automáticamente los objetos que sueltan los enemigos derrotados sin generar cofres en el campo.\nLa rareza de los cofres, las probabilidades y los logros no cambian.");
+    changed |= ImGui::Checkbox(english ? "Suppress loot notifications" : "Ocultar ventanas de botín", &s->suppress_loot_notifications);  // [XCDE] GH-368
+    ImGui::SetItemTooltip("%s", english
+        ? "Collects enemy chest drops directly into your inventory without interrupting gameplay with the loot window.\nIf an item cannot fit in a full inventory category, the loot window still opens for it."
+        : "Añade el botín de cofres enemigos directamente al inventario sin interrumpir la partida con la ventana de botín.\nSi un objeto no cabe porque su categoría está llena, la ventana seguirá abriéndose para ese objeto.");
     return changed;
 }
 

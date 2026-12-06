@@ -314,5 +314,25 @@ int main(int argc, char **argv) {
     settings_save();
     settings_load();
     assert(g_settings.prompts == PROMPTS_AUTO);
+    // GH-368: auto-loot and loot notification suppression round-trip independently and are QoL (not Casual cheats).
+    g_settings = (Settings){0};
+    f = fopen(argv[1], "w"); assert(f);
+    fputs("auto_loot_enemy_drops = 1\nsuppress_loot_notifications = 0\n", f); fclose(f);
+    settings_load();
+    assert(g_settings.auto_loot_enemy_drops && !g_settings.suppress_loot_notifications);
+    assert(xcde_auto_loot_enabled() && !xcde_suppress_loot_popup_enabled());
+    assert(g_cheats_reported == 0);
+    settings_save();
+    f = fopen(argv[1], "r"); assert(f);
+    memset(data, 0, sizeof data);
+    assert(fread(data, 1, sizeof data - 1, f)); fclose(f);
+    assert(strstr(data, "auto_loot_enemy_drops = 1\n"));
+    assert(strstr(data, "suppress_loot_notifications = 0\n"));
+    f = fopen(argv[1], "w"); assert(f);
+    fputs("auto_loot_enemy_drops = 0\nsuppress_loot_notifications = 1\n", f); fclose(f);
+    settings_load();
+    assert(!g_settings.auto_loot_enemy_drops && g_settings.suppress_loot_notifications);
+    assert(!xcde_auto_loot_enabled() && xcde_suppress_loot_popup_enabled());
+    assert(g_cheats_reported == 0);
     assert(!remove(argv[1])); puts("settings round-trip: stable GPU ID, policies, 1.5x, window size, unknown keys and default reset OK"); return 0;
 }

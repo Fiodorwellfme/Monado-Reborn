@@ -860,6 +860,8 @@ static void load() {
         else if (!strcmp(k, "cheat_no_fall_damage")) g.cheats.cheat_no_fall_damage = xcde_cheat_enabled(v);
         else if (!strcmp(k, "cheat_high_jump")) g.cheats.cheat_high_jump = xcde_cheat_enabled(v);  // [XCDE] T276
         else if (!strcmp(k, "camera_follow_jump")) g.cheats.camera_follow_jump = xcde_cheat_enabled(v);  // [XCDE] T276: camera follows jumps
+        else if (!strcmp(k, "auto_loot_enemy_drops")) g.cheats.auto_loot_enemy_drops = xcde_cheat_enabled(v);  // [XCDE] GH-368
+        else if (!strcmp(k, "suppress_loot_notifications")) g.cheats.suppress_loot_notifications = xcde_cheat_enabled(v);  // [XCDE] GH-368
         else if (!strcmp(k, "show_fps")) g.show_fps = atoi(v) != 0;
         else if (!strcmp(k, "vulkan_api")) g.vulkan_api = !strcmp(v, "1.2") ? 12 : !strcmp(v, "1.3") ? 13 : !strcmp(v, "1.4") ? 14 : 0;
         else if (!strcmp(k, "fps_overlay")) g.fps_overlay = atoi(v) != 0;
@@ -989,6 +991,8 @@ static bool save() {
     fprintf(f, "cheat_no_fall_damage = %d\n", g.cheats.cheat_no_fall_damage);
     fprintf(f, "cheat_high_jump = %d\n", g.cheats.cheat_high_jump);  // [XCDE] T276: jump height x8
     fprintf(f, "camera_follow_jump = %d\n", g.cheats.camera_follow_jump);  // [XCDE] T276: camera follows jumps
+    fprintf(f, "auto_loot_enemy_drops = %d\n", g.cheats.auto_loot_enemy_drops);  // [XCDE] GH-368
+    fprintf(f, "suppress_loot_notifications = %d\n", g.cheats.suppress_loot_notifications);  // [XCDE] GH-368
     fprintf(f, "volume = %d\naudio_channels = %s\naudio_device = %s\nmute_unfocused = %d\nbg_fps = %d\nmovie_audio = %d\nlanguage = %s\n",
             g.volume, audio_out_ini[audio_out_valid(g.audio_channels)], g.audio_device, g.mute_unfocused, g.bg_fps, g.movie_audio, k_lang_ini[g.lang]);
     fprintf(f, "hotkey_menu = %s\nmenu_pad_combo = %d\nhotkey_party = %s\nhotkey_screenshot = %s\nhotkey_hud_config = %s\nhotkey_hud = %s\n",
