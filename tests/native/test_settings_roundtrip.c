@@ -334,5 +334,35 @@ int main(int argc, char **argv) {
     assert(!g_settings.auto_loot_enemy_drops && g_settings.suppress_loot_notifications);
     assert(!xcde_auto_loot_enabled() && xcde_suppress_loot_popup_enabled());
     assert(g_cheats_reported == 0);
+    // [XCDE] GitHub #375: customizable exploration D-pad Left/Right bindings round-trip and reject invalid values.
+    assert(xcde_dpad_action_parse("change_time") == XCDE_DPAD_ACTION_CHANGE_TIME);
+    assert(xcde_dpad_action_parse("area_maps") == XCDE_DPAD_ACTION_AREA_MAPS);
+    assert(xcde_dpad_action_parse("quest_log") == XCDE_DPAD_ACTION_QUEST_LOG);
+    assert(xcde_dpad_action_parse("main_menu") == XCDE_DPAD_ACTION_MAIN_MENU);
+    assert(xcde_dpad_action_parse("system_menu") == XCDE_DPAD_ACTION_SYSTEM_MENU);
+    assert(xcde_dpad_action_parse("party_prev") == XCDE_DPAD_ACTION_PARTY_PREV);
+    assert(xcde_dpad_action_parse("party_next") == XCDE_DPAD_ACTION_PARTY_NEXT);
+    assert(xcde_dpad_action_parse("bogus") == XCDE_DPAD_ACTION_NONE);
+    assert(xcde_dpad_action_valid(-1) == XCDE_DPAD_ACTION_NONE && xcde_dpad_action_valid(99) == XCDE_DPAD_ACTION_NONE);
+    g_settings = (Settings){0};
+    f = fopen(argv[1], "w"); assert(f);
+    fputs("dpad_left_action = change_time\ndpad_right_action = area_maps\n", f); fclose(f);
+    settings_load();
+    assert(g_settings.dpad_left_action == XCDE_DPAD_ACTION_CHANGE_TIME);
+    assert(g_settings.dpad_right_action == XCDE_DPAD_ACTION_AREA_MAPS);
+    settings_save();
+    f = fopen(argv[1], "r"); assert(f);
+    memset(data, 0, sizeof data);
+    assert(fread(data, 1, sizeof data - 1, f)); fclose(f);
+    assert(strstr(data, "dpad_left_action = change_time\n"));
+    assert(strstr(data, "dpad_right_action = area_maps\n"));
+    g_settings.dpad_left_action = XCDE_DPAD_ACTION_PARTY_PREV;
+    g_settings.dpad_right_action = XCDE_DPAD_ACTION_PARTY_NEXT;
+    settings_save();
+    g_settings.dpad_left_action = XCDE_DPAD_ACTION_NONE;
+    g_settings.dpad_right_action = XCDE_DPAD_ACTION_NONE;
+    settings_load();
+    assert(g_settings.dpad_left_action == XCDE_DPAD_ACTION_PARTY_PREV);
+    assert(g_settings.dpad_right_action == XCDE_DPAD_ACTION_PARTY_NEXT);
     assert(!remove(argv[1])); puts("settings round-trip: stable GPU ID, policies, 1.5x, window size, unknown keys and default reset OK"); return 0;
 }

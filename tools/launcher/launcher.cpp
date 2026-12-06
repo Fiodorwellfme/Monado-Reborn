@@ -37,6 +37,7 @@
 #include "../../runtime/graphics_options.h"
 #include "../../runtime/audio_options.h"  // [XCDE] audio output channel policy (auto / stereo / 5.1)
 #include "../../runtime/hotkeys.h"        // [XCDE] customizable overlay / party / screenshot / HUD hotkeys
+#include "../../runtime/dpad_actions.h"   // [XCDE] GitHub #375: customizable Left/Right D-pad actions during exploration
 #include "../../runtime/key_names.h"      // [XCDE] RecompLauncher's key names (bind_keys_ lines)
 #include "update_check.h"  // GitHub #119
 
@@ -292,6 +293,8 @@ struct Cfg {
     int cutscenes = 0;      // T224: 0 at the FPS setting, 1 at 30 (xcde.ini cutscenes = same | 30)
     bool cut_fg = false;    // T224: cutscenes at 30 + frame generation, gameplay without it (xcde.ini cutscenes = 30fg)
     bool party_switch = false;  // party mod: switch the controlled character (F2 / L2 + L1 / R1), runtime/hle/party.c
+    int dpad_left_action = XCDE_DPAD_ACTION_NONE;   // [XCDE] GitHub #375: D-pad Left during exploration
+    int dpad_right_action = XCDE_DPAD_ACTION_NONE;  // [XCDE] GitHub #375: D-pad Right during exploration
     bool quickstep_slot = false; // dedicated Quick Step gem slot (Monado II port), runtime/hle/quickstep_*.c
     bool save_slots_99 = true;   // 99 manual save slots (Monado II port), runtime/hle/expanded_saves.c; false = native
     float run_speed = 1.0f;     // GitHub #100: player movement multiplier (1, 1.5, 2), runtime/hle/party.c
@@ -847,6 +850,8 @@ static void load() {
         else if (!strcmp(k, "vsync")) g.vsync = atoi(v) != 0;
         else if (!strcmp(k, "cutscenes")) { g.cutscenes = !strcmp(v, "30") || !strcmp(v, "30fg") ? 1 : 0; g.cut_fg = !strcmp(v, "30fg"); }
         else if (!strcmp(k, "party_switch")) g.party_switch = atoi(v) != 0;
+        else if (!strcmp(k, "dpad_left_action")) g.dpad_left_action = xcde_dpad_action_parse(v);    // [XCDE] GitHub #375
+        else if (!strcmp(k, "dpad_right_action")) g.dpad_right_action = xcde_dpad_action_parse(v);  // [XCDE] GitHub #375
         else if (!strcmp(k, "quickstep_slot")) g.quickstep_slot = !strcmp(v, "1") || !strcmp(v, "true");
         else if (!strcmp(k, "save_slots_99")) g.save_slots_99 = !strcmp(v, "1") || !strcmp(v, "true");
         else if (!strcmp(k, "run_speed")) { float x = (float)atof(v); g.run_speed = x < 1.0f ? 1.0f : x > 2.0f ? 2.0f : x; }
@@ -978,6 +983,9 @@ static bool save() {
     fprintf(f, "vsync = %d\n", g.vsync);
     fprintf(f, "cutscenes = %s\n", g.cut_fg ? "30fg" : g.cutscenes ? "30" : "same");
     fprintf(f, "party_switch = %d\n", g.party_switch);
+    fprintf(f, "dpad_left_action = %s\ndpad_right_action = %s\n",
+            xcde_dpad_action_ini_name(g.dpad_left_action),
+            xcde_dpad_action_ini_name(g.dpad_right_action));  // [XCDE] GitHub #375
     fprintf(f, "quickstep_slot = %d\n", g.quickstep_slot);
     fprintf(f, "save_slots_99 = %d\n", g.save_slots_99);
     fprintf(f, "skip_launcher = %d\n", g.skip_launcher);
@@ -2785,6 +2793,24 @@ static void tab_controls() {
     ImGui::SliderInt(T("Zona muerta de los sticks (%)"), &g.stick_deadzone, 0, 30);
     ImGui::SetItemTooltip("%s", T("Para un mando con drift (el personaje o la cámara se mueven solos): esa parte del recorrido\n"
                           "del stick cuenta como centrada. 0 = sin cambios (el juego ya tiene la suya)."));
+    {
+        const bool en = g.ui_lang != 0;
+        const char *dp_labels[XCDE_DPAD_ACTION_COUNT];
+        for (int i = 0; i < XCDE_DPAD_ACTION_COUNT; i++) dp_labels[i] = xcde_dpad_action_label(i, en);
+        g.dpad_left_action = xcde_dpad_action_valid(g.dpad_left_action);
+        g.dpad_right_action = xcde_dpad_action_valid(g.dpad_right_action);
+        ImGui::SetNextItemWidth(240 * g_scale);
+        monado_combo(en ? "Exploration D-pad Left" : "Cruceta izquierda (exploración)", &g.dpad_left_action, dp_labels, XCDE_DPAD_ACTION_COUNT);
+        ImGui::SetItemTooltip("%s", en
+            ? "Action triggered by pressing D-pad Left during normal field exploration (e.g. Change Time).\nBattle Arts navigation, menus, and L/R/ZL/ZR combos stay unchanged."
+            : "Acción al pulsar Cruceta izquierda durante la exploración en el campo (p. ej. Cambiar hora).\nLa navegación de artes en combate, menús y combos con L/R/ZL/ZR no cambian.");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(240 * g_scale);
+        monado_combo(en ? "Exploration D-pad Right" : "Cruceta derecha (exploración)", &g.dpad_right_action, dp_labels, XCDE_DPAD_ACTION_COUNT);
+        ImGui::SetItemTooltip("%s", en
+            ? "Action triggered by pressing D-pad Right during normal field exploration (e.g. Change Time).\nBattle Arts navigation, menus, and L/R/ZL/ZR combos stay unchanged."
+            : "Acción al pulsar Cruceta derecha durante la exploración en el campo (p. ej. Cambiar hora).\nLa navegación de artes en combate, menús y combos con L/R/ZL/ZR no cambian.");
+    }
     if (ImGui::CollapsingHeader(g.ui_lang ? "Overlay, Party Switch, Screenshot & HUD Hotkeys" : "Atajos de menú, cambio de personaje, captura y HUD")) {
         auto hk_combo = [](const char *label, int *sc, int fb, bool allow_none, bool en) {
             ImGui::SetNextItemWidth(180 * g_scale);

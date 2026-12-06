@@ -27,3 +27,4 @@ _Bool xcde_footstep_marker(struct Cpu *c, unsigned long long action, unsigned lo
     (void)c; (void)action; (void)marker;
     return 1;
 }
+void party_switch_request_direct(int step) { (void)step; }
