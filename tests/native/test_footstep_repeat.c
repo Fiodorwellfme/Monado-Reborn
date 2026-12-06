@@ -2,6 +2,10 @@
 // clang -D_GNU_SOURCE -ffunction-sections -fdata-sections -Wl,--gc-sections \
 //   tests/native/test_footstep_repeat.c -pthread -lm -o /tmp/test-footsteps
 #include <assert.h>
+// This standalone host test mocks guest_call(0x7000593120) directly on host stack buffers without a guest map.
+#define PARTY_GUEST_PTR_OK(addr, size) ((addr) != 0)
+#define PARTY_GUEST_PTR_OK_ALIGN(addr, size, align) ((addr) != 0)
+#define PARTY_FIELD_GROUP_READY(pm) ((pm) != 0)
 #include "../../runtime/hle/party.c"
 // [XCDE] T275: runtime/log.c is not linked into this focused test.
 void rt_logf(const char *fmt, ...) { (void)fmt; }

@@ -94,6 +94,37 @@ static void found_write_unlock(void) { pthread_rwlock_unlock(&g_found_lock); }
 
 static bool obj_ok(uint64_t o, int k) { return o && *(volatile uint64_t *)(uintptr_t)o == k_vtables[k]; }
 
+// [XCDE] GitHub #378: guard guest pointer chains read by field_group() (f_7000593120) and slot_entity() before
+// calling into guest code. run_speed_leader() runs on every pad poll while run_speed > 1.0, including during boot,
+// loading, or when heap_scan sees a half-initialized/stale FIELD_VTABLE object whose +0x20/+0x680/+0xda8 pointers
+// are NULL; f_7000593120 dereferences them unconditionally and crashes.
+#ifndef PARTY_FIELD_GROUP_IDX_PTR
+#define PARTY_FIELD_GROUP_IDX_PTR 0x7000b84748ull
+#endif
+#ifndef PARTY_GUEST_PTR_OK
+static bool party_guest_ptr_ok(uint64_t addr, uint64_t size, uint64_t align) {
+    return (addr & (align - 1)) == 0 && addr >= GUEST_LO && addr < GUEST_HI && size <= GUEST_HI - addr;
+}
+#define PARTY_GUEST_PTR_OK(addr, size) party_guest_ptr_ok((addr), (size), 8)
+#define PARTY_GUEST_PTR_OK_ALIGN(addr, size, align) party_guest_ptr_ok((addr), (size), (align))
+#endif
+
+static bool field_pm_ready(uint64_t pm) {
+    if (!PARTY_GUEST_PTR_OK(pm, 8)) return false;
+    uint64_t p1 = *(volatile uint64_t *)(uintptr_t)pm;
+    if (!PARTY_GUEST_PTR_OK(p1, 0x688)) return false;
+    uint64_t mgr = *(volatile uint64_t *)(uintptr_t)(p1 + 0x680);
+    if (!PARTY_GUEST_PTR_OK(mgr, 0xdb8)) return false;
+    uint64_t idx_ptr = *(volatile uint64_t *)(uintptr_t)PARTY_FIELD_GROUP_IDX_PTR;
+    if (!PARTY_GUEST_PTR_OK_ALIGN(idx_ptr, 4, 4)) return false;
+    int32_t idx = *(volatile int32_t *)(uintptr_t)idx_ptr;
+    if (idx < 0) return false;
+    uint64_t arr = *(volatile uint64_t *)(uintptr_t)(mgr + 0xda8);
+    uint64_t cap = *(volatile uint64_t *)(uintptr_t)(mgr + 0xdb0);
+    if (!PARTY_GUEST_PTR_OK(arr, 8) || (uint64_t)idx >= cap) return false;
+    return PARTY_GUEST_PTR_OK(arr + ((uint64_t)idx << 3), 8);
+}
+
 static void heap_scan(Found *f) {
     memset(f, 0, sizeof *f);
 #ifdef _WIN32
@@ -180,8 +211,17 @@ static void found_get(Found *f) {
     *f = g_found;
     found_read_unlock();
 }
+#ifndef PARTY_FIELD_GROUP_READY
+#define PARTY_FIELD_GROUP_READY(pm) field_pm_ready((pm))
+#endif
+
 static uint64_t found_one(const Found *f, int k) {
-    for (int i = 0; i < f->n[k]; i++) if (obj_ok(f->obj[k][i], k)) return f->obj[k][i];
+    for (int i = 0; i < f->n[k]; i++) {
+        uint64_t o = f->obj[k][i];
+        if (!obj_ok(o, k)) continue;
+        if (k == K_FIELD && !PARTY_FIELD_GROUP_READY(o + 0x20)) continue;
+        return o;
+    }
     g_rescan = 1;
     return 0;
 }
@@ -251,11 +291,14 @@ static void rebind_battle_hud(Cpu *c, uint64_t hud, uint32_t handle) {
 // without that the followers keep following the old leader (the old one stays first).
 //   group = f_7000593120(&party manager)->+0x40 - 8
 static uint64_t field_group(Cpu *c, uint64_t pm) {
+    if (!PARTY_FIELD_GROUP_READY(pm)) return 0;
     uint64_t slot = ((c->sp - 0x100) & ~15ull);  // (above the callee's frames: call_guest starts them at sp - 0x400)
     *(volatile uint64_t *)(uintptr_t)slot = pm;
     uint64_t holder = call_guest(c, 0x7000593120ull, slot, 0);
-    uint64_t g = holder ? *(volatile uint64_t *)(uintptr_t)(holder + 0x40) : 0;
-    return g ? g - 8 : 0;
+    if (!PARTY_GUEST_PTR_OK(holder, 0x48)) return 0;
+    uint64_t g = *(volatile uint64_t *)(uintptr_t)(holder + 0x40);
+    if (!PARTY_GUEST_PTR_OK(g, 8) || !PARTY_GUEST_PTR_OK(g - 8, 0x7a8)) return 0;
+    return g - 8;
 }
 // A party member's entity handle (0: none) - the game's own lookup (f_70004c5490(party manager, character id), as the
 // Party menu's close uses it through f_7000541c00): the entity whose battle arts control's +0x8 is that character id.
@@ -387,11 +430,16 @@ static bool switch_leader(Cpu *c, int step, uint64_t frame) {
 // the entity. 0 when the slot is empty or not a character (the game's entity handles also name other object kinds).
 // obj_out / handle_out (optional) get the character object and the entity handle, for diagnostics.
 static uint64_t slot_entity(Cpu *c, uint64_t fo, uint64_t g, uint64_t i, uint64_t *obj_out, uint32_t *handle_out) {
-    uint64_t vt = *(volatile uint64_t *)(uintptr_t)g;
-    uint64_t e = call_guest(c, *(volatile uint64_t *)(uintptr_t)(vt + 0x40), g, i);
-    uint32_t h = e ? *(volatile uint32_t *)(uintptr_t)e : 0;
-    if (handle_out) *handle_out = h;
+    if (handle_out) *handle_out = 0;
     if (obj_out) *obj_out = 0;
+    if (!PARTY_GUEST_PTR_OK(g, 8)) return 0;
+    uint64_t vt = *(volatile uint64_t *)(uintptr_t)g;
+    if (!PARTY_GUEST_PTR_OK(vt, 0x48)) return 0;
+    uint64_t getter = *(volatile uint64_t *)(uintptr_t)(vt + 0x40);
+    if (!getter) return 0;
+    uint64_t e = call_guest(c, getter, g, i);
+    uint32_t h = PARTY_GUEST_PTR_OK_ALIGN(e, 4, 4) ? *(volatile uint32_t *)(uintptr_t)e : 0;
+    if (handle_out) *handle_out = h;
     if (!h) return 0;
     uint64_t scratch = ((c->sp - 0x100) & ~15ull);
     memset((void *)(uintptr_t)scratch, 0, 0x20);
