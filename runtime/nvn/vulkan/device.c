@@ -1911,6 +1911,8 @@ void backend_present(NvnTexture *t) {
     extern void xcde_foliage_replay_presented(uint64_t frame);
     xcde_foliage_replay_presented(total_frames);
     g_frame_counter++;
+    extern void vk_prompt_poll(void);
+    vk_prompt_poll();  // [XCDE] GitHub #366: dynamic button prompts based on active input device
     diag_frame_tick(total_frames);
     extern void vk_pace_frame(void);
     vk_pace_frame();  // (exec.c: the game's 30 fps mode when frames don't fit 60)

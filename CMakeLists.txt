@@ -104,7 +104,7 @@ set(RT_UNITS loader dispatch kernel ipc fnprof log services/fs services/romfs_vi
     host/stubs host/settings_ini host/main_boot diag/diag diag/sampler diag/watchdog
     diag/crashdump paths)
 set(NVN_UNITS astc cmdbuf formats maxwell/translate objects output_scale smaa_data tegra vulkan/device
-    vulkan/exec vulkan/post vulkan/precompile vulkan/precompile_sig vulkan/shaders vulkan/textures vulkan/temporal
+    vulkan/exec vulkan/post vulkan/precompile vulkan/precompile_sig vulkan/prompt_swap vulkan/shaders vulkan/textures vulkan/temporal
     vulkan/vkq vulkan/fsr4)
 set(IMGUI third_party/imgui)
 set(UI_SOURCES ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp ${IMGUI}/imgui_tables.cpp ${IMGUI}/imgui_widgets.cpp

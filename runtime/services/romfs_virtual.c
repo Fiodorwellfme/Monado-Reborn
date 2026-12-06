@@ -92,12 +92,14 @@ static void edit_ini(File *f, const char *edits) {
 static void maybe_edit(File *f) {
     extern bool kbicons_wanted(const char *path), kbicons_init(void), settings_mod_enabled(const char *name);
     extern uint8_t *kbicons_make(const char *path, uint64_t *len);
-    if (kbicons_wanted(f->path)) {  // [XCDE] T234: keyboard button prompts (runtime/services/kbicons.c)
+    if (kbicons_wanted(f->path)) {  // [XCDE] T234 + #366: keyboard prompts are swapped dynamically in prompt_swap.c
         static int loaded;
         if (!loaded++) settings_load();
-        uint64_t n;
-        uint8_t *m = settings_mod_enabled("icons_keyboard") && kbicons_init() ? kbicons_make(f->path, &n) : NULL;
-        if (m) free(f->mem), f->mem = m, f->size = n;
+        if (getenv("XCDE_KBICONS_DUMP") && settings_mod_enabled("icons_keyboard") && kbicons_init()) {
+            uint64_t n;
+            uint8_t *m = kbicons_make(f->path, &n);
+            if (m) free(f->mem), f->mem = m, f->size = n;
+        }
         return;
     }
     size_t pl = strlen(f->path);
@@ -328,6 +330,12 @@ static void apply_mods(Dir *root) {
         snprintf(p, sizeof p, "%s/%s/romfs", base, names[i]);
         RvfsMod *m = strlen(names[i]) < RVFS_MOD_NAME ? &g_boot_mods[g_boot_nmods++] : NULL;
         if (m) *m = (RvfsMod){.on = false}, snprintf(m->name, sizeof m->name, "%s", names[i]);
+        if (g_settings.prompts == PROMPTS_AUTO &&
+            (!strcmp(names[i], "icons_xbox") || !strcmp(names[i], "icons_playstation"))) {
+            rt_logf("[mods] %s: managed dynamically (button_icons = auto)\n", names[i]);
+            free(names[i]);
+            continue;
+        }
         if (!settings_mod_enabled(names[i])) { rt_logf("[mods] %s: off (xcde.ini)\n", names[i]); free(names[i]); continue; }
         int rep_ = 0, add = 0;
         rt_logf("[mods] %s:\n", names[i]);

@@ -86,6 +86,23 @@ void settings_mod_order_set(const char *const *names, int n) {  // (entries not 
     }
 }
 static char g_button_icons[16] = "auto";  // [XCDE] the launcher's choice (button_icons), kept when the game saves
+static int prompts_parse(const char *v) {
+    if (!v) return PROMPTS_AUTO;
+    if (!strcmp(v, "switch")) return PROMPTS_NINTENDO;
+    if (!strcmp(v, "xbox")) return PROMPTS_XBOX;
+    if (!strcmp(v, "playstation")) return PROMPTS_PLAYSTATION;
+    if (!strcmp(v, "keyboard")) return PROMPTS_KEYBOARD;
+    return PROMPTS_AUTO;
+}
+static const char *prompts_ini_name(int p) {
+    switch (p) {
+    case PROMPTS_NINTENDO:    return "switch";
+    case PROMPTS_XBOX:        return "xbox";
+    case PROMPTS_PLAYSTATION: return "playstation";
+    case PROMPTS_KEYBOARD:    return "keyboard";
+    default:                  return "auto";
+    }
+}
 // [XCDE] RecompLauncher: with button_icons = auto, Monado's launcher (which resolves auto to the connected controller's
 // prompt pack) never ran; RecompLauncher names that controller in RECOMPLAUNCHER_PAD (xbox | playstation) instead.
 // Read at each query and never written back: the next start without RecompLauncher keeps the saved choice.
@@ -342,7 +359,10 @@ void settings_load(void) {
         else if (!strcmp(k, "language")) g_settings.language = lang_index(v);
         else if (!strcmp(k, "mod_order")) mod_order_parse(v);
         else if (!strncmp(k, "mod_", 4)) mod_set(k + 4, atoi(v) != 0);
-        else if (!strcmp(k, "button_icons")) snprintf(g_button_icons, sizeof g_button_icons, "%s", v);
+        else if (!strcmp(k, "button_icons")) {
+            snprintf(g_button_icons, sizeof g_button_icons, "%s", v);
+            g_settings.prompts = prompts_parse(v);
+        }
         else if (!strcmp(k, "game_dump")) snprintf(g_game_dump, sizeof g_game_dump, "%s", v);
         else if (!strcmp(k, "gamebuild_in_dump")) g_gamebuild_in_dump = atoi(v) != 0;
         else if (!gfx_load_key(&g_settings.graphics, k, v)) bind_settings_load(k, v);  // [XCDE] graphics options
@@ -460,6 +480,7 @@ void settings_save(void) {
         fputc('\n', f);
     }
     for (int i = 0; i < g_nmods; i++) fprintf(f, "mod_%s = %d\n", g_mods[i].name, g_mods[i].on);
+    snprintf(g_button_icons, sizeof g_button_icons, "%s", prompts_ini_name(g_settings.prompts));
     fprintf(f, "button_icons = %s\n", g_button_icons);
     if (g_game_dump[0]) fprintf(f, "game_dump = %s\n", g_game_dump);
     fprintf(f, "gamebuild_in_dump = %d\n", g_gamebuild_in_dump ? 1 : 0);

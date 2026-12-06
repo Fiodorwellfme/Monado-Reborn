@@ -14,6 +14,7 @@
 
 #include "vk.h"
 #include "vkq.h"  // [XCDE] the ordered recording worker: uploads, copies and barriers queue in order with the draws
+#include "prompt_swap.h"  // [XCDE] GitHub #366: dynamic button prompt texture swapper
 #include "texture_index.h"
 #include "tex_resize.h"
 #include "temporal.h"
@@ -954,6 +955,7 @@ void vk_textures_reset(void) {
     int n = g_nlive;
     extern void vk_alias_reset(void);
     vk_alias_reset();
+    vk_prompt_reset();
     while (g_nlive > 0) backend_texture_destroyed(g_live[g_nlive - 1]);
     vk_collect_dead();
     LOG("[vk] reboot: %d textures released\n", n);
@@ -1355,6 +1357,9 @@ static void upload_texture_(NvnTexture *t, TexBackend *b) {
     }
     b->data_hash = h;
     b->uploaded = true;
+    b->prompt_id = (t->depth <= 1 && t->layout.layers <= 1 && !(t->flags & 0x10))
+                       ? vk_prompt_match(t->width, t->height, mem, total)
+                       : 0;
     VkFmt mf = fmt_of(t->format);
     if (b->format != mf.vf && !b->astc_bw) return;  // unsupported format: nothing sensible to copy
     uint64_t cq = __builtin_expect(g_up_prof > 0, 0) ? SDL_GetTicksNS() : 0;
@@ -1697,6 +1702,10 @@ static TexBackend *slice0_copy(TexBackend *b) {
 bool vk_view_mismatch;  // (set when vk_view returned the dummy for a type it can't view the texture as)
 VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool render, int want_textype) {
     TexBackend *b = vk_tex(t, render);
+    if (!render && b->prompt_id) {
+        TexBackend *alt = vk_prompt_backend(b);
+        if (alt) b = alt;
+    }
     if (!has_view) v = NULL;
     VkFormat fmt = b->format;
     if (v && (v->setmask & 4) && !(b->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))) {
