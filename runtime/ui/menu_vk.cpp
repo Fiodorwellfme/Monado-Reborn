@@ -1011,8 +1011,16 @@ static void ui(void) {
             }
             // [XCDE] One place per option, grouped as in the launcher: anti-aliasing, shadows, detail, effects, indicators.
             ImGui::SeparatorText("Antialiasing");
-            bool smaa = g_settings.antialias == AA_SMAA;
-            if (overlay_checkbox(T("Antialiasing SMAA"), &smaa)) g_settings.antialias = smaa ? AA_SMAA : AA_OFF;
+            {
+                static const char *aa_es[] = {"Desactivado", "SMAA", "SSAA 1,5x (2,25x p\xC3\xADxeles)", "SSAA 2x (4x p\xC3\xADxeles)"};
+                static const char *aa_en[] = {"Off", "SMAA", "SSAA 1.5x (2.25x pixels)", "SSAA 2x (4x pixels)"};
+                int aa = xcde_aa_valid(g_settings.antialias);
+                if (overlay_choices(en ? "Anti-aliasing" : "Antialiasing", &aa, en ? aa_en : aa_es, AA_COUNT))
+                    g_settings.antialias = aa;
+                ImGui::SetItemTooltip("%s", en
+                    ? "SMAA: lightweight edge smoothing.\nSSAA 1.5x / 2x: renders above display resolution and downsamples with Lanczos-2\n(sharpest image, no temporal blur, high GPU cost; overrides FSR 3 / FSR 4 / DLSS)."
+                    : "SMAA: suavizado ligero de bordes.\nSSAA 1,5x / 2x: renderiza por encima de la resoluci\xC3\xB3n de pantalla y reduce con Lanczos-2\n(imagen m\xC3\xA1s n\xC3\xADtida, sin emborronado temporal, alto coste de GPU; sustituye a FSR 3 / FSR 4 / DLSS).");
+            }
             overlay_checkbox(T("Antialiasing y desenfoque de movimiento del juego (al reiniciar)"), &g_settings.game_blur);
             {   // [XCDE] live (runtime/hle/graphics.c xcde_game_taa_off); a temporal upscaler replaces it
                 bool by_upscaler = tmp_jitter_active();

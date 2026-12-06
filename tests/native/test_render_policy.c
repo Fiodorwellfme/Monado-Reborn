@@ -69,6 +69,8 @@ int main(void) {
     s.grass_lod = GRASS_ULTRA; assert(!xcde_quality_equal(base, xcde_quality_current(&s)));
     s.grass_lod = GRASS_DEFAULT; s.graphics.value[GFX_BLOOM] = 1; assert(!xcde_quality_equal(base, xcde_quality_current(&s)));
     s.graphics.value[GFX_BLOOM] = 0; s.taa_off = false; assert(!xcde_quality_equal(base, xcde_quality_current(&s)));
+    s.taa_off = true; s.antialias = AA_SSAA_1_5X; assert(!xcde_quality_equal(base, xcde_quality_current(&s)));
+    s.antialias = AA_OFF; assert(xcde_quality_equal(base, xcde_quality_current(&s)));
     assert(xcde_quality_parse("quality")==QUALITY_QUALITY);
     assert(xcde_quality_parse("balanced")==QUALITY_BALANCED);
     assert(xcde_quality_parse("handheld")==QUALITY_HANDHELD);

@@ -951,6 +951,44 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o = vec4((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), 1.0);\n"
                "}\n";
     }
+    // Separable Lanczos-2 downsample with main-lobe anti-ringing (SSAA / supersampled render targets).
+    // a.xy = axis (1,0) or (0,1), a.z = in_dim / out_dim (> 1), b.xy = input size, b.zw = output size.
+    if (!strcmp(name, "ssaa_down.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  const float PI = 3.141592653589793;\n"
+               "  bool horiz = pc.a.x > 0.5;\n"
+               "  ivec2 inMax = ivec2(pc.b.xy) - 1;\n"
+               "  float scale = max(pc.a.z, 1.0);\n"
+               "  float rad = min(2.0 * scale, 12.0);\n"
+               "  float eff = rad * 0.5;\n"
+               "  float coord = horiz ? gl_FragCoord.x : gl_FragCoord.y;\n"
+               "  int other = int(horiz ? gl_FragCoord.y : gl_FragCoord.x);\n"
+               "  float center = coord * scale - 0.5;\n"
+               "  int i0 = int(ceil(center - rad));\n"
+               "  int i1 = int(floor(center + rad));\n"
+               "  vec3 sum = vec3(0.0), mn = vec3(1e30), mx = vec3(-1e30);\n"
+               "  float wsum = 0.0;\n"
+               "  for (int i = i0; i <= i1; i++) {\n"
+               "    float x = (float(i) - center) / eff;\n"
+               "    float ax = abs(x);\n"
+               "    if (ax >= 2.0) continue;\n"
+               "    float w = ax < 1e-4 ? 1.0 : (sin(PI * x) * sin(PI * 0.5 * x)) / (PI * PI * 0.5 * x * x);\n"
+               "    ivec2 p = clamp(horiz ? ivec2(i, other) : ivec2(other, i), ivec2(0), inMax);\n"
+               "    vec3 c = texelFetch(t, p, 0).rgb;\n"
+               "    sum += c * w;\n"
+               "    wsum += w;\n"
+               "    if (ax <= 1.0) { mn = min(mn, c); mx = max(mx, c); }\n"
+               "  }\n"
+               "  vec3 res = sum / max(wsum, 1e-6);\n"
+               "  if (mn.r <= mx.r) res = clamp(res, mn, mx);\n"
+               "  o = vec4(res, 1.0);\n"
+               "}\n";
+    }
     if (!strcmp(name, "clear.vert")) {
         *stage = STAGE_VERTEX;
         return "#version 450\n"

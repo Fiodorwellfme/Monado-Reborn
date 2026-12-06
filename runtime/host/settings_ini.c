@@ -284,7 +284,7 @@ void settings_load(void) {
             xcde_set_prop_lod_percent(g_settings.environment_draw_distance);
         }
         else if (!strcmp(k, "grass_lod")) g_settings.grass_lod = grass_lod_parse(v);  // [XCDE]
-        else if (!strcmp(k, "antialias")) g_settings.antialias = !strcmp(v, "smaa") ? AA_SMAA : AA_OFF;
+        else if (!strcmp(k, "antialias")) g_settings.antialias = xcde_aa_parse(v);
         else if (!strcmp(k, "depth_of_field")) g_settings.dof_off = atoi(v) == 0;
         else if (!strcmp(k, "game_blur")) g_settings.game_blur = atoi(v) != 0;
         else if (!strcmp(k, "taa")) g_settings.taa_off = atoi(v) == 0;  // [XCDE] taa = 0 removes the game's temporal AA only
@@ -387,7 +387,7 @@ void settings_save(void) {
     static const char *up[] = {"bilinear", "bilinear", "fsr", "fsr3", "dlss", "fsr4lite"};
     static const char *uq[] = {"native", "quality", "balanced", "performance", "ultra"};
     fprintf(f, "upscaler = %s\nantialias = %s\n", g_settings.upscaler_auto ? "auto" : up[g_settings.upscaler >= 0 && g_settings.upscaler <= 5 ? g_settings.upscaler : 0],
-            g_settings.antialias == AA_SMAA ? "smaa" : "off");
+            xcde_aa_ini_name(g_settings.antialias));
     if (g_settings.upscale_sharpness < 0.0f) fprintf(f, "upscale_sharpness = default\n");  // [XCDE]
     else fprintf(f, "upscale_sharpness = %.3f\n", g_settings.upscale_sharpness);
     fprintf(f, "upscale_quality = %s\nframe_gen = %d\n",

@@ -125,6 +125,7 @@ bool tmp_fsr3_available(void) { return g_vk.api_version >= VK_API_VERSION_1_3 &&
 bool tmp_enabled(void) {
     // T250: vendor temporal SDKs use additional 1.3 features. The legacy backend uses spatial scaling.
     if (g_vk.api_version < VK_API_VERSION_1_3) return false;
+    if (xcde_ssaa_active(g_settings.antialias)) return false;
     static int on = -1, for_upscaler = -1;
     if (for_upscaler != g_settings.upscaler) { on = -1; for_upscaler = g_settings.upscaler; }  // (changed in the F1 menu)
     if (on < 0) {
@@ -174,23 +175,14 @@ bool tmp_uses_linear_fp16(void) {
 static bool temporal_upscaler(void) {
     return g_settings.upscaler == UPSCALE_FSR3 || g_settings.upscaler == UPSCALE_FSR4_LITE || g_settings.upscaler == UPSCALE_DLSS;
 }
-bool tmp_jitter_active(void) { return env_int("XCDE_TMP_JIT_FORCE") != 0 || (temporal_upscaler() && !env_int("XCDE_TMP_NOJITTER")); }
+bool tmp_jitter_active(void) {
+    static int env_force = -1, env_no = -1;
+    if (env_force < 0) { env_force = env_int("XCDE_TMP_JIT_FORCE") != 0; env_no = env_int("XCDE_TMP_NOJITTER") != 0; }
+    if (env_force) return true;
+    return !xcde_ssaa_active(g_settings.antialias) && temporal_upscaler() && !env_no;
+}
 void tmp_jitter(float j[2]) {
-    static int decide = -1;  // 1 = produce a Halton jitter, 0 = images are drawn unjittered
-    if (decide < 0) {
-        const char *e = getenv("XCDE_TMP_NOJITTER");
-        // [XCDE][FSR3] GitHub #14, all GPUs (user's machine: Ryzen 5 Pro 5650U, Vega iGPU): with our Halton jitter the
-        // FSR 3 / DLSS accumulation flickers the whole image and none of the declared-jitterOffset sign flips helped
-        // (XCDE_TMP_JIT_SIGN 1/2/3: every one of them brought the flicker back), while both at zero are steady
-        // (XCDE_TMP_NOJITTER=1, the diagnostics bat's option 11) - and it also took the right-edge vertical line with
-        // it. The scene never cancels the declared offset underneath us, so the mismatch is in what the upscaler undoes
-        // vs what the draws did; until that convention is found, no jitter is the only stable configuration. The
-        // AntiAliasing cost is a little more edge aliasing; XCDE_TMP_JIT_FORCE=1 brings the Halton jitter back on any
-        // GPU to compare. (GitHub #7: with the jitter off, the game's own temporal AA may stay on - romfs_virtual.c)
-        (void)e;
-        decide = tmp_jitter_active();
-    }
-    if (!decide) { j[0] = j[1] = 0; return; }
+    if (!tmp_jitter_active()) { j[0] = j[1] = 0; return; }
     jit_index = jit_index % jit_phases + 1;
     j[0] = halton(jit_index, 2) - 0.5f;
     j[1] = halton(jit_index, 3) - 0.5f;

@@ -2,6 +2,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 #include "grass_lod.h"
 #include "graphics_options.h"
 #include "fps_limiter.h"
@@ -34,7 +35,21 @@ enum { UQ_NATIVE = 0, UQ_QUALITY = 1, UQ_BALANCED = 2, UQ_PERFORMANCE = 3, UQ_UL
 #else
 #define UPSCALE_SHARP UPSCALE_FSR1
 #endif
-enum { AA_OFF = 0, AA_SMAA = 1 };
+enum { AA_OFF = 0, AA_SMAA = 1, AA_SSAA_1_5X = 2, AA_SSAA_2X = 3, AA_COUNT = 4 };
+static inline int xcde_aa_valid(int aa) { return aa >= AA_OFF && aa < AA_COUNT ? aa : AA_OFF; }
+static inline bool xcde_ssaa_active(int aa) { return aa == AA_SSAA_1_5X || aa == AA_SSAA_2X; }
+static inline double xcde_ssaa_factor(int aa) { return aa == AA_SSAA_2X ? 2.0 : aa == AA_SSAA_1_5X ? 1.5 : 1.0; }
+static inline const char *xcde_aa_ini_name(int aa) {
+    static const char *const names[AA_COUNT] = {"off", "smaa", "ssaa1.5", "ssaa2"};
+    return names[xcde_aa_valid(aa)];
+}
+static inline int xcde_aa_parse(const char *v) {
+    if (!v) return AA_OFF;
+    if (!strcmp(v, "smaa")) return AA_SMAA;
+    if (!strcmp(v, "ssaa1.5") || !strcmp(v, "ssaa_1.5") || !strcmp(v, "ssaa1.5x")) return AA_SSAA_1_5X;
+    if (!strcmp(v, "ssaa2") || !strcmp(v, "ssaa_2") || !strcmp(v, "ssaa2x") || !strcmp(v, "ssaa")) return AA_SSAA_2X;
+    return AA_OFF;
+}
 enum { PROMPTS_AUTO = 0, PROMPTS_NINTENDO = 1, PROMPTS_XBOX = 2, PROMPTS_PLAYSTATION = 3 };
 enum { CHAOS_LETTERS_OFF = 0, CHAOS_LETTERS_EXPLORED = 1, CHAOS_LETTERS_MAP = 2 /* explored, all with the Map */ };
 // System language served to the game (runtime/services/am.c GetDesiredLanguage, services/hid_set.c GetLanguageCode):

@@ -112,10 +112,11 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     // render height in units of the game's frame height
     double h;
     int mode = g_settings.res_mode;
+    bool ssaa = xcde_ssaa_active(g_settings.antialias);
     bool fixed = mode == RES_1_5 || (mode >= 1 && mode <= 8);
     bool fsr = g_settings.upscaler == UPSCALE_FSR3 || g_settings.upscaler == UPSCALE_FSR4_LITE;
-    bool fixed_fsr = forced <= 0 && fixed && fsr;
-    bool apply_quality = forced <= 0 && (fixed_fsr ||
+    bool fixed_fsr = !ssaa && forced <= 0 && fixed && fsr;
+    bool apply_quality = !ssaa && forced <= 0 && (fixed_fsr ||
                          (mode == RES_MATCH && (fsr || g_settings.upscaler == UPSCALE_DLSS)));
     if (mode!=RES_DYNAMIC) { g_dyn=1; g_last_t=0; g_dyn_n=g_dyn_gpu_n=g_dyn_good=0; g_dyn_dt_sum=g_dyn_gpu_sum=0; }
     if (forced > 0) h = forced;
@@ -148,6 +149,8 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
         static const double ratio[] = {1.0, 1.5, 1.7, 2.0, 3.0};
         int q = g_settings.upscale_quality;
         h = (fixed_fsr ? target_h : h) / ratio[q >= 0 && q <= 4 ? q : 1];
+    } else if (ssaa && forced <= 0) {
+        h *= xcde_ssaa_factor(g_settings.antialias);
     }
     h = fmax(h, 0.1);  // (.25x of a small window)
     double sx = h * shape, sy = h;
