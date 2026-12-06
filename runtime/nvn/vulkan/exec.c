@@ -10029,7 +10029,10 @@ static VkDescriptorSet stage_set_ex(Prog *p, VkDescriptorSetLayout layout, uint3
                 (draw_hdr_menu_blur & 2) != 0,
                 (draw_hdr_menu_blur & 4) != 0 || (draw_hdr_vision_white && !pass_hdr_hud) || draw_hdr_save_thumbnail,
             };
-            bi[n] = ubo_span(vk_transient_copy(hdr_values, sizeof hdr_values, 16), sizeof hdr_values);
+            // [XCDE] #359: uniform buffers must satisfy minUniformBufferOffsetAlignment (256 B on NVIDIA Pascal).
+            uint64_t ubo_align = g_vk.props.limits.minUniformBufferOffsetAlignment > 256
+                                     ? g_vk.props.limits.minUniformBufferOffsetAlignment : 256;
+            bi[n] = ubo_span(vk_transient_copy(hdr_values, sizeof hdr_values, ubo_align), sizeof hdr_values);
             {
                 uint64_t k0 = ((uint64_t)bb << 32) | (uint32_t)bt;
                 uint64_t m0 = k0 ^ ((uint64_t)(uintptr_t)bi[n].buffer * 0x9E3779B97F4A7C15ull);
