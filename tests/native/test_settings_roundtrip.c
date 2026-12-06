@@ -55,7 +55,7 @@ int main(int argc, char **argv) {
           "gpu_gpl = off\ngpu_memory_budget = 0\ngpu_preset = performance\n"
           "occlusion = on\n"
           "vulkan_api = 1.2\nfps_overlay = 0\nfps_overlay_style = simple\nupscaler = auto\n"
-          "stick_deadzone = 20\neffects_off = 1\nrun_speed = 1.5\nui_scale = 30\nfps_overlay_scale = 300\nfps_overlay_position = bottom-right\n"
+          "stick_deadzone = 20\neffects_off = 1\nrun_speed = 1.5\nrun_speed_combat_default = 1\nui_scale = 30\nfps_overlay_scale = 300\nfps_overlay_position = bottom-right\n"
           "window = 1920x1080\n"
           "cheat_damage_dealt = 1\ncheat_damage_dealt_percent = 250\ncheat_exp = 2\ncheat_exp_percent = 1o0\n"
           "cheat_enemy_health = true\ncheat_enemy_health_percent = 5\ncheat_high_jump = true\ncamera_follow_jump = true\n"
@@ -103,6 +103,7 @@ int main(int argc, char **argv) {
     assert(!unsetenv("XCDE_GRASS_DISTANCE"));
 #endif
     assert(g_settings.run_speed == 1.5f);  // [XCDE] GitHub #100
+    assert(g_settings.run_speed_combat_default);  // [XCDE] GitHub #365
     assert(g_settings.ui_scale == 50);  // [XCDE] GitHub #121: below the minimum, clamped
     assert(g_settings.res_mode == RES_1_5);
     assert(g_window_w == 1920 && g_window_h == 1080);  // [XCDE] window size chosen in the launcher / F1 menu
@@ -164,9 +165,9 @@ int main(int argc, char **argv) {
     // Recognized cheat settings serialize canonically, rather than passing through as unknown INI keys.
     assert(strstr(data, "cheat_party_affinity = 1\n"));
     assert(strstr(data, "cheat_party_affinity_percent = 1500\n"));
-    g_settings.res_mode = RES_1_5; g_settings.run_speed = 2.0f; g_settings.ui_scale = 75; g_settings.fps_overlay_scale = 80; g_settings.fps_overlay_pos = PERF_POS_TOP_RIGHT; settings_save();
-    g_settings.res_mode = RES_MATCH; g_settings.run_speed = 1.0f; g_settings.ui_scale = 100; g_settings.fps_overlay_scale = 0; g_settings.fps_overlay_pos = 0; settings_load();
-    assert(g_settings.res_mode == RES_1_5 && g_settings.run_speed == 2.0f);  // [XCDE] GitHub #100
+    g_settings.res_mode = RES_1_5; g_settings.run_speed = 2.0f; g_settings.run_speed_combat_default = false; g_settings.ui_scale = 75; g_settings.fps_overlay_scale = 80; g_settings.fps_overlay_pos = PERF_POS_TOP_RIGHT; settings_save();
+    g_settings.res_mode = RES_MATCH; g_settings.run_speed = 1.0f; g_settings.run_speed_combat_default = true; g_settings.ui_scale = 100; g_settings.fps_overlay_scale = 0; g_settings.fps_overlay_pos = 0; settings_load();
+    assert(g_settings.res_mode == RES_1_5 && g_settings.run_speed == 2.0f && !g_settings.run_speed_combat_default);  // [XCDE] GitHub #100, #365
     assert(g_settings.ui_scale == 75);  // [XCDE] GitHub #121
     g_settings.hud_screen_edges = true;
     settings_save();

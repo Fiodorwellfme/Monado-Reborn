@@ -488,14 +488,21 @@ static float run_scale(void) {
 // 0x7000b58660. It is the fallback when a story switch (prologue: Dunban -> Shulk) leaves the field group cache behind.
 #define PLAYER_CONTROLLER_VTABLE 0x7000b591b8ull
 static volatile uint64_t g_run_leader;
+static volatile bool g_run_in_battle;
+
+// [XCDE] GitHub #365: the field group's combat-mode flag (+0x7a0 bit 0). Set on entering combat (0x7000412cf0, alongside
+// the 0.81x combat movement scale) and cleared on leaving combat (0x7000412520, alongside restoring 1.0x field scale).
+#define FIELD_GROUP_IN_BATTLE_OFFSET 0x7a0ull
 
 static void run_speed_leader(Cpu *c) {
     g_run_leader = 0;
+    g_run_in_battle = false;
     if (!(run_scale() > 1.0f)) return;
     Found f;
     found_get(&f);
     uint64_t fo = found_one(&f, K_FIELD);
     uint64_t g = fo ? field_group(c, fo + 0x20) : 0;
+    if (g) g_run_in_battle = (*(volatile uint8_t *)(uintptr_t)(g + FIELD_GROUP_IN_BATTLE_OFFSET) & 1) != 0;
     uint64_t obj = 0;
     if (g) slot_entity(c, fo, g, 0, &obj, NULL);
     if (obj) g_run_leader = obj + RUN_CONTROLLER_OFFSET;
@@ -504,6 +511,7 @@ static void run_speed_leader(Cpu *c) {
 // Called from the f_70004463b0 patch: rate is the game's rate (s8), speed its movement speed (s0) and obj the character
 // controller being updated (x20), as float bits / guest pointer. Only the controlled leader gets the multiplier: its
 // cached controller, or the player-controller class after a story switch moved control to another character.
+// [XCDE] GitHub #365: when run_speed_combat_default is on, combat keeps the game's own 1x movement speed.
 uint32_t xcde_run_speed_mul(uint32_t rate, uint32_t speed, uint64_t obj) {
     float scale = run_scale();
     static int reported;
@@ -512,7 +520,8 @@ uint32_t xcde_run_speed_mul(uint32_t rate, uint32_t speed, uint64_t obj) {
     memcpy(&y, &speed, 4);
     out = x * y;
     bool leader = obj && (obj == g_run_leader || *(volatile uint64_t *)(uintptr_t)obj == PLAYER_CONTROLLER_VTABLE);
-    if (scale > 1.0f && leader) {  // (also rejects a NaN setting: no movement change)
+    bool combat_default = g_settings.run_speed_combat_default && g_run_in_battle;
+    if (scale > 1.0f && leader && !combat_default) {  // (also rejects a NaN setting: no movement change)
         if (!reported) { reported = 1; LOG("[run] leader game speed x%.2f (setting %.2f)\n", scale, g_settings.run_speed); }
         out *= scale;
     }

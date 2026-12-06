@@ -1182,6 +1182,12 @@ static void ui(void) {
             ImGui::SetItemTooltip("%s", g_settings.ui_lang
                 ? "Multiplies the controlled character's movement speed (in battle too). The game still resolves the ground and collisions."
                 : "Multiplica la velocidad del personaje controlado (también en combate). El juego sigue resolviendo el suelo y las colisiones.");
+            ImGui::BeginDisabled(g_settings.run_speed <= 1.0f);
+            overlay_checkbox(en ? "Default speed during combat" : "Velocidad normal en combate", &g_settings.run_speed_combat_default);
+            ImGui::SetItemTooltip("%s", en
+                ? "Uses the game's normal (x1) movement speed during combat while keeping the run speed multiplier in the field."
+                : "Usa la velocidad normal (x1) del juego durante el combate manteniendo el multiplicador de velocidad al explorar.");
+            ImGui::EndDisabled();
             bool cheats_changed = monado_cheat_exploration(&g_settings, en);
             cheats_changed |= monado_cheat_controls(&g_settings, en, overlay_slider<int>);
             if (cheats_changed) xcde_cheats_publish(&g_settings);
