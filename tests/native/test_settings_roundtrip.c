@@ -288,5 +288,15 @@ int main(int argc, char **argv) {
     fputs("cheat_quest_material_drops = 0\ncheat_quest_material_drops_percent = 500\n", f); fclose(f);
     settings_load();
     assert(g_cheats_reported == 0);
+    // SSAA 1.5x and 2x round-trip through xcde.ini and parse legacy/alias tokens.
+    assert(xcde_aa_parse("ssaa1.5") == AA_SSAA_1_5X && xcde_aa_parse("ssaa1.5x") == AA_SSAA_1_5X);
+    assert(xcde_aa_parse("ssaa2") == AA_SSAA_2X && xcde_aa_parse("ssaa2x") == AA_SSAA_2X && xcde_aa_parse("ssaa") == AA_SSAA_2X);
+    assert(xcde_aa_parse("smaa") == AA_SMAA && xcde_aa_parse("off") == AA_OFF && xcde_aa_parse("bogus") == AA_OFF);
+    g_settings.antialias = AA_SSAA_1_5X; settings_save();
+    g_settings.antialias = AA_OFF; settings_load();
+    assert(g_settings.antialias == AA_SSAA_1_5X);
+    g_settings.antialias = AA_SSAA_2X; settings_save();
+    g_settings.antialias = AA_OFF; settings_load();
+    assert(g_settings.antialias == AA_SSAA_2X);
     assert(!remove(argv[1])); puts("settings round-trip: stable GPU ID, policies, 1.5x, window size, unknown keys and default reset OK"); return 0;
 }

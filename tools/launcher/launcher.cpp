@@ -277,7 +277,7 @@ struct Cfg {
     float sharpness = -1.0f;  // [XCDE] RCAS strength 0..1; < 0: each upscaler's default (xcde.ini upscale_sharpness)
     int uquality = 1;       // FSR 3 / DLSS: 0 native AA, 1 quality, 2 balanced, 3 performance, 4 ultra performance
     bool frame_gen = false;
-    bool smaa = false;
+    int antialias = AA_OFF;
     bool dof = true;        // the game's depth of field (T183)
     bool game_blur = false; // the game's own AA / temporal AA / motion blur (lib_nx.ini); off by default
     bool taa = false;       // the game's temporal AA alone (lib_nx.ini tmaa; false removes only it); off by default
@@ -832,7 +832,7 @@ static void load() {
             g.sharpness = x < 0.0f ? -1.0f : x > 1.0f ? 1.0f : x;
         }
         else if (!strcmp(k, "frame_gen")) g.frame_gen = atoi(v) != 0;
-        else if (!strcmp(k, "antialias")) g.smaa = !strcmp(v, "smaa");
+        else if (!strcmp(k, "antialias")) g.antialias = xcde_aa_parse(v);
         else if (!strcmp(k, "depth_of_field")) g.dof = atoi(v) != 0;
         else if (!strcmp(k, "game_blur")) g.game_blur = atoi(v) != 0;
         else if (!strcmp(k, "taa")) g.taa = atoi(v) != 0;
@@ -953,7 +953,7 @@ static bool save() {
     fprintf(f,"low_memory = %d\ndynamic_min_height = %d\ndynamic_max_height = %d\neffects_off = %u\n",g.gpu_performance,g.dynamic_min_height,g.dynamic_max_height,g.effects_off);
     fprintf(f, "fullscreen = %d\nfullscreen_mode = %s\ndisplay_index = %d\nwindow = %dx%d\nresolution = %s\nupscaler = %s\nantialias = %s\nshow_fps = %d\n",
             g.fullscreen, g.fullscreen_mode == FULLSCREEN_EXCLUSIVE ? "exclusive" : "borderless", g.display_index,
-            g.win_w, g.win_h, k_res_ini[g.res], g.upscaler_auto ? "auto" : k_ups_ini[g.upscaler], g.smaa ? "smaa" : "off", g.show_fps);
+            g.win_w, g.win_h, k_res_ini[g.res], g.upscaler_auto ? "auto" : k_ups_ini[g.upscaler], xcde_aa_ini_name(g.antialias), g.show_fps);
     fprintf(f, "aspect = %s\n", g.aspect == ASPECT_ORIGINAL ? "original" : "auto");
     fprintf(f, "ui_scale = %d\n", ui_scale_percent(g.ui_scale));
     fprintf(f, "hud_screen_edges = %d\n", g.hud_screen_edges);
@@ -1888,7 +1888,7 @@ static Settings quality_settings() {
     static const int upscalers[]={UPSCALE_BILINEAR,UPSCALE_FSR1,UPSCALE_FSR3,UPSCALE_DLSS,UPSCALE_FSR4_LITE};
     v.quality_preset=g.quality_preset; v.gpu_performance=g.gpu_performance;
     v.res_mode=resolutions[std::clamp(g.res,0,7)]; v.upscaler=upscalers[std::clamp(g.upscaler,0,4)];
-    v.upscaler_auto=g.upscaler_auto; v.antialias=g.smaa ? AA_SMAA : AA_OFF;
+    v.upscaler_auto=g.upscaler_auto; v.antialias=xcde_aa_valid(g.antialias);
     v.upscale_quality=g.uquality;
     v.dof_off=!g.dof; v.game_blur=g.game_blur; v.taa_off=!g.taa; v.frame_gen=g.frame_gen;
     v.dynamic_min_height=g.dynamic_min_height; v.dynamic_max_height=g.dynamic_max_height;
@@ -1903,7 +1903,7 @@ static void quality_from_settings(const Settings &v) {
     for (int i=0;i<5;i++) if (upscalers[i]==v.upscaler) g.upscaler=i;
     g.fps=xcde_fps_clamp(v.fps); g.fps_limiter=xcde_fps_limiter_valid(v.fps_limiter);
     g.quality_preset=v.quality_preset; g.gpu_performance=v.gpu_performance;
-    g.upscaler_auto=v.upscaler_auto; g.smaa=v.antialias==AA_SMAA;
+    g.upscaler_auto=v.upscaler_auto; g.antialias=xcde_aa_valid(v.antialias);
     g.uquality=v.upscale_quality;
     g.dof=!v.dof_off; g.game_blur=v.game_blur; g.taa=!v.taa_off; g.frame_gen=v.frame_gen;
     g.dynamic_min_height=v.dynamic_min_height; g.dynamic_max_height=v.dynamic_max_height; g.effects_off=v.effects_off;
@@ -2618,7 +2618,16 @@ static void tab_graphics() {
     // [XCDE] One place per option, grouped as in Monado-Reborn: anti-aliasing, shadows, detail, effects, indicators.
     const bool en = g.ui_lang != 0;
     ImGui::SeparatorText("Antialiasing");
-    ImGui::Checkbox(T("Antialiasing SMAA"), &g.smaa);
+    {
+        static const char *aa_es[] = {"Desactivado", "SMAA", "SSAA 1,5x (2,25x p\xC3\xADxeles)", "SSAA 2x (4x p\xC3\xADxeles)"};
+        static const char *aa_en[] = {"Off", "SMAA", "SSAA 1.5x (2.25x pixels)", "SSAA 2x (4x pixels)"};
+        g.antialias = xcde_aa_valid(g.antialias);
+        ImGui::SetNextItemWidth(320 * g_scale);
+        monado_combo(en ? "Anti-aliasing" : "Antialiasing", &g.antialias, en ? aa_en : aa_es, AA_COUNT);
+        ImGui::SetItemTooltip("%s", en
+            ? "SMAA: lightweight edge smoothing.\nSSAA 1.5x / 2x: renders above display resolution and downsamples with Lanczos-2\n(sharpest image, no temporal blur, high GPU cost; overrides FSR 3 / FSR 4 / DLSS)."
+            : "SMAA: suavizado ligero de bordes.\nSSAA 1,5x / 2x: renderiza por encima de la resoluci\xC3\xB3n de pantalla y reduce con Lanczos-2\n(imagen m\xC3\xA1s n\xC3\xADtida, sin emborronado temporal, alto coste de GPU; sustituye a FSR 3 / FSR 4 / DLSS).");
+    }
     ImGui::Checkbox(T("Antialiasing y desenfoque de movimiento del juego"), &g.game_blur);
     ImGui::SetItemTooltip("%s", T("El antialiasing temporal (TMAA), el desenfoque de movimiento y el del pelo que el juego\n"
                           "aplica para los 720p de la Switch: a 1080p o más suavizan toda la imagen.\n"

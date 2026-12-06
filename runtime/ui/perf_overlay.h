@@ -679,7 +679,8 @@ static void perf_draw_detailed(float s, float k, int target, uint32_t win_w, uin
         } else {
             rw = (uint32_t)std::max(0, perf_game_w); rh = (uint32_t)std::max(0, perf_game_h);
             pct = px_w && px_h ? 100.0 * std::max((double)rw / px_w, (double)rh / px_h) : 0;
-            ups = pct >= 99.5 ? perf_l("Native", "Nativo")
+            ups = pct > 100.5 ? "Lanczos-2"
+                : pct >= 99.5 ? perf_l("Native", "Nativo")
                 : g_settings.upscaler == UPSCALE_FSR1 ? "AMD FSR 1.0" : perf_l("Bilinear", "Bilineal");
         }
         if (rw) {
@@ -687,7 +688,10 @@ static void perf_draw_detailed(float s, float k, int target, uint32_t win_w, uin
             char p[24]; snprintf(p, sizeof p, "%.0f%%", pct);
             perf_row(perf_l("3D scene", "Escena 3D"), a, p, -1, PERF_TEAL, s);
         }
-        perf_row(perf_l("Upscaling", "Escalado"), ups, g_settings.antialias == AA_SMAA ? "+ SMAA" : "", -1, PERF_TEAL, s);
+        const char *aa_tag = g_settings.antialias == AA_SMAA ? "+ SMAA"
+                           : g_settings.antialias == AA_SSAA_1_5X ? "SSAA 1.5x"
+                           : g_settings.antialias == AA_SSAA_2X ? "SSAA 2x" : "";
+        perf_row(perf_l("Upscaling", "Escalado"), ups, aa_tag, -1, PERF_TEAL, s);
     }
     {
         if (g_settings.fps > 0) snprintf(a, sizeof a, "%d FPS", g_settings.fps); else snprintf(a, sizeof a, "%s", perf_l("Unlimited", "Sin límite"));

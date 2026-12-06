@@ -88,6 +88,21 @@ int main(void) {
     g_settings.upscaler = UPSCALE_BILINEAR;
     output_scale(1920,1080,false,48,5,&o);
     assert(!o.fsr_w && !o.fsr_h && lround(o.sy * 720) == 2160);
+    // SSAA 1.5x / 2x supersamples above display resolution and overrides temporal upscaler quality reduction.
+    g_settings.res_mode = RES_MATCH;
+    g_settings.upscaler = UPSCALE_DLSS;
+    g_settings.upscale_quality = UQ_PERFORMANCE;
+    g_settings.antialias = AA_SSAA_1_5X;
+    output_scale(1920, 1080, false, 49, 5, &o);
+    assert(!o.fsr_w && !o.fsr_h && lround(o.sx * 1280) == 2880 && lround(o.sy * 720) == 1620);
+    assert(fabs(o.vw - 1920) < .001 && fabs(o.vh - 1080) < .001);
+    g_settings.antialias = AA_SSAA_2X;
+    output_scale(1920, 1080, false, 50, 5, &o);
+    assert(!o.fsr_w && !o.fsr_h && lround(o.sx * 1280) == 3840 && lround(o.sy * 720) == 2160);
+    g_settings.upscaler = UPSCALE_FSR3;
+    output_scale(2560, 1440, false, 51, 5, &o);
+    assert(!o.fsr_w && !o.fsr_h && lround(o.sx * 1280) == 5120 && lround(o.sy * 720) == 2880);
+    g_settings.antialias = AA_OFF;
     // Dynamic resolution must settle on the highest step that still holds the FPS target, not drop as soon as the GPU is
     // busy. Simulated GPU: a fixed part (upscaler / HUD / post at output size) plus a part that scales with the pixels.
     g_settings.res_mode = RES_DYNAMIC; g_settings.upscaler = UPSCALE_BILINEAR;
