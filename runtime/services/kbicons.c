@@ -499,14 +499,103 @@ static void mouse_cov(uint8_t *cov, int cw, int chh, float bx, float by, float b
         }
 }
 
-// the key at (cx, cy) of the texture: the template with `text` (or a mouse) on its face
-static void key_draw_at(Img *im, const Key *k, int cx, int cy, const char *text, bool mouse) {
+// [XCDE] GitHub #366: procedural Xbox & PlayStation vector glyphs drawn onto the game's own button caps.
+enum {
+    PAD_SH_NONE = 0,
+    PAD_SH_PS_CROSS,
+    PAD_SH_PS_CIRCLE,
+    PAD_SH_PS_SQUARE,
+    PAD_SH_PS_TRIANGLE,
+    PAD_SH_MENU,      // Xbox Menu / PS Options (three horizontal bars)
+    PAD_SH_VIEW,      // Xbox View (two overlapping rectangles)
+    PAD_SH_TOUCHPAD,  // PS Touchpad / Share (horizontal rounded rect)
+};
+
+static float seg_dist(float px, float py, float ax, float ay, float bx, float by) {
+    float dx = bx - ax, dy = by - ay;
+    float d2 = dx * dx + dy * dy;
+    float t = d2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / d2 : 0.0f;
+    if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
+    float qx = px - (ax + t * dx), qy = py - (ay + t * dy);
+    return sqrtf(qx * qx + qy * qy);
+}
+
+static bool pad_shape_in(int sh, float u, float v) {
+    switch (sh) {
+    case PAD_SH_PS_CROSS: {
+        const float r = 0.58f, t = 0.145f;
+        return seg_dist(u, v, -r, -r, r, r) <= t || seg_dist(u, v, -r, r, r, -r) <= t;
+    }
+    case PAD_SH_PS_CIRCLE: {
+        const float R = 0.64f, t = 0.14f;
+        return fabsf(sqrtf(u * u + v * v) - R) <= t;
+    }
+    case PAD_SH_PS_SQUARE: {
+        const float S = 0.56f, t = 0.135f;
+        return fabsf(fmaxf(fabsf(u), fabsf(v)) - S) <= t;
+    }
+    case PAD_SH_PS_TRIANGLE: {
+        // Equilateral triangle centered visually inside the circular button cap
+        const float ax = 0.0f, ay = -0.66f;
+        const float bx = -0.62f, by = 0.44f;
+        const float cx = 0.62f, cy = 0.44f;
+        const float t = 0.135f;
+        return seg_dist(u, v, ax, ay, bx, by) <= t ||
+               seg_dist(u, v, bx, by, cx, cy) <= t ||
+               seg_dist(u, v, cx, cy, ax, ay) <= t;
+    }
+    case PAD_SH_MENU: {
+        const float w = 0.58f, t = 0.11f;
+        return fabsf(u) <= w && (fabsf(v + 0.42f) <= t || fabsf(v) <= t || fabsf(v - 0.42f) <= t);
+    }
+    case PAD_SH_VIEW: {
+        const float t = 0.105f;
+        bool in_front = (u >= -0.14f && u <= 0.64f && v >= -0.16f && v <= 0.54f);
+        bool front_edge = in_front && (u <= -0.14f + t || u >= 0.64f - t || v <= -0.16f + t || v >= 0.54f - t);
+        bool in_back = (u >= -0.64f && u <= 0.16f && v >= -0.54f && v <= 0.16f);
+        bool back_edge = in_back && !in_front && (u <= -0.64f + t || u >= 0.16f - t || v <= -0.54f + t || v >= 0.16f - t);
+        return front_edge || back_edge;
+    }
+    case PAD_SH_TOUCHPAD: {
+        const float w = 0.64f, h = 0.42f, t = 0.115f;
+        bool inside = fabsf(u) <= w && fabsf(v) <= h;
+        return inside && (fabsf(u) >= w - t || fabsf(v) >= h - t);
+    }
+    default:
+        return false;
+    }
+}
+
+static void pad_shape_cov(uint8_t *cov, int cw, int chh, float bx, float by, float bw, float bh, int sh) {
+    float cx = bx + bw * 0.5f, cy = by + bh * 0.5f;
+    float r = fminf(bw, bh) * 0.5f;
+    if (r < 2.0f) return;
+    int x0 = (int)floorf(bx) - 1, y0 = (int)floorf(by) - 1;
+    int x1 = (int)ceilf(bx + bw) + 1, y1 = (int)ceilf(by + bh) + 1;
+    if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
+    if (x1 >= cw) x1 = cw - 1; if (y1 >= chh) y1 = chh - 1;
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            int in = 0;
+            for (int k = 0; k < 16; k++) {
+                float u = (x + ((k & 3) + 0.5f) * 0.25f - cx) / r;
+                float v = (y + ((k >> 2) + 0.5f) * 0.25f - cy) / r;
+                in += pad_shape_in(sh, u, v);
+            }
+            if (in) cov_add(cov, cw, chh, x, y, in * 255 / 16);
+        }
+    }
+}
+
+// the key at (cx, cy) of the texture: the template with `text`, a mouse, or a pad vector shape on its face
+static void key_draw_ex(Img *im, const Key *k, int cx, int cy, const char *text, bool mouse, int pad_sh) {
     int W = k->w, H = k->h;
     uint8_t *cov = calloc(1, (size_t)W * H);
     float bx = k->fx0, by = k->fy0, bw = k->fx1 - k->fx0 + 1, bh = k->fy1 - k->fy0 + 1;
     // (the face's inner area: the outline / glow aside)
     bx += bw * 0.07f, bw *= 0.86f, by += bh * 0.1f, bh *= 0.8f;
     if (mouse) mouse_cov(cov, W, H, bx, by, bw, bh);
+    else if (pad_sh != PAD_SH_NONE) pad_shape_cov(cov, W, H, bx, by, bw, bh, pad_sh);
     else if (text && *text) text_draw(text, cov, W, H, bx, by, bw, bh);
     if (getenv("XCDE_KBICONS_DUMP")) {
         long s = 0;
@@ -524,6 +613,9 @@ static void key_draw_at(Img *im, const Key *k, int cx, int cy, const char *text,
             for (int ch = 0; ch < 4; ch++) d[ch] = (uint8_t)(s[ch] * (1 - c) + k->label[ch] * c + 0.5f);
         }
     free(cov);
+}
+static void key_draw_at(Img *im, const Key *k, int cx, int cy, const char *text, bool mouse) {
+    key_draw_ex(im, k, cx, cy, text, mouse, PAD_SH_NONE);
 }
 static int g_cell;  // (the atlas being drawn: its cell size)
 static void key_draw(Img *im, const Key *k, int cellno, const char *text, bool mouse) {
@@ -556,6 +648,90 @@ static void atlas_draw(Img *im, int n, const Layout *L) {
     key_draw(im, &k, L->rstick, t, g_mouse_look || !*t);
 }
 
+// [XCDE] GitHub #366: map a host SDL gamepad button (from bind_prompt_host) to an Xbox (style=1) or PlayStation (style=2) glyph.
+// Returns either a text label (*out_text) or a vector shape (*out_sh), or a native Switch face cell index to copy verbatim (*out_copy_cell).
+static void pad_glyph_for_host(int host, int style, const Layout *L, const char **out_text, int *out_sh, int *out_copy_cell) {
+    *out_text = NULL;
+    *out_sh = PAD_SH_NONE;
+    *out_copy_cell = -1;
+    if (style == 1) {  // Xbox
+        switch (host) {
+        case SDL_GAMEPAD_BUTTON_SOUTH:          if (L) *out_copy_cell = L->a; else *out_text = "A"; return;
+        case SDL_GAMEPAD_BUTTON_EAST:           if (L) *out_copy_cell = L->b; else *out_text = "B"; return;
+        case SDL_GAMEPAD_BUTTON_WEST:           if (L) *out_copy_cell = L->x; else *out_text = "X"; return;
+        case SDL_GAMEPAD_BUTTON_NORTH:          if (L) *out_copy_cell = L->y; else *out_text = "Y"; return;
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:  *out_text = "LB"; return;
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: *out_text = "RB"; return;
+        case PADB_LTRIGGER:                     *out_text = "LT"; return;
+        case PADB_RTRIGGER:                     *out_text = "RT"; return;
+        case SDL_GAMEPAD_BUTTON_LEFT_STICK:     *out_text = "LS"; return;
+        case SDL_GAMEPAD_BUTTON_RIGHT_STICK:    *out_text = "RS"; return;
+        case SDL_GAMEPAD_BUTTON_BACK:           *out_sh = PAD_SH_VIEW; return;
+        case SDL_GAMEPAD_BUTTON_START:          *out_sh = PAD_SH_MENU; return;
+        default: return;
+        }
+    } else if (style == 2) {  // PlayStation
+        switch (host) {
+        case SDL_GAMEPAD_BUTTON_SOUTH:          *out_sh = PAD_SH_PS_CROSS; return;
+        case SDL_GAMEPAD_BUTTON_EAST:           *out_sh = PAD_SH_PS_CIRCLE; return;
+        case SDL_GAMEPAD_BUTTON_WEST:           *out_sh = PAD_SH_PS_SQUARE; return;
+        case SDL_GAMEPAD_BUTTON_NORTH:          *out_sh = PAD_SH_PS_TRIANGLE; return;
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:  *out_text = "L1"; return;
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: *out_text = "R1"; return;
+        case PADB_LTRIGGER:                     *out_text = "L2"; return;
+        case PADB_RTRIGGER:                     *out_text = "R2"; return;
+        case SDL_GAMEPAD_BUTTON_LEFT_STICK:     *out_text = "L3"; return;
+        case SDL_GAMEPAD_BUTTON_RIGHT_STICK:    *out_text = "R3"; return;
+        case SDL_GAMEPAD_BUTTON_BACK:           *out_sh = PAD_SH_TOUCHPAD; return;
+        case SDL_GAMEPAD_BUTTON_START:          *out_sh = PAD_SH_MENU; return;
+        default: return;
+        }
+    }
+}
+
+static void copy_cell(Img *dst, const Img *src, int dst_cell, int src_cell, int n) {
+    if (dst_cell < 0 || src_cell < 0) return;
+    int dx = (dst_cell % 8) * n, dy = (dst_cell / 8) * n;
+    int sx = (src_cell % 8) * n, sy = (src_cell / 8) * n;
+    for (int y = 0; y < n; y++)
+        memcpy(dst->px + ((size_t)(dy + y) * dst->w + dx) * 4,
+               src->px + ((size_t)(sy + y) * src->w + sx) * 4, (size_t)n * 4);
+}
+
+static void atlas_draw_pad(Img *im, int n, const Layout *L, int style) {
+    size_t bytes = (size_t)im->w * im->h * 4;
+    uint8_t *orig_buf = malloc(bytes);
+    if (!orig_buf) return;
+    memcpy(orig_buf, im->px, bytes);
+    Img orig = {orig_buf, im->w, im->h};
+    static Key fallback_k, cell_k;
+    bool have_fb = key_make(&orig, (L->sl % 8) * n, (L->sl / 8) * n, n, n, &fallback_k);
+    const struct { int cell, slot; } items[] = {
+        {L->a, BIND_A}, {L->b, BIND_B}, {L->x, BIND_X}, {L->y, BIND_Y},
+        {L->l, BIND_L}, {L->r, BIND_R}, {L->zl, BIND_ZL}, {L->zr, BIND_ZR},
+        {L->zl2, BIND_ZL}, {L->zr2, BIND_ZR},
+        {L->lsclick, BIND_LSTICK}, {L->rsclick, BIND_RSTICK},
+        {L->minus, BIND_MINUS}, {L->plus, BIND_PLUS},
+    };
+    for (size_t i = 0; i < sizeof items / sizeof *items; i++) {
+        int cell = items[i].cell;
+        if (cell < 0) continue;
+        int host = bind_prompt_host(items[i].slot);
+        const char *text = NULL;
+        int sh = PAD_SH_NONE, copy_from = -1;
+        pad_glyph_for_host(host, style, L, &text, &sh, &copy_from);
+        if (copy_from >= 0) {
+            copy_cell(im, &orig, cell, copy_from, n);
+            continue;
+        }
+        if (!text && sh == PAD_SH_NONE) continue;
+        int cx = (cell % 8) * n, cy = (cell / 8) * n;
+        const Key *use_k = key_make(&orig, cx, cy, n, n, &cell_k) ? &cell_k : (have_fb ? &fallback_k : NULL);
+        if (use_k) key_draw_ex(im, use_k, cx, cy, text, false, sh);
+    }
+    free(orig_buf);
+}
+
 // ------------------------------------------------------------------ the file
 static uint8_t *read_all(const char *p, size_t *n) {
     FILE *f = fopen(p, "rb");
@@ -569,11 +745,12 @@ static uint8_t *read_all(const char *p, size_t *n) {
     return d;
 }
 
-// The game's file at `path` with the keys drawn: a new buffer (*len bytes), or NULL (left as it is)
-static uint8_t *kbicons_draw(const char *path, uint64_t *len) {
+// The game's file at `path` with the keys / controller prompts drawn: a new buffer (*len bytes), or NULL (left as it is)
+// style: 0 = Keyboard/Mouse, 1 = Xbox, 2 = PlayStation
+static uint8_t *kbicons_draw_style(const char *path, int style, uint64_t *len) {
     if (!font_load()) { LOGK("no system font\n"); return NULL; }
     size_t n;
-    if (getenv("XCDE_KBICONS_DUMP")) LOGK("%s: draw\n", path);
+    if (getenv("XCDE_KBICONS_DUMP")) LOGK("%s: draw (style %d)\n", path, style);
     uint8_t *d = gf_read(path, &n);  // [XCDE] T280: the folder's file or the package's
     if (!d) return NULL;
     if (n >= 0x30 && !memcmp(d, "xbc1", 4)) {  // (zlib-compressed)
@@ -608,7 +785,16 @@ static uint8_t *kbicons_draw(const char *path, uint64_t *len) {
             if (!px) { LOGK("%s #%d: %dx%d format %d not decoded\n", path, k_single[i].tex, w, h, fmt); continue; }
             Img im = {px, w, h};
             static Key k;
-            if (key_make(&im, 0, 0, w, h, &k)) key_draw_at(&im, &k, 0, 0, slot_label(k_single[i].slot), false);
+            if (key_make(&im, 0, 0, w, h, &k)) {
+                if (style == 0) {
+                    key_draw_at(&im, &k, 0, 0, slot_label(k_single[i].slot), false);
+                } else {
+                    const char *text = NULL;
+                    int sh = PAD_SH_NONE, copy_from = -1;
+                    pad_glyph_for_host(bind_prompt_host(k_single[i].slot), style, NULL, &text, &sh, &copy_from);
+                    if (text || sh != PAD_SH_NONE) key_draw_ex(&im, &k, 0, 0, text, false, sh);
+                }
+            }
             size_t bl;
             uint8_t *bc = encode_bc3(px, w, h, &bl);
             free(px);
@@ -637,7 +823,9 @@ static uint8_t *kbicons_draw(const char *path, uint64_t *len) {
         if (!px) { LOGK("%s: format %d not handled\n", path, fmt); goto done; }
         Img im = {px, w, h};
         const char *base = strrchr(path, '/');
-        atlas_draw(&im, cell, base && !strcmp(base + 1, "button.wilay") ? &k_glow : &k_plain);
+        const Layout *L = base && !strcmp(base + 1, "button.wilay") ? &k_glow : &k_plain;
+        if (style == 0) atlas_draw(&im, cell, L);
+        else atlas_draw_pad(&im, cell, L, style);
         const char *dump = getenv("XCDE_KBICONS_DUMP");  // (tests: <dir>/<file>_<w>x<h>.rgba)
         if (dump) {
             char p[512];
@@ -670,37 +858,43 @@ done:
 // Drawn once per set of bindings: cache/kbicons/<file>_<key>.wilay, the key a hash of what the drawing depends on (the
 // key bindings, the mouse camera, the game's file, this code's version). A launch with the same bindings reads that
 // file; a change draws again (and removes that file's older copies).
-#define KBICONS_VERSION 4
+#define KBICONS_VERSION 5
 static uint64_t fnv(uint64_t h, const void *p, size_t n) {
     for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t *)p)[i]) * 0x100000001b3ull;
     return h;
 }
-uint8_t *kbicons_make(const char *path, uint64_t *len) {
+uint8_t *kbicons_make_style(const char *path, int style, uint64_t *len) {
     const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
+    const char *stag = style == 1 ? "xbox" : style == 2 ? "ps" : "kb";
     uint64_t h = 0xcbf29ce484222325ull;
     int ver = KBICONS_VERSION;
     h = fnv(h, &ver, sizeof ver);
-    h = fnv(h, g_bind_key, sizeof g_bind_key);
-    h = fnv(h, g_bind_key2, sizeof g_bind_key2);
-    h = fnv(h, &g_mouse_look, sizeof g_mouse_look);
+    h = fnv(h, &style, sizeof style);
+    if (style == 0) {
+        h = fnv(h, g_bind_key, sizeof g_bind_key);
+        h = fnv(h, g_bind_key2, sizeof g_bind_key2);
+        h = fnv(h, &g_mouse_look, sizeof g_mouse_look);
+    } else {
+        h = fnv(h, g_bind_pad, sizeof g_bind_pad);
+    }
     h = fnv(h, base, strlen(base));
     GfSource src;  // [XCDE] T280: the size of the game's file, in the folder or the package
     if (gf_source(path, &src)) { long sz = (long)src.size; h = fnv(h, &sz, sizeof sz); }
     char cp[512];
-    snprintf(cp, sizeof cp, "cache/kbicons/%s_%016llx", base, (unsigned long long)h);
+    snprintf(cp, sizeof cp, "cache/kbicons/%s_%s_%016llx", base, stag, (unsigned long long)h);
     size_t n;
     uint8_t *d = getenv("XCDE_KBICONS_DUMP") ? NULL : read_all(cp, &n);
     if (d && n > 0x1000 && (!memcmp(d, "LAHD", 4) || !memcmp(d, "LAGP", 4))) { *len = n; return d; }
     free(d);
     uint64_t t0 = SDL_GetTicksNS();
-    d = kbicons_draw(path, len);
+    d = kbicons_draw_style(path, style, len);
     if (!d) return NULL;
-    LOGK("%s drawn in %.1f ms\n", base, (SDL_GetTicksNS() - t0) / 1e6);
+    LOGK("%s (%s) drawn in %.1f ms\n", base, stag, (SDL_GetTicksNS() - t0) / 1e6);
 #ifdef _WIN32
     _mkdir("cache"), _mkdir("cache/kbicons");
-    char pat[512];  // (the older copies of this file)
-    snprintf(pat, sizeof pat, "cache/kbicons/%s_*", base);
+    char pat[512];  // (the older copies of this file for this style)
+    snprintf(pat, sizeof pat, "cache/kbicons/%s_%s_*", base, stag);
     WIN32_FIND_DATAA fd;
     HANDLE fh = FindFirstFileA(pat, &fd);
     if (fh != INVALID_HANDLE_VALUE) {
@@ -724,6 +918,40 @@ uint8_t *kbicons_make(const char *path, uint64_t *len) {
         if (ok) rename(tmp, cp); else remove(tmp);
     }
     return d;
+}
+
+uint8_t *kbicons_make(const char *path, uint64_t *len) {
+    return kbicons_make_style(path, 0, len);
+}
+
+typedef struct { const char *file; int tex; } KbIconTarget;
+int kbicons_targets(KbIconTarget *out, int max) {
+    int n = 0;
+    for (size_t i = 0; i < sizeof k_files / sizeof *k_files && n < max; i++) {
+        out[n].file = k_files[i];
+        out[n].tex = 0;
+        n++;
+    }
+    for (size_t i = 0; i < N_SINGLE && n < max; i++) {
+        out[n].file = k_single[i].file;
+        out[n].tex = k_single[i].tex;
+        n++;
+    }
+    return n;
+}
+
+uint64_t kbicons_bind_hash(void) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    h = fnv(h, g_bind_key, sizeof g_bind_key);
+    h = fnv(h, g_bind_key2, sizeof g_bind_key2);
+    h = fnv(h, &g_mouse_look, sizeof g_mouse_look);
+    return h;
+}
+
+uint64_t kbicons_pad_bind_hash(void) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    h = fnv(h, g_bind_pad, sizeof g_bind_pad);
+    return h;
 }
 
 bool kbicons_init(void) { return true; }

@@ -1151,6 +1151,11 @@ static void ui(void) {
                 ? "Full button/key remapping is in the launcher's Controls tab. The options below apply live."
                 : "La asignación completa de teclas y botones está en la pestaña Controles del launcher. Las opciones de abajo se aplican al instante.");
             ImGui::SeparatorText(en ? "Gamepad & Camera" : "Mando y cámara");
+            {
+                const char *pr_en[] = {"Auto (dynamic)", "Switch", "Xbox", "PlayStation", "Keyboard"};
+                const char *pr_es[] = {"Automático (dinámico)", "Switch", "Xbox", "PlayStation", "Teclado"};
+                overlay_choices(en ? "Button icons" : "Iconos de botones", &g_settings.prompts, en ? pr_en : pr_es, 5);
+            }
             overlay_checkbox(en ? "Gamepad vibration" : "Vibración del mando", &g_settings.input_rumble);
             overlay_checkbox(en ? "XC3-style party switch (L2 + L1/R1 or hotkey)" : "Cambio de personaje estilo XC3 (L2 + L1/R1 o atajo)", &g_party_switch);
             overlay_slider(en ? "Stick deadzone (%)" : "Zona muerta de sticks (%)", &g_settings.stick_deadzone, 0, 30, "%d", 0);

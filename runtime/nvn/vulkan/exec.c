@@ -9785,6 +9785,11 @@ static void texture_info_handle(int stage, ShaderInfo *si, int i, uint64_t h,
             wh[0] = e->tex->width; wh[1] = e->tex->height;
             ti_d16 = e->tex->format == 0x32;
             tb = (TexBackend *)(read_tex->backend ? read_tex->backend : e->tex->backend);
+            if (tb && tb->prompt_id) {
+                extern TexBackend *vk_prompt_backend(const TexBackend *b);
+                TexBackend *alt = vk_prompt_backend(tb);
+                if (alt) tb = alt;
+            }
             ti_presented = tb && tb->presented;
             ti_alloc[0] = tb ? tb->width : 0;
             ti_alloc[1] = tb ? tb->height : 0;

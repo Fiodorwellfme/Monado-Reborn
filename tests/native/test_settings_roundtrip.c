@@ -299,5 +299,20 @@ int main(int argc, char **argv) {
     g_settings.antialias = AA_SSAA_2X; settings_save();
     g_settings.antialias = AA_OFF; settings_load();
     assert(g_settings.antialias == AA_SSAA_2X);
+    // [XCDE] GitHub #366: button_icons round-trips into g_settings.prompts (auto / switch / xbox / playstation / keyboard).
+    assert(g_settings.prompts == PROMPTS_AUTO);
+    g_settings.prompts = PROMPTS_KEYBOARD;
+    settings_save();
+    g_settings.prompts = PROMPTS_AUTO;
+    settings_load();
+    assert(g_settings.prompts == PROMPTS_KEYBOARD);
+    g_settings.prompts = PROMPTS_XBOX;
+    settings_save();
+    settings_load();
+    assert(g_settings.prompts == PROMPTS_XBOX);
+    g_settings.prompts = PROMPTS_AUTO;
+    settings_save();
+    settings_load();
+    assert(g_settings.prompts == PROMPTS_AUTO);
     assert(!remove(argv[1])); puts("settings round-trip: stable GPU ID, policies, 1.5x, window size, unknown keys and default reset OK"); return 0;
 }

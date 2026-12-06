@@ -487,14 +487,14 @@ static const char *const k_en[][2] = {
      "Se guarda con cada partida (en una carpeta oculta junto a la partida). Actívalo antes de jugar.",
      "Each character gets an extra slot just for a Quick Step gem you already own.\n"
      "It is saved with each save file (in a hidden folder beside it). Turn it on before playing."},
-    {"Automático (el mando conectado; sin mando, teclado)", "Automatic (the connected controller; without one, keyboard)"},
+    {"Automático (dinámico: mando / teclado)", "Automatic (dynamic: controller / keyboard)"},
     {"Teclado (las teclas asignadas)", "Keyboard (the bound keys)"}, {"Iconos de botones", "Button icons"},
     {"Falta el pack: descarga \"%s\" de GameBanana y pon su carpeta romfs en mods\\%s",
      "Pack missing: download \"%s\" from GameBanana and put its romfs folder in mods\\%s"},
-    {"Xbox / PlayStation: packs de iconos de CompC (GameBanana). Teclado: el juego dibuja en cada\n"
-     "icono la tecla asignada a ese botón (también ratón). Se aplica al iniciar el juego.",
-     "Xbox / PlayStation: CompC's icon packs (GameBanana). Keyboard: the game draws on each icon\n"
-     "the key bound to that button (mouse too). Applied when the game starts."},
+    {"Automático cambia los iconos al instante al alternar entre mando y teclado/ratón.\n"
+     "Switch, Xbox, PlayStation y Teclado se generan integrados (los packs en mods/icons_* siguen teniendo prioridad).",
+     "Automatic switches icons live whenever you alternate between controller and keyboard/mouse.\n"
+     "Switch, Xbox, PlayStation and Keyboard prompts are built in (custom packs in mods/icons_* still take priority)."},
     {"Manteniendo el botón derecho", "Holding the right button"}, {"Siempre", "Always"},
     {"Cámara con el ratón", "Mouse camera"},
     {"Siempre: el ratón mueve la cámara directamente y el cursor queda oculto dentro del juego.\n"
@@ -2756,16 +2756,12 @@ static void tab_controls() {
     ImGui::SetItemTooltip("%s", T("Activa el motor del mando cuando el juego manda vibración (por ejemplo en combate).\n"
                             "También se puede cambiar dentro del juego, en el menú, pestaña Controles."));
     {
-        static const char *ic_ui[] = {"Automático (el mando conectado; sin mando, teclado)", "Switch", "Xbox", "PlayStation",
+        static const char *ic_ui[] = {"Automático (dinámico: mando / teclado)", "Switch", "Xbox", "PlayStation",
                                       "Teclado (las teclas asignadas)"};
         ImGui::SetNextItemWidth(340 * g_scale);
         monado_combo(T("Iconos de botones"), &g.icons, TL(ic_ui, 5).p, 5);
-        int ic = icons_effective(g.icons);
-        if ((ic == 2 || ic == 3) && !exists((std::string("mods/") + k_icon_mod[ic - 2] + "/romfs").c_str()))  // (4: keyboard, no pack)
-            ImGui::TextColored(ImVec4(1, 0.6f, 0.2f, 1), T("Falta el pack: descarga \"%s\" de GameBanana y pon su carpeta romfs en mods\\%s"),
-                               ic == 2 ? "Xbox control layout" : "PS5 DualSense control layout", k_icon_mod[ic - 2]);
-        ImGui::SetItemTooltip("%s", T("Xbox / PlayStation: packs de iconos de CompC (GameBanana). Teclado: el juego dibuja en cada\n"
-                              "icono la tecla asignada a ese botón (también ratón). Se aplica al iniciar el juego."));
+        ImGui::SetItemTooltip("%s", T("Automático cambia los iconos al instante al alternar entre mando y teclado/ratón.\n"
+                              "Switch, Xbox, PlayStation y Teclado se generan integrados (los packs en mods/icons_* siguen teniendo prioridad)."));
     }
     {
         static const char *ml_ui[] = {"No", "Manteniendo el botón derecho", "Siempre"};

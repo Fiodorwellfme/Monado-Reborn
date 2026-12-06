@@ -139,6 +139,7 @@ static _Atomic int32_t mouse_dx, mouse_dy;  // (accumulated, 1/16 px)
 static SDL_Window *mouse_win;
 static bool mouse_looking;
 static _Atomic bool using_gamepad;
+static _Atomic bool input_seen;
 
 bool input_using_gamepad(void) {
     return atomic_load_explicit(&using_gamepad, memory_order_relaxed);
@@ -164,6 +165,9 @@ void input_cursor_event(const SDL_Event *e) {
     switch (e->type) {
     case SDL_EVENT_MOUSE_MOTION:
         if (!e->motion.xrel && !e->motion.yrel) return;
+        // Ignore tiny accidental mouse sensor jitter while actively using a gamepad so prompts do not flicker.
+        if (atomic_load_explicit(&using_gamepad, memory_order_relaxed) &&
+            fabsf(e->motion.xrel) + fabsf(e->motion.yrel) < 4.0f) return;
         break;
     case SDL_EVENT_MOUSE_WHEEL:
         if (!e->wheel.x && !e->wheel.y) return;
@@ -175,6 +179,7 @@ void input_cursor_event(const SDL_Event *e) {
         if (abs(e->gaxis.value) <= 8000) return;
         // Fall through: a deliberate stick movement also switches to gamepad.
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        atomic_store_explicit(&input_seen, true, memory_order_relaxed);
         atomic_store_explicit(&using_gamepad, true, memory_order_relaxed);
         cursor_set_hidden(true);
         return;
@@ -184,6 +189,7 @@ void input_cursor_event(const SDL_Event *e) {
     default:
         return;
     }
+    atomic_store_explicit(&input_seen, true, memory_order_relaxed);
     atomic_store_explicit(&using_gamepad, false, memory_order_relaxed);
     cursor_set_hidden(mouse_looking);
 }
@@ -421,7 +427,13 @@ int input_pad_family(void) {
         const char *e = getenv("LARECOMP_PAD_TYPE");
         env = !e ? -1 : !strcmp(e, "xbox") ? 1 : !strcmp(e, "playstation") || !strcmp(e, "ps") ? 2 : 0;
     }
-    return env >= 0 ? env : pad_family;
+    if (env >= 0) return env;
+    int f = pad_family;
+    if (!f && !pad) {
+        const char *rp = getenv("RECOMPLAUNCHER_PAD");
+        if (rp) f = !strcmp(rp, "xbox") ? 1 : !strcmp(rp, "playstation") ? 2 : 0;
+    }
+    return f;
 }
 
 // [XCDE][RUMBLE] GitHub: controller vibration. nn::hid's vibration path reaches the hid service
@@ -471,7 +483,13 @@ void input_handle_event(const SDL_Event *e) {
         scanned = true;
         int n = 0;
         SDL_JoystickID *ids = SDL_GetGamepads(&n);
-        if (n > 0 && !pad) { pad = SDL_OpenGamepad(ids[0]); LOG("[input] gamepad: %s\n", SDL_GetGamepadName(pad)); note_family(); }
+        if (n > 0 && !pad) {
+            pad = SDL_OpenGamepad(ids[0]);
+            LOG("[input] gamepad: %s\n", SDL_GetGamepadName(pad));
+            note_family();
+            if (pad && !atomic_load_explicit(&input_seen, memory_order_relaxed))
+                atomic_store_explicit(&using_gamepad, true, memory_order_relaxed);
+        }
         SDL_free(ids);
     }
     switch (e->type) {
@@ -553,7 +571,12 @@ void input_handle_event(const SDL_Event *e) {
         if (!pad) { pad = SDL_OpenGamepad(e->gdevice.which); LOG("[input] gamepad: %s\n", SDL_GetGamepadName(pad)); note_family(); }
         break;
     case SDL_EVENT_GAMEPAD_REMOVED:
-        if (pad && SDL_GetGamepadID(pad) == e->gdevice.which) { SDL_CloseGamepad(pad); pad = NULL; note_family(); }
+        if (pad && SDL_GetGamepadID(pad) == e->gdevice.which) {
+            SDL_CloseGamepad(pad);
+            pad = NULL;
+            note_family();
+            atomic_store_explicit(&using_gamepad, false, memory_order_relaxed);
+        }
         recompute_pad();
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
