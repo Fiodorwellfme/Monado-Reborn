@@ -62,10 +62,12 @@ were ever cut short.
 A *Monado Options* row, just above *Exit to desktop*, opens the same overlay as F1 (or Start + Select). The menu
 stays open underneath and is still there when the overlay closes.
 
-* **Title menu:** between the game's Options and *Exit to desktop*, when the title controller has a second spare row
-  (`runtime/hle/title_exit_model.h`). Without one, only *Exit to desktop* is added, as before.
-* **System menu (+):** the unused seventh row, with *Exit to desktop* moved to the eighth (`rect_bar_08_mc`). If the
-  resource lacks a usable eighth row, *Exit to desktop* keeps the seventh row and *Monado Options* is left out
+* **Title menu:** always inserted between the game's Options and *Exit to desktop*
+  (`runtime/hle/title_exit_model.h`). When game progression unlocks all 6 native rows (8 items total across 7
+  slots), the upper 6 slots scroll smoothly while keeping the bottom mode switch pinned to its divider slot.
+* **System menu (+):** always present right below *Options* and above *Title Screen* (with *Exit to desktop*
+  below *Title Screen*). Uses `rect_bar_08_mc` when present or an independent cloned 8th row so all 8 rows show
+  at once without scrolling, falling back to native `ListCursor` scrolling if cloning is unavailable
   (`runtime/hle/system_exit.c`).
 
 ## 99 manual save slots
