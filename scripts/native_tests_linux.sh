@@ -35,6 +35,7 @@ run_test test_shader_analysis -std=c11 -Wall -Wextra -Werror tests/native/test_s
 run_test test_display_options -std=c11 -Wall -Wextra -Werror tests/native/test_display_options.c
 run_test test_foliage_distance -std=c11 -Wall -Wextra -Werror tests/native/test_foliage_distance.c runtime/hle/foliage_distance.c -lm
 run_test test_footstep_repeat -std=gnu11 -D_GNU_SOURCE -w -ffunction-sections -fdata-sections -Wl,--gc-sections tests/native/test_footstep_repeat.c -lpthread -lm
+run_test test_party_hud_rebind -std=gnu11 -D_GNU_SOURCE -w -ffunction-sections -fdata-sections -Wl,--gc-sections tests/native/test_party_hud_rebind.c -lpthread -lm
 run_test test_gpu_probe -std=c11 -Wall -Wextra -Werror tests/native/test_gpu_probe.c
 run_test test_graphics_options -std=c11 -Wall -Wextra -Werror tests/native/test_graphics_options.c runtime/hle/graphics.c runtime/hle/foliage_distance.c -lm
 run_test test_host_fma -std=gnu11 -w -fno-strict-aliasing tests/native/test_host_fma.c -lm

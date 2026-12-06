@@ -31,7 +31,9 @@
 
 #define PARTY_LIST_FN 0x70000b6790ull
 #define SET_LEADER_FN 0x70004c5710ull
-#define FOCUS_FN 0x70000507e0ull       // (party manager, entity handle): the Party menu calls it just before
+#define FOCUS_FN 0x70000507e0ull        // (party manager, entity handle): the Party menu calls it just before
+#define HUD_SET_CHAR_FN 0x700054fca0ull // (hud+0x2c0, handle, delay_anim, restore_monado): rebind battle HUD character
+#define HUD_SET_MODE_FN 0x700054fa20ull // (hud+0x2c0, mode, force): set palette mode and queue bit 1 rebuild
 
 static volatile int g_switch_req;  // members to advance (set from the input thread: a key / button)
 
@@ -215,6 +217,33 @@ static uint64_t call_guest3(Cpu *c, uint64_t fn, uint64_t x0, uint64_t x1, uint6
     *c = saved;
     return r;
 }
+static uint64_t call_guest4(Cpu *c, uint64_t fn, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3) {
+    Cpu saved = *c;
+    c->x[0] = x0;
+    c->x[1] = x1;
+    c->x[2] = x2;
+    c->x[3] = x3;
+    c->sp = (c->sp - 0x400) & ~15ull;
+    guest_call(c, fn);
+    uint64_t r = c->x[0];
+    *c = saved;
+    return r;
+}
+
+// [XCDE] GitHub #371: rebind the battle HUD palette sub-object (hud + 0x2c0) to the new leader using the game's own
+// setters (f_700054fca0 + f_700054fa20, as battle start / Chain Attack do at 0x7000529d5c). Writing only the entity
+// handle (+0x2d0) and bit 1 of +0x330 left the previous character's per-frame updater callback (+0x2e0/+0x2e8) intact:
+// swapping away from Melia left her Element updater (f_70005506b0) running on a non-Melia character whose +0x4e70 is
+// NULL, crashing in f_7000466fc0 at 0x58. f_700054fca0(sub, handle, 0, 0) updates the handle, zeroes the delay timer
+// (+0x38), clears the old invoker (+0x20), and sets bit 0 of +0x70 so f_700054feb0 rebinds the Talent Gauge mode
+// (standard / Sharla Cool Off / Melia Elements), installs the new character's updater, and rebuilds the palette.
+// If Shulk's Monado Arts sub-palette (mode 2 at +0x2c8) was open, drop back to the normal battle palette (mode 1).
+static void rebind_battle_hud(Cpu *c, uint64_t hud, uint32_t handle) {
+    uint64_t sub = hud + 0x2c0;
+    uint32_t mode = *(volatile uint32_t *)(uintptr_t)(hud + 0x2c8);
+    call_guest4(c, HUD_SET_CHAR_FN, sub, handle, 0, 0);
+    call_guest3(c, HUD_SET_MODE_FN, sub, mode == 2 ? 1u : mode, 1);
+}
 
 // The field party group (followers): the deployed members' entity handles in party order (entries of 0x30 at +0x6a0,
 // count at +0x730), slot 0 the leader the others follow. The Party menu's close (f_70005419e0) rebuilds it in the new
@@ -350,12 +379,7 @@ static bool switch_leader(Cpu *c, int step, uint64_t frame) {
     call_guest(c, FOCUS_FN, fo + 0x20, handle);  // (as the Party menu does first: the new leader's entity)
     call_guest(c, SET_LEADER_FN, fo + 0x20, ids[0]);
     drop_follow_move(c, fo + 0x20, handle);
-    if (battle) {
-        *(volatile uint32_t *)(uintptr_t)(hud + 0x2d0) = handle;
-        // bit 1 of +0x330 (the sub-object's +0x70): "rebuild" - its per-frame update (f_7000550b00) then rebuilds the
-        // arts palette and portraits for that character (f_700054fbe0) and clears the bit
-        *(volatile uint8_t *)(uintptr_t)(hud + 0x330) |= 2;
-    }
+    if (battle) rebind_battle_hud(c, hud, handle);
     return true;
 }
 
