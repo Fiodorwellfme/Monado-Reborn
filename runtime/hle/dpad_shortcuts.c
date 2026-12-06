@@ -9,9 +9,11 @@
 //   - Native shortcuts (System=1, Main Menu=2, Quest Log=3, Area Maps=4) go straight through
 //     field_ctrl + 0x52c, inheriting all 16+ native field guards (combat, cutscenes, active menus,
 //     tutorials, climbing/swimming/falling, Area Maps story locks).
-//   - Change Time (f_70003c1610, size 0x388) rides the Main Menu (req=2) task pipeline so XCDE's own
-//     guards, field-input lock (0x3d), time freeze (0.0f), and close-time unlock run natively, while
-//     f_7000334940 redirects the single committed open from Main Menu to Change Time.
+//   - Main Menu submenus (Change Time, Items, Change Equipment, Arts, Skill Trees, Affinity Chart,
+//     Collectopaedia, Heart-to-Hearts, Achievements) ride the Main Menu (req=2) task pipeline so
+//     XCDE's own guards, field-input lock (0x3d), time freeze (0.0f), and close-time unlock run
+//     natively, while f_7000334940 redirects the single committed open to the requested submenu
+//     (after checking each submenu's native story / Future Connected unlock guard).
 //   - Character switching (Previous/Next) checks that the field is active and not in combat before
 //     requesting an XC3-style leader swap (runtime/hle/party.c), so battle Arts navigation is untouched.
 #include "dpad_shortcuts.h"
@@ -40,10 +42,36 @@ enum {
 #define FN_QUEST_UNLOCKED    0x70000b4660ull  // (root) -> bool
 #define FN_SEQ_GET_MGR       0x70002ef850ull  // (parent_seq) -> seq_mgr
 #define FN_ALLOC             0x7000029660ull  // (size, alloc, align, tag, line) -> ptr
-#define FN_CHANGE_TIME_CTOR  0x70003c1610ull  // (this, parent_seq)
 #define FN_SEQ_PUSH          0x70001cb7e0ull  // (seq_mgr, seq, flag)
-#define CHANGE_TIME_SIZE     0x388ull
 #define MENU_ALLOC_TAG       0x70009bda22ull
+
+typedef struct {
+    int action;
+    uint64_t size;
+    uint64_t ctor;
+    uint64_t lock_fn;     // 0 = always unlocked; else (root) -> bit0=1 when locked/hidden
+    bool main_game_only;  // true = hidden in Future Connected (flags + 0x150 bit 3)
+    bool pass_zero_x2;    // true = ctor takes (obj, parent, 0)
+} DpadSubmenuSpec;
+
+// Verified against Main Menu dispatcher f_700036c390 and unlock builder f_70003674d0.
+static const DpadSubmenuSpec k_submenu_specs[] = {
+    {XCDE_DPAD_ACTION_CHANGE_TIME,     0x388ull,  0x70003c1610ull, 0,               false, false},
+    {XCDE_DPAD_ACTION_ITEMS,           0x5108ull, 0x7000352f20ull, 0,               false, true},
+    {XCDE_DPAD_ACTION_EQUIPMENT,       0x8a50ull, 0x70002f5e00ull, 0,               false, false},
+    {XCDE_DPAD_ACTION_ARTS,            0xe78ull,  0x70002c0bb0ull, 0x70000cca20ull, false, false},
+    {XCDE_DPAD_ACTION_SKILL_TREES,     0x2a98ull, 0x70003a75d0ull, 0x70000ba210ull, true,  false},
+    {XCDE_DPAD_ACTION_AFFINITY_CHART,  0x140ull,  0x700035b370ull, 0x70000cc850ull, true,  false},
+    {XCDE_DPAD_ACTION_COLLECTOPAEDIA,  0x2ad0ull, 0x70002cb380ull, 0x70000cc970ull, false, false},
+    {XCDE_DPAD_ACTION_HEART_TO_HEARTS, 0xb78ull,  0x70002edf40ull, 0x70000cc8e0ull, false, false},
+    {XCDE_DPAD_ACTION_ACHIEVEMENTS,    0x9e8ull,  0x70003829a0ull, 0x70000ccba0ull, true,  false},
+};
+
+static const DpadSubmenuSpec *find_submenu_spec(int action) {
+    for (size_t i = 0; i < sizeof k_submenu_specs / sizeof k_submenu_specs[0]; i++)
+        if (k_submenu_specs[i].action == action) return &k_submenu_specs[i];
+    return NULL;
+}
 
 extern uint64_t renderer_present_count(void);
 extern void party_switch_request_direct(int step);
@@ -52,7 +80,7 @@ static _Atomic int g_pending_action = XCDE_DPAD_ACTION_NONE;
 static _Atomic uint64_t g_pending_frame = 0;
 
 // Two-stage redirect state (main game thread only):
-// - g_armed_redirect is set in f_7000535f90 entry when Change Time injects req=2.
+// - g_armed_redirect is set in f_7000535f90 entry when a redirected submenu injects req=2.
 // - If f_7000535f90 passes all native guards and reaches f_7000539b60, g_armed_redirect is
 //   promoted to g_active_redirect (which f_7000334940 consumes once).
 // - If any native guard rejects, L_7000536240 clears g_armed_redirect so a later X press
@@ -78,6 +106,23 @@ static uint64_t call_guest5(Cpu *c, uint64_t fn, uint64_t x0, uint64_t x1,
     uint64_t r = c->x[0];
     *c = saved;
     return r;
+}
+
+static bool submenu_unlocked(Cpu *c, uint64_t field_ctrl, const DpadSubmenuSpec *spec) {
+    if (!spec->lock_fn && !spec->main_game_only) return true;
+    uint64_t root = call_guest5(c, FN_FIELD_ROOT, field_ctrl, 0, 0, 0, 0);
+    if (!range_ok(root, 8)) return false;
+    if (spec->main_game_only) {
+        if (!range_ok(c->sp, 1) || c->sp < GUEST_LO + 0x100) return false;
+        uint64_t scratch = (c->sp - 0x80) & ~15ull;
+        ST64(scratch, root);
+        uint64_t flags = call_guest5(c, FN_ROOT_TO_FLAGS, scratch, 0, 0, 0, 0);
+        if (!range_ok(flags, 0x160)) return false;
+        if (((LD64(flags + 0x150ull) >> 3) & 1) != 0) return false;  // Future Connected
+    }
+    if (spec->lock_fn && (call_guest5(c, spec->lock_fn, root, 0, 0, 0, 0) & 1) != 0)
+        return false;
+    return true;
 }
 
 void xcde_dpad_shortcut_edge(uint64_t buttons, uint64_t frame) {
@@ -134,10 +179,6 @@ void xcde_dpad_field_tick(Cpu *c) {
     case XCDE_DPAD_ACTION_AREA_MAPS:
         ST32(field_ctrl + 0x52cull, 4u);
         break;
-    case XCDE_DPAD_ACTION_CHANGE_TIME:
-        g_armed_redirect = XCDE_DPAD_ACTION_CHANGE_TIME;
-        ST32(field_ctrl + 0x52cull, 2u);
-        break;
     case XCDE_DPAD_ACTION_PARTY_PREV:
     case XCDE_DPAD_ACTION_PARTY_NEXT: {
         // Only switch during field exploration (not in combat, where D-pad Left/Right moves the Arts cursor).
@@ -153,8 +194,13 @@ void xcde_dpad_field_tick(Cpu *c) {
         party_switch_request_direct(action == XCDE_DPAD_ACTION_PARTY_PREV ? -1 : 1);
         break;
     }
-    default:
+    default: {
+        const DpadSubmenuSpec *spec = find_submenu_spec(action);
+        if (!spec || !submenu_unlocked(c, field_ctrl, spec)) break;
+        g_armed_redirect = action;
+        ST32(field_ctrl + 0x52cull, 2u);
         break;
+    }
     }
 }
 
@@ -174,7 +220,8 @@ bool xcde_dpad_redirect_main_menu(Cpu *c) {
     if (redirect == XCDE_DPAD_ACTION_NONE) return false;
     g_active_redirect = XCDE_DPAD_ACTION_NONE;
 
-    if (redirect != XCDE_DPAD_ACTION_CHANGE_TIME) return false;
+    const DpadSubmenuSpec *spec = find_submenu_spec(redirect);
+    if (!spec) return false;
 
     uint64_t ctx = c->x[0];
     if (!range_ok(ctx, 0x10)) return false;
@@ -187,10 +234,10 @@ bool xcde_dpad_redirect_main_menu(Cpu *c) {
     uint64_t alloc = LD64(seq_mgr);
     if (!range_ok(alloc, 8)) return false;
 
-    uint64_t obj = call_guest5(c, FN_ALLOC, CHANGE_TIME_SIZE, alloc, 0x10ull, MENU_ALLOC_TAG, 0x3aull);
-    if (!range_ok(obj, CHANGE_TIME_SIZE)) return false;
+    uint64_t obj = call_guest5(c, FN_ALLOC, spec->size, alloc, 0x10ull, MENU_ALLOC_TAG, 0x3aull);
+    if (!range_ok(obj, spec->size)) return false;
 
-    call_guest5(c, FN_CHANGE_TIME_CTOR, obj, parent, 0, 0, 0);
+    call_guest5(c, spec->ctor, obj, parent, spec->pass_zero_x2 ? 0ull : 0ull, 0, 0);
     call_guest5(c, FN_SEQ_PUSH, seq_mgr, obj, 1ull, 0, 0);
     ST32(handled_ptr, 1u);
     return true;
