@@ -24,6 +24,10 @@ static inline bool monado_cheat_exploration(Settings *s, bool english) {
     ImGui::SetItemTooltip("%s", english
         ? "Collects enemy chest drops directly into your inventory without interrupting gameplay with the loot window.\nIf an item cannot fit in a full inventory category, the loot window still opens for it."
         : "Añade el botín de cofres enemigos directamente al inventario sin interrumpir la partida con la ventana de botín.\nSi un objeto no cabe porque su categoría está llena, la ventana seguirá abriéndose para ese objeto.");
+    changed |= ImGui::Checkbox(english ? "Overflow inventory stash" : "Almacén de inventario desbordado", &s->overflow_inventory_stash);  // [XCDE] GH-379
+    ImGui::SetItemTooltip("%s", english
+        ? "Stores newly acquired crystals, gems, and equipment in a per-save overflow stash when a category reaches its native 500-slot cap (450 for gems).\nItems automatically move into your bag as space frees up. Native save files remain unchanged."
+        : "Guarda cristales, gemas y equipo nuevos en un almacén por partida cuando una categoría alcanza su límite nativo de 500 espacios (450 para gemas).\nLos objetos pasan automáticamente al inventario al liberar espacio. Los archivos de guardado nativos no se modifican.");
     return changed;
 }
 

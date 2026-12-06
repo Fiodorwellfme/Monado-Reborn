@@ -3,6 +3,7 @@
 #include "../hle.h"
 #include "../settings.h"
 #include "quickstep_save.h"
+#include "overflow_stash.h"  // [XCDE] GH-379
 #include "achievements.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -242,6 +243,7 @@ static uint64_t lifecycle,load_lifecycle;
 static char intent[32];static uint32_t intent_story;
 static char selected_name[32];static uint32_t selected_story;
 static uint64_t load_context,load_playing;static QuickstepSnapshot load_snapshot;
+static char load_stash_root[PATH_CAP],load_stash_name[32];
 static unsigned restore_messages;
 // [XCDE] LINUX-044: bounded local diagnostics distinguish an intentionally empty
 // optional slot from a rejected restore. Never print native payload or identity.
@@ -655,7 +657,7 @@ void quickstep_save_loading(void) {
     pthread_mutex_lock(&transition);
     pthread_mutex_lock(&lock);++lifecycle;have_load=false;load_selected=has_intent;
     strcpy(selected_name,intent);selected_story=intent_story;has_intent=false;
-    pthread_mutex_unlock(&lock);quickstep_slot_suspend();
+    pthread_mutex_unlock(&lock);quickstep_slot_suspend();xcde_overflow_stash_on_suspend();
     pthread_mutex_unlock(&transition);
     rt_set_fpcr(fpcr);rt_set_fpsr(fpsr);
 }
@@ -702,13 +704,16 @@ void quickstep_save_adopt(Cpu *c) {
     pthread_mutex_lock(&lock);
     if(lifecycle==epoch) {
         load_snapshot=snapshot;load_context=c->x[28];load_playing=c->x[20];load_lifecycle=epoch;have_load=true;load_selected=false;
+        snprintf(load_stash_root,sizeof load_stash_root,"%s",found.root);
+        snprintf(load_stash_name,sizeof load_stash_name,"%s",name);
     }
     pthread_mutex_unlock(&lock);
 }
 void quickstep_save_loaded(Cpu *c) {
     Cpu saved=*c;uint64_t fpcr=rt_get_fpcr(),fpsr=rt_get_fpsr(),context=c->x[19];
     QuickstepSnapshot snapshot;uint64_t playing=0,epoch=0;
-    pthread_mutex_lock(&lock);if(have_load&&load_context==context){snapshot=load_snapshot;playing=load_playing;epoch=load_lifecycle;have_load=false;}
+    char stash_root[PATH_CAP]={0},stash_name[32]={0};
+    pthread_mutex_lock(&lock);if(have_load&&load_context==context){snapshot=load_snapshot;playing=load_playing;epoch=load_lifecycle;have_load=false;snprintf(stash_root,sizeof stash_root,"%s",load_stash_root);snprintf(stash_name,sizeof stash_name,"%s",load_stash_name);}
     pthread_mutex_unlock(&lock);
     if(playing) {
         uint32_t actual=story(c,context);
@@ -716,7 +721,9 @@ void quickstep_save_loaded(Cpu *c) {
         pthread_mutex_lock(&lock);bool same=epoch==lifecycle;pthread_mutex_unlock(&lock);
         if(!same){pthread_mutex_unlock(&transition);restore_log("stale-finalization",NULL,0);*c=saved;rt_set_fpcr(fpcr);rt_set_fpsr(fpsr);return;}
         if(snapshot.story!=actual){restore_log("story-mismatch",NULL,snapshot.count);memset(&snapshot,0,sizeof snapshot);snapshot.story=actual;}
-        quickstep_slot_adopt(playing,actual,&snapshot);pthread_mutex_unlock(&transition);
+        quickstep_slot_adopt(playing,actual,&snapshot);
+        xcde_overflow_stash_on_load(stash_root,stash_name,actual,playing);
+        pthread_mutex_unlock(&transition);
         quickstep_slot_tick(c,context);
         QuickstepSnapshot adopted;quickstep_slot_snapshot(&adopted);
         restore_log(adopted.count==snapshot.count?"adopted":"inventory-rejected",NULL,adopted.count);
@@ -727,6 +734,7 @@ static void new_game_locked(uint64_t playing,uint32_t value) {
     QuickstepSnapshot empty={.story=value};pthread_mutex_lock(&lock);++lifecycle;has_intent=have_load=load_selected=false;
     memset(read_intents,0,sizeof read_intents);memset(observations,0,sizeof observations);memset(headers,0,sizeof headers);pthread_mutex_unlock(&lock);
     quickstep_slot_adopt(playing,value,&empty);
+    xcde_overflow_stash_on_new_game(playing,value);
 }
 void quickstep_save_new_game(uint64_t playing,uint32_t value) {
     pthread_mutex_lock(&transition);new_game_locked(playing,value);pthread_mutex_unlock(&transition);
@@ -736,7 +744,7 @@ void quickstep_save_newgame_begin(Cpu *c) {
     pthread_mutex_lock(&transition);
     pthread_mutex_lock(&lock);++lifecycle;has_intent=have_load=load_selected=false;intent[0]=0;
     memset(read_intents,0,sizeof read_intents);memset(observations,0,sizeof observations);memset(headers,0,sizeof headers);pthread_mutex_unlock(&lock);
-    quickstep_slot_suspend();pthread_mutex_unlock(&transition);*c=saved;rt_set_fpcr(fpcr);rt_set_fpsr(fpsr);
+    quickstep_slot_suspend();xcde_overflow_stash_on_suspend();pthread_mutex_unlock(&transition);*c=saved;rt_set_fpcr(fpcr);rt_set_fpsr(fpsr);
 }
 void quickstep_save_newgame_end(Cpu *c) {
     Cpu saved=*c;uint64_t fpcr=rt_get_fpcr(),fpsr=rt_get_fpsr(),context=c->x[19];

@@ -33,6 +33,7 @@ extern "C" {
 #include "../graphics_options.h"
 #include "../ui_scale.h"  // [XCDE] GitHub #121
 #include "../cheats_options.h"
+#include "../hle/overflow_stash.h"  // [XCDE] GH-379
 #include "../input_bind.h"
 #include "menu.h"
 extern bool g_party_switch;
@@ -1211,6 +1212,69 @@ static void ui(void) {
             bool cheats_changed = monado_cheat_exploration(&g_settings, en);
             cheats_changed |= monado_cheat_controls(&g_settings, en, overlay_slider<int>);
             if (cheats_changed) xcde_cheats_publish(&g_settings);
+            // [XCDE] GH-379: Overflow Inventory Stash viewer & management
+            const size_t stash_total = xcde_overflow_stash_total_count();
+            if (g_settings.overflow_inventory_stash || stash_total > 0) {
+                ImGui::SeparatorText(en ? "Overflow Inventory Stash" : "Almacén de inventario desbordado");
+                size_t by_type[10];
+                xcde_overflow_stash_counts(by_type);
+                ImGui::TextWrapped(en
+                    ? "Stashed: %zu total (Weapons %zu, Head %zu, Torso %zu, Arm %zu, Leg %zu, Foot %zu, Crystals %zu, Gems %zu)"
+                    : "Guardados: %zu en total (Armas %zu, Cabeza %zu, Torso %zu, Brazos %zu, Piernas %zu, Pies %zu, Cristales %zu, Gemas %zu)",
+                    stash_total, by_type[2], by_type[4], by_type[5], by_type[6],
+                    by_type[7], by_type[8], by_type[9], by_type[3]);
+                if (ImGui::Button(en ? "Refill bag now" : "Rellenar bolsa ahora"))
+                    xcde_overflow_stash_request_refill();
+                static int stash_filter = 0;
+                const char *filter_names_en[] = {"All", "Weapons", "Head", "Torso", "Arm", "Leg", "Foot", "Crystals", "Gems"};
+                const char *filter_names_es[] = {"Todos", "Armas", "Cabeza", "Torso", "Brazos", "Piernas", "Pies", "Cristales", "Gemas"};
+                const uint16_t filter_types[] = {0, 2, 4, 5, 6, 7, 8, 9, 3};
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(140.f);
+                ImGui::Combo("##stash_filter", &stash_filter, en ? filter_names_en : filter_names_es, 9);
+                if (stash_total > 0) {
+                    ImGui::SameLine();
+                    if (ImGui::Button(en ? "Clear filtered" : "Vaciar filtro"))
+                        (void)xcde_overflow_stash_clear_category(filter_types[stash_filter]);
+                    static XcdeStashItem stash_view[256];
+                    const size_t shown = xcde_overflow_stash_snapshot(stash_view, 256, filter_types[stash_filter]);
+                    if (ImGui::BeginTable("##overflow_stash_tbl", 4,
+                                          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
+                                          ImVec2(0.f, 180.f))) {
+                        ImGui::TableSetupColumn(en ? "Category" : "Categoría", ImGuiTableColumnFlags_WidthFixed, 90.f);
+                        ImGui::TableSetupColumn(en ? "Item ID" : "ID objeto", ImGuiTableColumnFlags_WidthFixed, 90.f);
+                        ImGui::TableSetupColumn(en ? "Info" : "Info", ImGuiTableColumnFlags_WidthStretch);
+                        ImGui::TableSetupColumn(en ? "Actions" : "Acciones", ImGuiTableColumnFlags_WidthFixed, 150.f);
+                        ImGui::TableHeadersRow();
+                        for (size_t i = 0; i < shown; ++i) {
+                            const XcdeStashItem &it = stash_view[i];
+                            ImGui::PushID((int)it.seq);
+                            ImGui::TableNextRow();
+                            ImGui::TableNextColumn();
+                            int cat_idx = 0;
+                            for (int k = 1; k < 9; ++k) if (filter_types[k] == it.item_type) { cat_idx = k; break; }
+                            ImGui::TextUnformatted(en ? filter_names_en[cat_idx] : filter_names_es[cat_idx]);
+                            ImGui::TableNextColumn();
+                            ImGui::Text("#%u (0x%04X)", (unsigned)it.item_id, (unsigned)it.item_id);
+                            ImGui::TableNextColumn();
+                            if (it.item_type == 3 || it.item_type == 9)
+                                ImGui::Text(en ? "Rank %u" : "Rango %u", (unsigned)it.raw[0x16]);
+                            else
+                                ImGui::Text(en ? "Slots %u" : "Ranuras %u", (unsigned)it.raw[0x15]);
+                            ImGui::TableNextColumn();
+                            if (ImGui::SmallButton(en ? "To Bag" : "A bolsa"))
+                                xcde_overflow_stash_request_withdraw(it.seq);
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton(en ? "Discard" : "Tirar"))
+                                (void)xcde_overflow_stash_discard(it.seq);
+                            ImGui::PopID();
+                        }
+                        ImGui::EndTable();
+                    }
+                    if (shown == 256)
+                        ImGui::TextDisabled(en ? "Showing first 256 matching stashed items." : "Mostrando los primeros 256 objetos del filtro.");
+                }
+            }
             if (!skinned) ImGui::EndTabItem();
         }
         if (show_section(5)) {
