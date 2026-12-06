@@ -645,9 +645,14 @@ static void create_image(NvnTexture *t, TexBackend *b, bool for_render) {
     else if (format_supports(vf, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     // [XCDE] raw surface loads/stores (SULD/SUST): added lazily via vk_tex_add_storage / storage_wanted so normal
     // 32-bit-per-channel colour targets keep hardware DCC compression. XCDE_EAGER_STORAGE=1 restores eager STORAGE_BIT.
+    // [XCDE] #359: XCDE_EAGER_STORAGE=2 also covers every other format with a raw view (10:10:10:2 G-buffer etc.) whose
+    // own format supports storage, so no SULD / SUST target is re-created mid-frame (T192).
     static int eager_storage = -1;
-    if (eager_storage < 0) { const char *e = getenv("XCDE_EAGER_STORAGE"); eager_storage = e && atoi(e) != 0; }
-    if (eager_storage && !depthfmt && storage_class(vf) && format_supports(vf, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
+    if (eager_storage < 0) { const char *e = getenv("XCDE_EAGER_STORAGE"); eager_storage = e ? atoi(e) : 0; }
+    if (eager_storage && !depthfmt && samples == 1 &&
+        (storage_class(vf) || (eager_storage >= 2 && storage_uint_format(vf) != VK_FORMAT_UNDEFINED &&
+                               format_supports(storage_uint_format(vf), VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))) &&
+        format_supports(vf, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
         usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     VkImageCreateFlags flags = 0;
     if (!depthfmt) flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;  // format views (NVN texture views, raw sRGB views)
@@ -778,6 +783,7 @@ void vk_defer_import(VkBuffer buf, VkDeviceMemory mem) { defer((Dead){.buf = buf
 void vk_defer_view(VkImageView v) { defer((Dead){.view = v}); }
 
 void vk_dl_note_upload(void *img, uint32_t w, uint32_t h, uint32_t lv);  // (exec.c: LARECOMP_VK_DEVLOST_TRACE)
+void vk_dl_note_storage(void *old_img, void *new_img, uint32_t w, uint32_t h, int fmt);
 
 static uint32_t level_w(const TexBackend *b, uint32_t lv) { uint32_t v = b->width >> lv; return v ? v : 1; }
 static uint32_t level_h(const TexBackend *b, uint32_t lv) { uint32_t v = b->height >> lv; return v ? v : 1; }
@@ -1951,6 +1957,10 @@ VkImageView vk_storage_view(NvnTexture *t) {
 bool vk_tex_add_storage(NvnTexture *t, VkCommandBuffer cb) {
     TexBackend *b = vk_tex(t, false);
     if (!b || !b->image || b->has_storage || b->storage_failed) return false;
+    // [XCDE] #359 diagnostics: XCDE_LAZY_STORAGE=0 never re-creates (SULD / SUST then see the dummy image, as before T192)
+    static int lazy = -1;
+    if (lazy < 0) { const char *e = getenv("XCDE_LAZY_STORAGE"); lazy = !(e && atoi(e) == 0); }
+    if (!lazy) { b->storage_failed = true; return false; }
     VkFormat uf = storage_uint_format(b->format);
     if (b->samples > 1 || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT) || uf == VK_FORMAT_UNDEFINED ||
         !format_supports(uf, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) { b->storage_failed = true; return false; }
@@ -1981,6 +1991,7 @@ bool vk_tex_add_storage(NvnTexture *t, VkCommandBuffer cb) {
     }
     vk_tex_transition(cb, &old, VK_IMAGE_LAYOUT_GENERAL);
     vk_tex_transition(cb, b, VK_IMAGE_LAYOUT_GENERAL);
+    vk_dl_note_storage((void *)old.image, (void *)b->image, b->width, b->height, (int)b->format);
     vkCmdCopyImage(cb, old.image, VK_IMAGE_LAYOUT_GENERAL, b->image, VK_IMAGE_LAYOUT_GENERAL, n, rg);
     vkCmdPipelineBarrier2(cb, &di);
     defer((Dead){.img = old.image, .mem = old.mem});
