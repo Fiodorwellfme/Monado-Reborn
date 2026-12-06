@@ -318,6 +318,8 @@ void settings_load(void) {
         else if (!strcmp(k, "skip_launcher")) g_settings.skip_launcher = atoi(v) != 0 || !strcmp(v, "true");
         else if (!strcmp(k, "stick_deadzone")) { int d = atoi(v); g_settings.stick_deadzone = d < 0 ? 0 : d > 30 ? 30 : d; }
         else if (!strcmp(k, "party_switch")) g_party_switch = atoi(v) != 0;  // [XCDE] party mod (runtime/hle/party.c)
+        else if (!strcmp(k, "dpad_left_action")) g_settings.dpad_left_action = xcde_dpad_action_parse(v);    // [XCDE] GitHub #375
+        else if (!strcmp(k, "dpad_right_action")) g_settings.dpad_right_action = xcde_dpad_action_parse(v);  // [XCDE] GitHub #375
         else if (!strcmp(k, "run_speed")) {  // [XCDE] GitHub #100: player movement multiplier
             float x = (float)atof(v);
             g_settings.run_speed = x < 1.0f ? 1.0f : x > 2.0f ? 2.0f : x;
@@ -440,6 +442,9 @@ void settings_save(void) {
     fprintf(f, "environment_draw_distance = %d\n", g_settings.environment_draw_distance);
     gfx_save(f, &g_settings.graphics);  // [XCDE]
     fprintf(f, "party_switch = %d\n", g_party_switch);
+    fprintf(f, "dpad_left_action = %s\ndpad_right_action = %s\n",
+            xcde_dpad_action_ini_name(g_settings.dpad_left_action),
+            xcde_dpad_action_ini_name(g_settings.dpad_right_action));  // [XCDE] GitHub #375
     fprintf(f, "run_speed = %.2f\n", g_settings.run_speed);
     fprintf(f, "run_speed_combat_default = %d\n", g_settings.run_speed_combat_default);  // [XCDE] GitHub #365
 #define SAVE_CHEAT(name, minimum) fprintf(f, "cheat_" #name " = %d\ncheat_" #name "_percent = %d\n", \

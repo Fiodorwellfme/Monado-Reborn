@@ -1159,6 +1159,21 @@ static void ui(void) {
             overlay_checkbox(en ? "Gamepad vibration" : "Vibración del mando", &g_settings.input_rumble);
             overlay_checkbox(en ? "XC3-style party switch (L2 + L1/R1 or hotkey)" : "Cambio de personaje estilo XC3 (L2 + L1/R1 o atajo)", &g_party_switch);
             overlay_slider(en ? "Stick deadzone (%)" : "Zona muerta de sticks (%)", &g_settings.stick_deadzone, 0, 30, "%d", 0);
+            ImGui::SeparatorText(en ? "Exploration D-pad Shortcuts" : "Atajos de cruceta (exploración)");
+            {
+                const char *dp_labels[XCDE_DPAD_ACTION_COUNT];
+                for (int i = 0; i < XCDE_DPAD_ACTION_COUNT; i++) dp_labels[i] = xcde_dpad_action_label(i, en);
+                g_settings.dpad_left_action = xcde_dpad_action_valid(g_settings.dpad_left_action);
+                g_settings.dpad_right_action = xcde_dpad_action_valid(g_settings.dpad_right_action);
+                overlay_choices(en ? "D-pad Left (exploration)" : "Cruceta izquierda (exploración)", &g_settings.dpad_left_action, dp_labels, XCDE_DPAD_ACTION_COUNT);
+                ImGui::SetItemTooltip("%s", en
+                    ? "Action triggered by pressing D-pad Left during normal field exploration.\nBattle Arts navigation, menus, and L/R/ZL/ZR combos stay unchanged."
+                    : "Acción al pulsar Cruceta izquierda durante la exploración en el campo.\nLa navegación de artes en combate, menús y combos con L/R/ZL/ZR no cambian.");
+                overlay_choices(en ? "D-pad Right (exploration)" : "Cruceta derecha (exploración)", &g_settings.dpad_right_action, dp_labels, XCDE_DPAD_ACTION_COUNT);
+                ImGui::SetItemTooltip("%s", en
+                    ? "Action triggered by pressing D-pad Right during normal field exploration.\nBattle Arts navigation, menus, and L/R/ZL/ZR combos stay unchanged."
+                    : "Acción al pulsar Cruceta derecha durante la exploración en el campo.\nLa navegación de artes en combate, menús y combos con L/R/ZL/ZR no cambian.");
+            }
             {
                 const char *ml_en[] = {"Off", "Hold right mouse button", "Always"};
                 const char *ml_es[] = {"No", "Manteniendo el botón derecho", "Siempre"};

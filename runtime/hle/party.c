@@ -43,6 +43,11 @@ void party_switch_request(int step) {
     if (g_party_switch) g_switch_req = step ? step : 1;
 }
 
+// [XCDE] GitHub #375: explicit exploration D-pad binding requests a party swap directly.
+void party_switch_request_direct(int step) {
+    g_switch_req = step ? step : 1;
+}
+
 // The guest-heap objects the switch needs, found by class (vtable) with a scan of the whole heap (~0.3 s). The scan runs
 // on a thread of its own (party_scanner) ahead of time and again whenever an object is gone or a battle starts: a scan
 // on the game's thread is a visible hitch (measured 0.17 - 0.6 s on the first switches). The game's thread only reads
@@ -1276,14 +1281,18 @@ void party_game_tick(Cpu *c, uint64_t frame) {
     }
 #ifdef _WIN32
     static bool scanner;
-    if (!scanner && (g_party_switch || nat || g_art_used || g_cam_used || g_warp_used || run_scale() > 1.0f)) {  // (only with an option on: no thread, no scans otherwise)
+    if (!scanner && (g_party_switch || nat || g_art_used || g_cam_used || g_warp_used || run_scale() > 1.0f ||
+                     xcde_dpad_action_is_party_switch(g_settings.dpad_left_action) ||
+                     xcde_dpad_action_is_party_switch(g_settings.dpad_right_action))) {  // (only with an option on: no thread, no scans otherwise)
         scanner = true;
         HANDLE t = CreateThread(NULL, 0, party_scanner, NULL, 0, NULL);
         if (t) { SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(t); }
     }
 #else
     static bool scanner;
-    if (!scanner && (g_party_switch || nat || g_art_used || g_cam_used || g_warp_used || run_scale() > 1.0f)) {
+    if (!scanner && (g_party_switch || nat || g_art_used || g_cam_used || g_warp_used || run_scale() > 1.0f ||
+                     xcde_dpad_action_is_party_switch(g_settings.dpad_left_action) ||
+                     xcde_dpad_action_is_party_switch(g_settings.dpad_right_action))) {
         scanner = true;
         pthread_t t;
         if (!pthread_create(&t, NULL, party_scanner, NULL)) pthread_detach(t);

@@ -8,6 +8,7 @@
 #include "fps_limiter.h"
 #include "audio_options.h"  // [XCDE] audio output channel mode (auto / stereo / 5.1)
 #include "hotkeys.h"        // [XCDE] customizable overlay / party / screenshot / HUD hotkeys
+#include "dpad_actions.h"   // [XCDE] GitHub #375: customizable Left/Right D-pad actions during exploration
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -82,6 +83,8 @@ typedef struct {
     int hotkey_screenshot; // [XCDE] screenshot key (default XCDE_KEY_F12)
     int hotkey_hud_config; // [XCDE] HUD Scaling menu key (default XCDE_KEY_F3)
     int hotkey_hud;      // [XCDE] toggle field HUD visibility key (default XCDE_KEY_F4)
+    int dpad_left_action;  // [XCDE] GitHub #375: XCDE_DPAD_ACTION_* for D-pad Left during exploration
+    int dpad_right_action; // [XCDE] GitHub #375: XCDE_DPAD_ACTION_* for D-pad Right during exploration
     bool hide_hud;       // [XCDE] live runtime toggle (not saved): hide field/battle HUD for screenshots
     bool reverb;         // room reverb effect
     bool movie_audio;

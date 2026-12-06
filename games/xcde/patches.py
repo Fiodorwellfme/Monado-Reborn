@@ -1590,3 +1590,45 @@ PATCHES[0x7000660a68] = SyncedOpPatch(
 PATCHES[0x7000660a98] = SyncedOpPatch(
     0x910e43ff, 'xcde_foliage_cell_bulk_end', 'T-FOLIAGE-CPU', 'record cache counters',
     condition=_CELL_BULK_FAST_FP)
+
+
+# [XCDE] GitHub #375: customizable Left/Right D-pad bindings during field exploration (runtime/hle/dpad_shortcuts.c).
+# Hooks XCDE's own field shortcut validator (f_7000535f90) so custom D-pad Left/Right actions inherit all 16+ native
+# field guards (combat, cutscenes, active menus, tutorials, climbing/swimming, Area Maps story locks), and redirects
+# Main Menu (f_7000334940) to Change Time (f_70003c1610) only when committed by a Change Time D-pad press.
+DPAD_SHORTCUT_CONTEXT = {
+    0x7000535fa4: 0xb9452c08,  # f_7000535f90: ldr w8, [x0, #0x52c] (pending field menu shortcut id)
+    0x7000535fac: 0x340014c8,  # f_7000535f90: cbz w8, L_7000536244
+    0x7000536238: 0xb90003e8,  # f_7000535f90: str w8, [sp] (passed to f_7000539b60 after all guards pass)
+    0x700053623c: 0x94000e49,  # f_7000535f90: bl f_7000539b60 (spawn field menu task)
+    0x7000536240: 0xb9052e7f,  # f_7000535f90: str wzr, [x19, #0x52c] (clear pending shortcut id)
+    0x7000334940: 0xa9bd57f6,  # f_7000334940: stp x22, x21, [sp, #-0x30]! (Main Menu handler entry)
+    0x700033498c: 0x9400c925,  # f_7000334940: bl f_7000366e20 (Main Menu constructor)
+}
+
+
+def _dpad_check_context(gen):
+    for site, expected in DPAD_SHORTCUT_CONTEXT.items():
+        if gen.word(site) != expected:
+            raise ValueError(f'{site:#x}: GH-375 native field shortcut context changed')
+
+
+def _dpad_field_tick(gen, addr):
+    _dpad_check_context(gen)
+    return '{ extern void xcde_dpad_field_tick(Cpu *c); xcde_dpad_field_tick(c); } ' + _plain(gen, addr)
+
+
+def _dpad_redirect_main_menu(gen, addr):
+    _dpad_check_context(gen)
+    return ('{ extern _Bool xcde_dpad_redirect_main_menu(Cpu *c); '
+            'if (xcde_dpad_redirect_main_menu(c)) return; } ' + _plain(gen, addr))
+
+
+PATCHES[0x7000535fa4] = Patch(0xb9452c08, _dpad_field_tick, 'GH-375',
+                              'f_7000535f90 entry: inject custom exploration D-pad Left/Right action')
+PATCHES[0x7000536238] = Patch(0xb90003e8, _hook_then_original('xcde_dpad_field_commit'), 'GH-375',
+                              'f_7000535f90 commit: promote armed Change Time redirect before spawning menu task')
+PATCHES[0x7000536240] = Patch(0xb9052e7f, _hook_then_original('xcde_dpad_field_clear'), 'GH-375',
+                              'f_7000535f90 cleanup: disarm uncomitted Change Time redirect')
+PATCHES[0x7000334940] = Patch(0xa9bd57f6, _dpad_redirect_main_menu, 'GH-375',
+                              'f_7000334940 entry: redirect committed Change Time shortcut directly to f_70003c1610')
