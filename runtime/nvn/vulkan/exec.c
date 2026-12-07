@@ -9631,6 +9631,8 @@ static int g_cs_n;  // (compute program table below)
 // address (the old Prog / Pipe objects are leaked, so pipeline keys holding their pointers can't collide), compute
 // programs, shared copies - and the heap import: its pages are replaced (re-imported on first use).
 void vk_exec_reset(void) {
+    extern void vk_exec_reset_mv(void);
+    vk_exec_reset_mv();
     vkq_drain();  // [XCDE] release nothing queued recording still references
     memset(desc_fast, 0, sizeof desc_fast);
     memset(desc_fast_rr, 0, sizeof desc_fast_rr);
@@ -10524,14 +10526,14 @@ static bool tmp_scene_like(const NvnTexture *d) {
     uint64_t w = d->width, h = d->height;
     return w <= bw && h <= bh && w * 2 > bw && h * 2 > bh && w * bh * 100 >= h * bw * 99 && w * bh * 100 <= h * bw * 101;
 }
-static void tmp_draw(const Prog *pr, float *jx, float *jy) {
+static bool tmp_draw(const Prog *pr, float *jx, float *jy) {
     uint64_t fr = renderer_present_count();
     if (fr != tmp_frame) {
         tmp_frame = fr;
         tmp_cam.ok = false;
         tmp_jitter(tmp_jit);
     }
-    if (!st.rt.depth) return;
+    if (!st.rt.depth) return false;
     bool like = tmp_scene_like(st.rt.depth);
     if (!tmp_cam.ok)
         for (int k = 0; k < 14; k++) {
@@ -10607,7 +10609,11 @@ static void tmp_draw(const Prog *pr, float *jx, float *jy) {
         }
         if (scene && world) { if (tmp_hud_started()) nh++; else nj++; } else no++;
     }
+    return scene && world && !tmp_hud_started();
 }
+
+#include "obj_mv.inc"
+void vk_exec_reset_mv(void) { mv_reset_state(); }
 
 // [XCDE] T181: save / load list thumbnails. Each slot's image is drawn into its 320x180 target by fragment program
 // 93ee0aecfbae2ac9, which reads the picture (320x180 RGB) from storage buffer 0 in guest memory; the vertex stage
@@ -13362,6 +13368,8 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
         inventory_on = e && atoi(e) != 0;
         if (inventory_on) LOG("[ui-inventory] enabled\n");
     }
+    static bool fast_tmp_scene_world;
+    bool tmp_scene_world = false;
     if (__builtin_expect(fast_on && !inventory_on && fast_ok && fast_gen == g_fast_gen && in_pass && !pass_hdr_hud && !g_vk.hdr_output && !st.rt_dirty &&
                          !pass_is_discard && pass_seq_no == fast_pass_seq && indexed == fast_indexed &&
                          mode == fast_mode && ss_on && !g_debug_frame && !g_gpuprof_frame && !ck_on() &&
@@ -13371,6 +13379,7 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
         pp = fast_pp;
         kp = &pp->k;
         cb = vk_cmd();
+        tmp_scene_world = fast_tmp_scene_world;
         if (indexed) cliff_batch_pending = cliff_batch_try(r, pr);
         if (prof) { prof_same_pipe++; prof_same_prog++; }
         goto fast_draw_vtx;
@@ -15018,7 +15027,10 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
         menu_hud_preview_hit(renderer_present_count(), preview_group, normalized);
     }
     float jx = 0, jy = 0;
-    if (tmp_enabled()) tmp_draw(pr, &jx, &jy);  // [XCDE] temporal upscaling: the camera, the scene depth, jitter
+    if (tmp_enabled()) {
+        tmp_scene_world = tmp_draw(pr, &jx, &jy);  // [XCDE] temporal upscaling: the camera, the scene depth, jitter
+        fast_tmp_scene_world = tmp_scene_world;
+    }
     if (tmp_enabled()) {  // [XCDE] T215: the game's velocity buffer (gTVelocity of its temporal AA / AO / shadow passes)
         // read at the gTVelocity unit of the game's own readers, found by their code hashes (container names,
         // tools/research/spch_attrs.py + the SPCH layout). Written in the G-buffer pass, also with the game's AA off.
@@ -15506,6 +15518,10 @@ fast_draw_vtx:;
         if (!use_index) vkCmdDraw(cb, count, inst, first, base_inst);
         else vkCmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst);
         if (guest_depth) vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pp->pipe);
+        if (__builtin_expect(tmp_scene_world, 0))
+            mv_record_scene_draw(pr, pp, kp, use_index, indexed, native, mode, indexed ? (uint32_t)r->x[1] : 0,
+                                 itype_vk, indexed ? r->x[3] : 0, count, icount, inst, first, base_inst, base_vertex,
+                                 max_index);
     }
     if (gpu_draw_cull && (xfb || pr->vi->uses_gmem_store || pr->fi->uses_gmem_store ||
                           (pr->gi && pr->gi->uses_gmem_store))) {

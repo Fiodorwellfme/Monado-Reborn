@@ -21,6 +21,8 @@ $Z -O1 -w -Iruntime/nvn/maxwell -o build/test/test_translate_ldc.exe tests/nativ
 build/test/test_translate_ldc.exe
 $Z -O1 -w -Iruntime/nvn/maxwell -o build/test/test_translate_xfb.exe tests/native/test_translate_xfb.c runtime/nvn/maxwell/translate.c
 build/test/test_translate_xfb.exe
+$Z -O1 -w -Iruntime/nvn/maxwell -o build/test/test_translate_mv.exe tests/native/test_translate_mv.c runtime/nvn/maxwell/translate.c
+build/test/test_translate_mv.exe
 $Z -O1 -w -Iruntime/nvn -o build/test/test_tegra_block_height.exe tests/native/test_tegra_block_height.c runtime/nvn/tegra.c runtime/nvn/formats.c $M/lib/libwinpthread.dll.a
 build/test/test_tegra_block_height.exe
 $Z -O1 -w -Iruntime/nvn -o build/test/test_tegra_copy.exe tests/native/test_tegra_copy.c runtime/nvn/tegra.c runtime/nvn/formats.c $M/lib/libwinpthread.dll.a

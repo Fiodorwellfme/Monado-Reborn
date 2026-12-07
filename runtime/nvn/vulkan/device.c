@@ -286,6 +286,7 @@ static PFN_vkGetSwapchainImagesKHR sc_images = vkGetSwapchainImagesKHR;
 static PFN_vkAcquireNextImageKHR sc_acquire = vkAcquireNextImageKHR;
 static PFN_vkQueuePresentKHR sc_present = vkQueuePresentKHR;
 static PFN_vkDeviceWaitIdle sc_wait_idle = vkDeviceWaitIdle;
+static PFN_vkSetHdrMetadataEXT sc_set_hdr_metadata;
 static void sc_proxies(void) {
     extern PFN_vkVoidFunction dlss_proxy(VkDevice dev, const char *name);
     PFN_vkVoidFunction f;
@@ -293,6 +294,7 @@ static void sc_proxies(void) {
     PROXY(sc_create, "vkCreateSwapchainKHR"); PROXY(sc_destroy, "vkDestroySwapchainKHR");
     PROXY(sc_images, "vkGetSwapchainImagesKHR"); PROXY(sc_acquire, "vkAcquireNextImageKHR");
     PROXY(sc_present, "vkQueuePresentKHR"); PROXY(sc_wait_idle, "vkDeviceWaitIdle");
+    PROXY(sc_set_hdr_metadata, "vkSetHdrMetadataEXT");
 #undef PROXY
 }
 
@@ -430,6 +432,8 @@ static void create_device(void) {
     }
 #endif
 #endif
+    bool hdr_meta_ext = has_ext(ep, ne, VK_EXT_HDR_METADATA_EXTENSION_NAME);
+    if (hdr_meta_ext && n_ext < 64) ext[n_ext++] = VK_EXT_HDR_METADATA_EXTENSION_NAME;
     bool eds3_ext = false;
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3_have = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
@@ -605,6 +609,7 @@ static void create_device(void) {
     b->shaderStorageImageReadWithoutFormat = h->shaderStorageImageReadWithoutFormat;  // [XCDE] SULD / SUST
     b->shaderStorageImageWriteWithoutFormat = h->shaderStorageImageWriteWithoutFormat;
     b->vertexPipelineStoresAndAtomics = h->vertexPipelineStoresAndAtomics;
+    g_vk.vertex_stores = b->vertexPipelineStoresAndAtomics != VK_FALSE;
     b->robustBufferAccess = h->robustBufferAccess;  // guest shaders index cbufs freely: keep OOB reads harmless
     b->shaderClipDistance = h->shaderClipDistance;
     b->geometryShader = h->geometryShader;  // [XCDE] the game's point-sprite geometry shaders
@@ -749,6 +754,10 @@ static void create_device(void) {
         g_vk.cmd_push_descriptor_set = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(g_vk.dev, "vkCmdPushDescriptorSetKHR");
         g_vk.push_descriptor = g_vk.cmd_push_descriptor_set != NULL && g_vk.max_push_descriptors >= 8;
         LOG("[vk] push descriptors: %s (max %u)\n", g_vk.push_descriptor ? "on" : "off", g_vk.max_push_descriptors);
+    }
+    if (hdr_meta_ext) {
+        sc_set_hdr_metadata = (PFN_vkSetHdrMetadataEXT)vkGetDeviceProcAddr(g_vk.dev, "vkSetHdrMetadataEXT");
+        g_vk.hdr_metadata = sc_set_hdr_metadata != NULL;
     }
     if (eds3_ext) {
         g_vk.cmd_set_polygon_mode = (PFN_vkCmdSetPolygonModeEXT)vkGetDeviceProcAddr(g_vk.dev, "vkCmdSetPolygonModeEXT");
@@ -984,6 +993,31 @@ static int repeat_presents(void) {
 
 static uint32_t g_precompile_target_w, g_precompile_target_h;
 
+static int g_hdr_meta_peak, g_hdr_meta_paper;
+static VkSwapchainKHR g_hdr_meta_sc;
+static void vk_hdr_apply_metadata(void) {
+    if (!g_vk.hdr_output || !g_vk.swapchain || !sc_set_hdr_metadata) return;
+    int peak = g_settings.hdr_peak_nits > 0 ? g_settings.hdr_peak_nits : 1000;
+    int paper = g_settings.hdr_paper_white_nits > 0 ? g_settings.hdr_paper_white_nits : 203;
+    if (g_hdr_meta_sc == g_vk.swapchain && g_hdr_meta_peak == peak && g_hdr_meta_paper == paper) return;
+    // Rec. 2020 primaries + D65 white point (SMPTE ST 2086 mastering display metadata)
+    VkHdrMetadataEXT meta = {
+        .sType = VK_STRUCTURE_TYPE_HDR_METADATA_EXT,
+        .displayPrimaryRed = {0.708f, 0.292f},
+        .displayPrimaryGreen = {0.170f, 0.797f},
+        .displayPrimaryBlue = {0.131f, 0.046f},
+        .whitePoint = {0.3127f, 0.3290f},
+        .maxLuminance = (float)peak,
+        .minLuminance = 0.001f,
+        .maxContentLightLevel = (float)peak,
+        .maxFrameAverageLightLevel = (float)paper,
+    };
+    sc_set_hdr_metadata(g_vk.dev, 1, &g_vk.swapchain, &meta);
+    g_hdr_meta_sc = g_vk.swapchain;
+    g_hdr_meta_peak = peak;
+    g_hdr_meta_paper = paper;
+}
+
 static void create_swapchain(void) {
     VkSurfaceCapabilitiesKHR caps;
     VK_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, g_vk.surface, &caps));
@@ -1001,15 +1035,28 @@ static void create_swapchain(void) {
     // SDR scanout shows the bytes the game wrote (see the raw views in the present pass): a UNORM swapchain like Metal's
     VkSurfaceFormatKHR sf = fmts[0];
     bool hdr_output = false;
+    uint32_t st2084_count = 0;
     if (g_vk.hdr_requested && g_vk.hdr_colorspace) {
+        // Prefer 10-bit RGB10A2 (native HDR10), fall back to FP16 with ST2084 if a driver/display exposes only FP16.
+        int fp16_idx = -1;
         for (uint32_t i = 0; i < nf; i++) {
-            if (fmts[i].colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT &&
-                (fmts[i].format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || fmts[i].format == VK_FORMAT_UNDEFINED)) {
+            if (fmts[i].colorSpace != VK_COLOR_SPACE_HDR10_ST2084_EXT) continue;
+            st2084_count++;
+            if (fmts[i].format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || fmts[i].format == VK_FORMAT_UNDEFINED) {
                 sf = fmts[i];
                 if (sf.format == VK_FORMAT_UNDEFINED) sf.format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
                 hdr_output = true;
                 break;
             }
+            if (fp16_idx < 0 && fmts[i].format == VK_FORMAT_R16G16B16A16_SFLOAT) {
+                VkFormatProperties fp;
+                vkGetPhysicalDeviceFormatProperties(g_vk.phys, VK_FORMAT_R16G16B16A16_SFLOAT, &fp);
+                if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) fp16_idx = (int)i;
+            }
+        }
+        if (!hdr_output && fp16_idx >= 0) {
+            sf = fmts[fp16_idx];
+            hdr_output = true;
         }
     }
     if (!hdr_output)
@@ -1056,16 +1103,24 @@ static void create_swapchain(void) {
         fg_tried = true;
         extern bool tmp_fg_install(VkSwapchainKHR *sc, const VkSwapchainCreateInfoKHR *ci, PFN_vkCreateSwapchainKHR *create,
                                    PFN_vkDestroySwapchainKHR *destroy, PFN_vkGetSwapchainImagesKHR *images,
-                                   PFN_vkAcquireNextImageKHR *acquire, PFN_vkQueuePresentKHR *present);
-        tmp_fg_install(&g_vk.swapchain, &ci, &sc_create, &sc_destroy, &sc_images, &sc_acquire, &sc_present);
+                                   PFN_vkAcquireNextImageKHR *acquire, PFN_vkQueuePresentKHR *present,
+                                   PFN_vkSetHdrMetadataEXT *set_hdr_metadata);
+        tmp_fg_install(&g_vk.swapchain, &ci, &sc_create, &sc_destroy, &sc_images, &sc_acquire, &sc_present,
+                       &sc_set_hdr_metadata);
     }
     g_vk.sc_format = sf.format;
     g_vk.sc_color_space = sf.colorSpace;
     g_vk.hdr_output = hdr_output;
+    if (hdr_output) vk_hdr_apply_metadata();
     if (g_vk.hdr_requested) {
-        LOG("[hdr] %s: surface format %d color space %d\n",
-            hdr_output ? "HDR10 output active" : "HDR10 surface unavailable; SDR fallback",
-            sf.format, sf.colorSpace);
+        if (hdr_output) {
+            LOG("[hdr] HDR10 output active: surface format %d color space %d, metadata %s, FG %s (%s)\n",
+                sf.format, sf.colorSpace, sc_set_hdr_metadata ? "on" : "unavailable",
+                tmp_fg_active() ? "on" : "off", g_vk.props.deviceName);
+        } else {
+            LOG("[hdr] HDR10 surface unavailable; SDR fallback (colorspace ext %d, %u formats, %u ST2084; fmt %d cs %d; %s)\n",
+                (int)g_vk.hdr_colorspace, nf, st2084_count, sf.format, sf.colorSpace, g_vk.props.deviceName);
+        }
     }
     g_vk.sc_extent = ext;
     // [XCDE] v12: the wide-box UV remap (uvb, translate.c) can only matter when the window is not 16:9.
@@ -1218,7 +1273,8 @@ void *vk_frame_cmd(void) { return (void *)vk_cmd(); }
 
 static void save_window_image(VkCommandBuffer cb, VkSpan *out) {
     uint32_t w = g_vk.sc_extent.width, h = g_vk.sc_extent.height;
-    *out = vk_readback((uint64_t)w * h * 4);
+    uint64_t bpp = g_vk.sc_format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4;
+    *out = vk_readback((uint64_t)w * h * bpp);
     image_barrier(cb, g_vk.sc_images[cur_frame.image], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy rg = {.bufferOffset = out->off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                             .imageExtent = {w, h, 1}};
@@ -1237,6 +1293,24 @@ static uint8_t sdr_byte(float v) {
     v = fminf(fmaxf(v, 0.0f), 1.0f);
     float e = v <= 0.0031308f ? 12.92f * v : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
     return (uint8_t)lrintf(e * 255.0f);
+}
+static float f16_to_f32(uint16_t h) {
+    uint32_t s = (uint32_t)(h & 0x8000u) << 16, e = (h >> 10) & 31u, m = h & 1023u;
+    if (!e) { float d = (float)m * 5.9604644775390625e-8f; return s ? -d : d; }
+    uint32_t f = e == 31u ? (s | 0x7F800000u | (m << 13)) : (s | ((e + 112u) << 23) | (m << 13));
+    float r; memcpy(&r, &f, 4); return r;
+}
+static void hdr10_fp16_readback_to_sdr(uint8_t *px, uint64_t count) {
+    const uint16_t *src = (const uint16_t *)px;
+    for (uint64_t i = 0; i < count; i++) {
+        float r = pq_to_nits(f16_to_f32(src[i * 4 + 0])) / 203.0f;
+        float g = pq_to_nits(f16_to_f32(src[i * 4 + 1])) / 203.0f;
+        float b = pq_to_nits(f16_to_f32(src[i * 4 + 2])) / 203.0f;
+        px[i * 4 + 0] = sdr_byte(r);
+        px[i * 4 + 1] = sdr_byte(g);
+        px[i * 4 + 2] = sdr_byte(b);
+        px[i * 4 + 3] = 255;
+    }
 }
 static void hdr10_readback_to_sdr(uint8_t *px, uint64_t count) {
     uint32_t *packed = (uint32_t *)px;
@@ -1294,6 +1368,8 @@ void vk_frame_end(const char *shot_path) {
         uint8_t *px = shot.ptr;
         if (shot_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32) {
             hdr10_readback_to_sdr(px, (uint64_t)w * h);
+        } else if (shot_format == VK_FORMAT_R16G16B16A16_SFLOAT) {
+            hdr10_fp16_readback_to_sdr(px, (uint64_t)w * h);
         } else {
             bool bgr = shot_format == VK_FORMAT_B8G8R8A8_UNORM || shot_format == VK_FORMAT_B8G8R8A8_SRGB;
             for (uint64_t i = 0; bgr && i < (uint64_t)w * h; i++) { uint8_t t = px[i * 4]; px[i * 4] = px[i * 4 + 2]; px[i * 4 + 2] = t; }
@@ -1900,6 +1976,8 @@ void backend_present(NvnTexture *t) {
     if (hdr_requested != g_vk.hdr_requested) {
         g_vk.hdr_requested = hdr_requested;
         recreate_swapchain();
+    } else if (g_vk.hdr_output) {
+        vk_hdr_apply_metadata();
     }
     if (aspect_changed || previous_hdr_output != g_vk.hdr_output) tmp_reset_history();
     vk_prof_frame(total_frames, SDL_GetTicksNS() - t0);

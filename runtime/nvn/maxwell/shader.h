@@ -54,7 +54,7 @@ typedef struct {
     uint8_t alpha_func;     // [XCDE] T191 fragment (GLSL): NVN alpha test on output 0's alpha (NVNalphaFunc 1-7; 0 / 8:
                             // off) against alpha_ref (half-float bits). Both sit in padding: records keep their size.
     uint32_t vs_out_mask;   // fragment: varyings the vertex shader provides
-    uint8_t glsl;           // emit Vulkan GLSL (see the contract above) instead of MSL
+    uint8_t glsl;           // bit 0: emit Vulkan GLSL instead of MSL; bit 1 (SHADER_GLSL_MV_PASS): T228 vertex MV pass
     uint8_t gs_in;          // [XCDE] geometry stage: input primitive of the draw (1 points, 2 lines, 3 triangles)
     uint16_t alpha_ref;
     uint32_t tex_uint;      // [XCDE] GLSL: bound texture units sampled as unsigned integers (a depth-stencil texture's stencil):
@@ -70,6 +70,8 @@ typedef struct {
                             // its edges. (In the padding before xfb_stride: keys without it hash as before.)
     uint16_t xfb_stride;
 } ShaderKey;
+
+enum { SHADER_GLSL_MV_PASS = 2 };  // [XCDE] T228: ShaderKey.glsl flag for per-object motion vector vertex pass
 
 typedef struct {
     uint32_t handle_offset;  // byte offset of the texture handle in the bound texture cbuf

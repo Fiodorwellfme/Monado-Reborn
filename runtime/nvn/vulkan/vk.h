@@ -54,6 +54,7 @@ typedef struct {
     bool feedback_local_read;  // [XCDE] #7: VK_KHR_dynamic_rendering_local_read - by-region dependency inside rendering
     bool gpl;  // [XCDE] T188: VK_EXT_graphics_pipeline_library with fast linking (exec.c build_pipeline)
     bool shader_float16;  // [XCDE] Vulkan 1.2 shaderFloat16 enabled (native f16vec2 in translated FS/CS)
+    bool vertex_stores;   // [XCDE] T228: vertexPipelineStoresAndAtomics enabled (per-object motion vector pass)
     bool push_descriptor;
     uint32_t max_push_descriptors;
     PFN_vkCmdPushDescriptorSetKHR cmd_push_descriptor_set;
@@ -70,7 +71,7 @@ typedef struct {
     VkSwapchainKHR swapchain;
     VkFormat sc_format;
     VkColorSpaceKHR sc_color_space;
-    bool hdr_requested, hdr_colorspace, hdr_output;
+    bool hdr_requested, hdr_colorspace, hdr_output, hdr_metadata;
     VkExtent2D sc_extent;
     uint32_t sc_count;
     VkImage sc_images[8];
@@ -188,6 +189,7 @@ typedef struct TexBackend {
     uint8_t n_view_slots, view_slot_overflow;
     uint64_t total_size;          // [XCDE] Wave 18: cached tegra_total_size(&t->layout)
     uint16_t prompt_id;           // [XCDE] GitHub #366: 1-based dynamic button prompt entry ID (0 = none)
+    uint32_t override_id;         // [XCDE] Hash-based HD texture override entry ID (0 = none)
 } TexBackend;
 
 TexBackend *vk_tex(NvnTexture *t, bool for_render);  // backend image (uploads CPU contents unless for_render)

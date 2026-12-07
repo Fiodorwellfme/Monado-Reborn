@@ -13,6 +13,7 @@
 #include <SDL3/SDL_timer.h>
 #include <float.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -780,6 +781,7 @@ VkImageView tmp_upscale(VkCommandBuffer cb, TexBackend *color, VkImageView color
     } else {
         prep(cb, scene ? scene : color_view, VK_NULL_HANDLE, depth, reproj, have_prev, jitter, dm1, rw, rh, lin, pq);
     }
+    vk_tmp_obj_mv_pass(cb, img[1].v, depth, rw, rh, have_prev, reset);  // [XCDE] T228: per-object motion vectors
     vel_fit(cb, rw, rh);  // [XCDE] T215 (research)
     mv_shot(cb, rw, rh, reproj, have_prev);  // [XCDE] T228 (research)
     uint64_t now = SDL_GetTicksNS();
