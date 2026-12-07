@@ -1085,6 +1085,25 @@ static const char *builtin_src(const char *name, int *stage) {
                "  }\n"
                "}\n";
     }
+    if (!strcmp(name, "tmp_obj_mv.frag")) {
+        // [XCDE] T228: per-object motion vectors for moving characters, monsters and dynamic meshes.
+        // Rasterised over img[1] (camera MVs from tmp_prep.frag) with depth EQUAL against the scene depth buffer.
+        *stage = 1;
+        return "#version 460\n"
+               "layout(location = 0) in vec4 vCur;\n"
+               "layout(location = 1) in vec4 vPrev;\n"
+               "layout(location = 0) out vec2 oMv;\n"
+               "void main() {\n"
+               "  if (abs(vCur.w) < 1e-6 || abs(vPrev.w) < 1e-6) discard;\n"
+               "  vec2 cndc = vCur.xy / vCur.w;\n"
+               "  vec2 pndc = vPrev.xy / vPrev.w;\n"
+               "  vec2 cuv = vec2(cndc.x * 0.5 + 0.5, 0.5 - cndc.y * 0.5);\n"
+               "  vec2 puv = vec2(pndc.x * 0.5 + 0.5, 0.5 - pndc.y * 0.5);\n"
+               "  vec2 mv = puv - cuv;\n"
+               "  if (any(isnan(mv)) || any(isinf(mv))) discard;\n"
+               "  oMv = clamp(mv, vec2(-1.0), vec2(1.0));\n"
+               "}\n";
+    }
     return NULL;
 }
 

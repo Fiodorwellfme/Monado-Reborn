@@ -2451,6 +2451,7 @@ static ShaderInfo *glsl_finish(Ctx *c, int flow_mode, bool dbg) {
     if (c->fail) { free(body.buf); free(c->body.buf); free(c); return info; }
     int set = stage == STAGE_FRAGMENT ? 1 : stage == STAGE_GEOMETRY ? 2 : 0;  // [XCDE] geometry: set 2
     bool xfb = stage == STAGE_VERTEX && key && key->xfb_n;  // [XCDE] T134: transform feedback: stores to the heap
+    bool mv_pass = stage == STAGE_VERTEX && key && (key->glsl & SHADER_GLSL_MV_PASS) && !xfb;  // [XCDE] T228: per-object motion vector pass
     if (xfb) {
         info->xfb_only_store = !info->uses_gmem_store && !c->uses_gmem_store;
         info->uses_gmem = true;
@@ -2488,6 +2489,11 @@ static ShaderInfo *glsl_finish(Ctx *c, int flow_mode, bool dbg) {
         sp(&s, "layout(std430, set = %d, binding = %d) %sbuffer GMem { uint w[]; } gmem_;\n", set, GMEM_BUFFER_INDEX,
            c->uses_gmem_store ? "" : "readonly ");
     if (xfb) sp(&s, "layout(std140, set = 0, binding = %d) uniform XfbP { uvec4 xfbp[2]; };\n", XFB_PARAM_INDEX);
+    if (mv_pass) {  // [XCDE] T228: previous / current clip positions (set 1) + per-draw slice push constants
+        sp(&s, "layout(std430, set = 1, binding = 0) readonly buffer MvPrev { vec4 mv_prev[]; };\n");
+        sp(&s, "layout(std430, set = 1, binding = 1) writeonly buffer MvCur { vec4 mv_cur[]; };\n");
+        sp(&s, "layout(push_constant) uniform MvPC { uvec4 mv_p0; uvec4 mv_p1; };\n");
+    }
     if (info->uses_gmem_map) {  // (compute) the dispatch's storage buffers, device-local: gmap[i] = heap offset, size, word
         sp(&s, "layout(std140, set = %d, binding = %d) uniform GMap { uvec4 gmap[%d]; };\n", set, GMAP_BUFFER_INDEX, GMAP_MAX + 1);
         sp(&s, "layout(std430, set = %d, binding = %d) %sbuffer GFast { uint w[]; } gfast_;\n", set, GFAST_BUFFER_INDEX,
@@ -2539,8 +2545,13 @@ static ShaderInfo *glsl_finish(Ctx *c, int flow_mode, bool dbg) {
         // compiler fuses or reorders the math feeding it (MSL gets this from preserveInvariance; without it foliage
         // drawn twice flickered black)
         sp(&s, "invariant gl_Position;\nprecise gl_Position;\n");
-        for (int i = 0; i < 32; i++)
-            if (c->out_attr_mask & (1u << i)) sp(&s, "layout(location = %d) out vec4 v%d;\n", i, i);
+        if (mv_pass) {
+            sp(&s, "layout(location = 0) out vec4 mv_cur_clip;\n");
+            sp(&s, "layout(location = 1) out vec4 mv_prev_clip;\n");
+        } else {
+            for (int i = 0; i < 32; i++)
+                if (c->out_attr_mask & (1u << i)) sp(&s, "layout(location = %d) out vec4 v%d;\n", i, i);
+        }
     } else if (stage == STAGE_GEOMETRY) {  // [XCDE]
         int gin = key ? key->gs_in : 1;
         sp(&s, "layout(%s) in;\n", gin == 3 ? "triangles" : gin == 2 ? "lines" : "points");
@@ -2578,7 +2589,8 @@ static ShaderInfo *glsl_finish(Ctx *c, int flow_mode, bool dbg) {
     if (stage == STAGE_VERTEX) {
         sp(&s, "  gl_Position = vec4(0, 0, 0, 1);\n");
         for (int i = 0; i < 32; i++)
-            if (c->out_attr_mask & (1u << i)) sp(&s, "  v%d = vec4(0, 0, 0, 1);\n", i);
+            if (c->out_attr_mask & (1u << i))
+                sp(&s, mv_pass ? "  vec4 v%d = vec4(0, 0, 0, 1);\n" : "  v%d = vec4(0, 0, 0, 1);\n", i);
         // [XCDE] T151: point-list draws need a written point size in Vulkan (validation VUID-...-topology-08773); a
         // shader that doesn't set one gets 1, the size Maxwell rasterises unset points at
         sp(&s, info->writes_point_size ? "  gl_PointSize = 0.0f;\n" : "  gl_PointSize = 1.0f;\n");
@@ -2625,6 +2637,16 @@ static ShaderInfo *glsl_finish(Ctx *c, int flow_mode, bool dbg) {
         if (key && key->flip_x) sp(&s, "  gl_Position.x = -gl_Position.x;\n");
         // [XCDE] GitHub #97: a UI draw whose viewport exec.c widened by q (shader.h wide_ui)
         if (key && key->wide_ui) sp(&s, "  gl_Position.%c *= 32.0f / %u.0f;\n", (key->wide_ui & 0x80) ? 'y' : 'x', 32u + (key->wide_ui & 0x7Fu));
+        if (mv_pass) {
+            sp(&s, "  { vec4 mv_c = gl_Position;\n"
+                   "    uint mv_vi = uint(gl_VertexIndex) - mv_p1.x;\n"
+                   "    uint mv_ii = uint(gl_InstanceIndex) - mv_p1.y;\n"
+                   "    uint mv_idx = mv_ii * mv_p1.z + mv_vi;\n"
+                   "    if (mv_idx < mv_p0.y) mv_cur[mv_p0.x + mv_idx] = mv_c;\n"
+                   "    mv_cur_clip = mv_c;\n"
+                   "    mv_prev_clip = ((mv_p1.w & 1u) != 0u && mv_idx < mv_p0.w) ? mv_prev[mv_p0.z + mv_idx] : vec4(0.0);\n"
+                   "  }\n");
+        }
         if (key && key->depth_minus_one) sp(&s, "  gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5f;\n");
     } else if (stage == STAGE_FRAGMENT) {
         int r = 0;
