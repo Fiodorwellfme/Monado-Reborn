@@ -37,6 +37,7 @@ run_test test_foliage_distance -std=c11 -Wall -Wextra -Werror tests/native/test_
 run_test test_footstep_repeat -std=gnu11 -D_GNU_SOURCE -w -ffunction-sections -fdata-sections -Wl,--gc-sections tests/native/test_footstep_repeat.c -lpthread -lm
 run_test test_party_hud_rebind -std=gnu11 -D_GNU_SOURCE -w -ffunction-sections -fdata-sections -Wl,--gc-sections tests/native/test_party_hud_rebind.c -lpthread -lm
 run_test test_gpu_probe -std=c11 -Wall -Wextra -Werror tests/native/test_gpu_probe.c
+run_test test_bdat_patch -std=c11 -Wall -Wextra -Werror tests/native/test_bdat_patch.c  # [XCDE] BDAT delta patches
 run_test test_graphics_options -std=c11 -Wall -Wextra -Werror tests/native/test_graphics_options.c runtime/hle/graphics.c runtime/hle/foliage_distance.c -lm
 run_test test_host_fma -std=gnu11 -w -fno-strict-aliasing tests/native/test_host_fma.c -lm
 run_test test_log_timestamp -std=gnu11 -Wall -Wextra -Werror tests/native/test_log_timestamp.c runtime/log.c
@@ -99,6 +100,8 @@ if pkg-config --exists sdl3 2>/dev/null; then
   SDL_LIBS="$(pkg-config --libs sdl3)"
   run_test test_linux_write_watch -std=gnu11 -Wall -Wextra -Werror $SDL_CFLAGS tests/native/test_linux_write_watch.c runtime/platform/linux.c $SDL_LIBS -lpthread -ldl -lm
   run_test test_condvar -std=gnu11 -D_GNU_SOURCE -w $SDL_CFLAGS tests/native/test_condvar.c runtime/platform/linux.c runtime/log.c runtime/diag/diag.c runtime/diag/sampler.c $SDL_LIBS -lpthread -ldl -lm
+  # [XCDE] the Mods tabs' conflict indicator (runtime/ui/mod_conflicts.h, C++: launcher + F1 menu)
+  CC="${CXX:-clang++}" run_test test_mod_conflicts -std=c++17 -Wall -Wextra -Werror $SDL_CFLAGS tests/native/test_mod_conflicts.cpp $SDL_LIBS
 else
-  echo "=== test_linux_write_watch / test_condvar: SKIPPED (sdl3 missing) ==="
+  echo "=== test_linux_write_watch / test_condvar / test_mod_conflicts: SKIPPED (sdl3 missing) ==="
 fi

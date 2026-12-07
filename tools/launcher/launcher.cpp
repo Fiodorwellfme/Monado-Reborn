@@ -29,6 +29,7 @@
 #include "../../runtime/ui/theme.h"
 #include "../../runtime/ui/quality_controls.h"
 #include "../../runtime/ui/cheats_controls.h"  // [XCDE] cheats: the same controls as the F1 menu
+#include "../../runtime/ui/mod_conflicts.h"   // [XCDE] files two enabled mods both ship (also the F1 Mods tab)
 #include "../../runtime/cheats_options.h"      // [XCDE] cheats: shared xcde.ini parsing (xcde_cheat_enabled...)
 #include "../../runtime/ui_scale.h"  // GitHub #121
 #include "../../runtime/window_size.h"  // [XCDE] window size presets, shared with the F1 menu
@@ -2929,9 +2930,10 @@ static void scan_mods() {
     std::vector<Mod> found;
 #ifndef _WIN32
     for (const std::string &name : list_dir("mods", "*")) {
-        SDL_PathInfo pi;
-        if (name[0] == '.' || !SDL_GetPathInfo(path(("mods/" + name + "/romfs").c_str()).c_str(), &pi) ||
-            pi.type != SDL_PATHTYPE_DIRECTORY) continue;
+        SDL_PathInfo pi, pb;  // [XCDE] romfs/ files and/or bdat/ patches (runtime/services/bdat_patch.h)
+        const bool has_romfs = SDL_GetPathInfo(path(("mods/" + name + "/romfs").c_str()).c_str(), &pi) && pi.type == SDL_PATHTYPE_DIRECTORY;
+        const bool has_bdat = SDL_GetPathInfo(path(("mods/" + name + "/bdat").c_str()).c_str(), &pb) && pb.type == SDL_PATHTYPE_DIRECTORY;
+        if (name[0] == '.' || (!has_romfs && !has_bdat)) continue;
         Mod m{name, true};
         for (const Mod &o : g_mods) if (o.name == m.name) m.on = o.on;
         found.push_back(m);
@@ -2943,9 +2945,11 @@ static void scan_mods() {
         do {
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
             std::string name = U8(fd.cFileName);
-            std::string rf = path(("mods\\" + name + "\\romfs").c_str());
-            DWORD a = GetFileAttributesW(WPath(rf).c_str());
-            if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            std::string rf = path(("mods\\" + name + "\\romfs").c_str()), bf = path(("mods\\" + name + "\\bdat").c_str());
+            DWORD a = GetFileAttributesW(WPath(rf).c_str()), b = GetFileAttributesW(WPath(bf).c_str());
+            const bool dir_a = a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+            const bool dir_b = b != INVALID_FILE_ATTRIBUTES && (b & FILE_ATTRIBUTE_DIRECTORY);  // [XCDE] bdat/ patches
+            if (!dir_a && !dir_b) continue;
             Mod m{name, true};
             for (const Mod &o : g_mods) if (o.name == m.name) m.on = o.on;
             found.push_back(m);
@@ -3063,41 +3067,15 @@ static void make_report() {
 #endif
 }
 
-struct ModConflict { std::string file; std::vector<std::string> mods; };
-static std::vector<ModConflict> g_mod_conflicts;
+// [XCDE] files two enabled mods both ship (runtime/ui/mod_conflicts.h, shared with the F1 Mods tab)
+static std::vector<XcdeModConflict> g_mod_conflicts;
 static bool g_conflicts_dirty = true;
 
-static void collect_mod_files(const std::string &base, const std::string &rel, const std::string &mod_name,
-                              std::map<std::string, std::vector<std::string>> &owners) {
-    struct Ctx {
-        const std::string *base, *rel, *mod_name;
-        std::map<std::string, std::vector<std::string>> *owners;
-    };
-    std::string dir = rel.empty() ? base : base + "/" + rel;
-    Ctx ctx{&base, &rel, &mod_name, &owners};
-    SDL_EnumerateDirectory(dir.c_str(), [](void *ud, const char *dirname, const char *fname) -> SDL_EnumerationResult {
-        if (!fname || fname[0] == '.') return SDL_ENUM_CONTINUE;
-        Ctx *c = static_cast<Ctx *>(ud);
-        std::string full = std::string(dirname) + fname;
-        std::string r = c->rel->empty() ? std::string(fname) : (*c->rel + "/" + fname);
-        SDL_PathInfo pi;
-        if (SDL_GetPathInfo(full.c_str(), &pi)) {
-            if (pi.type == SDL_PATHTYPE_FILE) (*c->owners)[r].push_back(*c->mod_name);
-            else if (pi.type == SDL_PATHTYPE_DIRECTORY) collect_mod_files(*c->base, r, *c->mod_name, *c->owners);
-        }
-        return SDL_ENUM_CONTINUE;
-    }, &ctx);
-}
-
 static void scan_mod_conflicts() {
-    g_mod_conflicts.clear();
-    std::map<std::string, std::vector<std::string>> owners;
-    for (const Mod &m : g_mods) {
-        if (!m.present || !m.on || is_icon_mod(m.name)) continue;
-        collect_mod_files(path(("mods/" + m.name + "/romfs").c_str()), "", m.name, owners);
-    }
-    for (auto &kv : owners)
-        if (kv.second.size() > 1) g_mod_conflicts.push_back(ModConflict{kv.first, std::move(kv.second)});
+    std::vector<std::pair<std::string, std::string>> on;
+    for (const Mod &m : g_mods)
+        if (m.present && m.on && !is_icon_mod(m.name)) on.emplace_back(m.name, path(("mods/" + m.name).c_str()));
+    g_mod_conflicts = xcde_mod_conflicts(on);
     g_conflicts_dirty = false;
 }
 
@@ -3116,6 +3094,9 @@ static void tab_mods() {
     ImGui::TextWrapped("%s", en
         ? "Place each mod in mods/<name>/romfs/... (same layout as Ryujinx / yuzu). Mods load from top to bottom: if two mods change the same file, the lower one wins. Code mods (exefs, .pchtxt / IPS) do not apply."
         : "Pon cada mod en mods/<nombre>/romfs/... (misma estructura que Ryujinx / yuzu). Los mods se aplican de arriba a abajo: si dos mods cambian el mismo archivo, gana el de más abajo. Los mods de código (exefs, .pchtxt / IPS) no funcionan.");
+    ImGui::TextWrapped("%s", en
+        ? "BDAT patches (mods/<name>/bdat/<file>.json) change single table values instead of whole .bdat files, so several of them combine."
+        : "Los parches BDAT (mods/<nombre>/bdat/<archivo>.json) cambian valores sueltos de las tablas en vez del .bdat entero, así que varios se combinan.");
     if (ImGui::Button(T("Abrir carpeta de mods"))) open_or_create_folder("mods");
     ImGui::SameLine();
     if (ImGui::Button(T("Actualizar lista"))) { scan_mods(); g_conflicts_dirty = true; }
@@ -3156,13 +3137,16 @@ static void tab_mods() {
         ImGui::SameLine();
         if (ImGui::Checkbox(m.name.c_str(), &m.on)) { g_mod_dirty = true; g_conflicts_dirty = true; }
         if (m.on) {
-            int nconf = 0;
-            for (const auto &c : g_mod_conflicts)
-                for (const auto &mn : c.mods) if (mn == m.name) { nconf++; break; }
+            int nconf = 0, lost = 0;
+            xcde_mod_conflict_counts(g_mod_conflicts, m.name, &nconf, &lost);
             if (nconf > 0) {
                 ImGui::SameLine();
                 ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), en ? "[%d conflict%s]" : "[%d conflicto%s]",
                                    nconf, nconf == 1 ? "" : "s");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip(en ? "%d of these files are replaced by a mod lower in the list; this mod wins the other %d."
+                                         : "%d de estos archivos los reemplaza un mod más abajo; este mod gana los otros %d.",
+                                      lost, nconf - lost);
             }
         }
         ImGui::PopID();

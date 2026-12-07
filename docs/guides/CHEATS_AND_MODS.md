@@ -104,3 +104,38 @@ The F1 Mods tab lists the same folders as the launcher's Mods tab, with on/off a
 boot and the game keeps what it has loaded, so changes apply at the next start. **Restart game** (press twice)
 saves the settings and starts the game again, back to the title screen; progress since the last in-game save is
 lost. *Refresh list* picks up mod folders added or removed while the game runs.
+
+Both tabs flag **conflicts**: files that more than one enabled mod ships, and BDAT values that more than one enabled
+patch sets (below). Hover the count for the list and which mod wins each one.
+
+### BDAT patches (stackable table edits)
+
+Two mods that each replace the same `.bdat` file overwrite each other. A BDAT patch changes single values instead,
+and the patches of every enabled mod are merged into the game's file at boot. Put them in `mods/<name>/bdat/`, named
+after the table file they edit (`bdat/bdat_common.json` edits `romfs/bdat/bdat_common.bdat`, `bdat/gb/bdat_common_ms.json`
+edits `romfs/bdat/gb/bdat_common_ms.bdat`). A mod can have a `bdat/` folder, a `romfs/` folder, or both.
+
+```json
+{
+  "_about": "keys starting with _ are ignored",
+  "BTL_enelist": {
+    "1234": { "lv": 50, "hp": 9000 },
+    "1235": { "resist": [10, null, 30] }
+  }
+}
+```
+
+- Table → row ID (as the game numbers its rows) → column → new value. Names are case-sensitive, as the game spells
+  them. When a table repeats a column name, `name#2` is the second one (`JNL_PCrelatelist` has two `on_pain6`).
+- Numbers only for now: whole numbers are checked against the column's type (u8, s16, …), decimals go to float
+  columns, and an array column takes `[...]` where `null` keeps that element. Text columns, new rows and new tables
+  still need a whole-file mod.
+- Patches apply in the load order, on top of whichever copy of the file won (the game's or a mod's whole file). When
+  two mods set the same value, the lower one wins and the log says so (`[bdat] … b overrides a`). Every problem (an
+  unknown table, row or column, a value out of range) is logged with `[bdat]` and skipped; the rest of the patch still
+  applies.
+
+To turn an existing whole-file mod into patches, `python tools/mods/bdat_make_patch.py --game targets/romfs --mod
+mods/<name>` writes `mods/<name>/bdat/*.json` from its edited `.bdat` files (then remove `romfs/bdat` from the mod).
+`python tools/mods/bdat_make_patch.py <original.bdat> <edited.bdat>` does one file. Changes a patch cannot express yet
+(text, added rows) are listed, and that file should stay a whole-file mod.

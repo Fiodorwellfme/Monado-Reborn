@@ -114,13 +114,13 @@ def main():
         'test_cliff_batch', 'test_display_options', 'test_foliage_distance', 'test_gpu_probe', 'test_memory_policy',
         'test_graphics_options', 'test_port_core', 'test_render_policy', 'test_precompile_sig',
         'test_settings_roundtrip', 'test_quest_material_drops', 'test_stick_click', 'test_tex_resize', 'test_title_exit_model', 'test_ui_scale',
-        'test_window_size',
+        'test_window_size', 'test_bdat_patch',
     }
     standalone_tests = [
         'test_cliff_batch', 'test_display_options', 'test_port_core', 'test_gpu_probe', 'test_memory_policy',
         'test_render_policy', 'test_settings_roundtrip', 'test_stick_click', 'test_tex_resize',
         'test_time_math', 'test_movie_buf', 'test_title_exit_model', 'test_ui_scale', 'test_window_size',
-        'test_utf8_paths',
+        'test_utf8_paths', 'test_bdat_patch',
     ]  # (test_precompile_sig is built from extra_sources above: it needs its own source unit + macro; do not list it twice)
     for test in [*standalone_tests, *[k for k in extra_sources if k != 'test_settings_roundtrip']]:
         if test in args.skip_test:

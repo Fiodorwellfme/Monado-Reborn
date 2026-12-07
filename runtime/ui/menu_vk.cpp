@@ -56,6 +56,7 @@ float vk_display_hz_cached(void);
 bool tmp_fg_active(void);
 const char *tmp_overlay_info(uint32_t *render_w, uint32_t *render_h, uint32_t *out_w, uint32_t *out_h);
 }
+#include "mod_conflicts.h"  // [XCDE] the Mods tab: files two enabled mods both ship (shared with the launcher)
 
 
 #ifndef _WIN32
@@ -597,7 +598,17 @@ static void performance_overlay_controls(Settings *settings, bool en) {
 struct MenuMod { std::string name; bool on; };
 static std::vector<MenuMod> menu_mods;
 static bool menu_mods_scanned;
+static std::vector<XcdeModConflict> menu_mod_conflicts;  // (enabled mods, current order: what the next start applies)
+static bool menu_conflicts_dirty = true;
 static bool menu_is_icon_mod(const char *name) { return !strncmp(name, "icons_", 6); }  // (the launcher's prompt packs)
+static void menu_mods_scan_conflicts() {
+    char base_buf[1100];
+    const std::string base = rvfs_mods_dir(base_buf, sizeof base_buf);
+    std::vector<std::pair<std::string, std::string>> on;
+    for (const MenuMod &m : menu_mods) if (m.on) on.emplace_back(m.name, base + "/" + m.name);
+    menu_mod_conflicts = xcde_mod_conflicts(on);
+    menu_conflicts_dirty = false;
+}
 static void menu_mods_scan() {
     static char names[RVFS_MODS_MAX][RVFS_MOD_NAME];
     const int n = rvfs_mod_folders(names, RVFS_MODS_MAX);
@@ -605,6 +616,7 @@ static void menu_mods_scan() {
     for (int i = 0; i < n; i++)
         if (!menu_is_icon_mod(names[i])) menu_mods.push_back(MenuMod{names[i], settings_mod_enabled(names[i])});
     menu_mods_scanned = true;
+    menu_conflicts_dirty = true;
 }
 // The mods this run applied, in order, vs. the ones the settings would apply now.
 static bool menu_mods_restart_needed() {
@@ -628,13 +640,33 @@ static const RvfsMod *menu_boot_mod(const std::string &name) {
 }
 static bool mods_section(bool en) {  // true: a setting changed
     if (!menu_mods_scanned) menu_mods_scan();
+    if (menu_conflicts_dirty) menu_mods_scan_conflicts();
     bool changed = false;
     ImGui::TextWrapped("%s", en
         ? "Mods in mods/(name)/romfs/... (the Ryujinx / yuzu layout). They load from top to bottom: when two mods change the same file, the lower one wins. Changes apply when the game starts again."
         : "Mods en mods/(nombre)/romfs/... (la estructura de Ryujinx / yuzu). Se aplican de arriba a abajo: si dos mods cambian el mismo archivo, gana el de más abajo. Los cambios se aplican al volver a iniciar el juego.");
+    ImGui::TextWrapped("%s", en
+        ? "BDAT patches (mods/(name)/bdat/(file).json) change single table values instead of whole .bdat files, so several of them combine."
+        : "Los parches BDAT (mods/(nombre)/bdat/(archivo).json) cambian valores sueltos de las tablas en vez del .bdat entero, así que varios se combinan.");
     if (overlay_button(en ? "Refresh list" : "Actualizar lista")) menu_mods_scan();
     ImGui::SetItemTooltip("%s", en ? "Looks for mod folders added or removed since the game started."
                                    : "Busca carpetas de mods añadidas o quitadas desde que se inició el juego.");
+    if (!menu_mod_conflicts.empty()) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), en ? "%zu file conflict(s)" : "%zu conflicto(s) de archivos",
+                           menu_mod_conflicts.size());
+        if (ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip();
+            ImGui::TextUnformatted(en ? "Files more than one enabled mod changes (the lowest mod wins):"
+                                      : "Archivos que cambia más de un mod activo (gana el mod más abajo):");
+            for (size_t i = 0; i < menu_mod_conflicts.size() && i < 12; i++) {
+                const XcdeModConflict &c = menu_mod_conflicts[i];
+                ImGui::BulletText("%s -> %s", c.file.c_str(), c.mods.back().c_str());
+            }
+            if (menu_mod_conflicts.size() > 12) ImGui::TextDisabled("... (+%zu)", menu_mod_conflicts.size() - 12);
+            ImGui::EndTooltip();
+        }
+    }
     ImGui::SeparatorText(en ? "Installed mods" : "Mods instalados");
     if (menu_mods.empty()) ImGui::TextDisabled("%s", en ? "No mods installed." : "No hay mods instalados.");
     const char *up = en ? "Up" : "Subir", *down = en ? "Down" : "Bajar";
@@ -651,13 +683,29 @@ static bool mods_section(bool en) {  // true: a setting changed
         if (overlay_button(down, ImVec2(move_w, 0))) move_from = i, move_to = i + 1;
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (overlay_checkbox(m.name.c_str(), &m.on)) { settings_mod_set(m.name.c_str(), m.on); changed = true; }
+        if (overlay_checkbox(m.name.c_str(), &m.on)) { settings_mod_set(m.name.c_str(), m.on); changed = true; menu_conflicts_dirty = true; }
         const RvfsMod *b = menu_boot_mod(m.name);
         ImGui::SameLine();
         if (!b) ImGui::TextDisabled("%s", en ? "(new: restart to load)" : "(nuevo: reinicia para cargarlo)");
-        else if (b->on) ImGui::TextDisabled(en ? "(loaded: %d replaced, %d added)" : "(cargado: %d reemplazados, %d añadidos)",
-                                            b->replaced, b->added);
+        else if (b->on) {
+            ImGui::TextDisabled(en ? "(loaded: %d replaced, %d added)" : "(cargado: %d reemplazados, %d añadidos)",
+                                b->replaced, b->added);
+            if (b->bdat_cells) {  // [XCDE] BDAT patches (runtime/services/bdat_patch.h)
+                ImGui::SameLine();
+                ImGui::TextDisabled(en ? "(%d BDAT values)" : "(%d valores BDAT)", b->bdat_cells);
+            }
+        }
         else ImGui::TextDisabled("%s", en ? "(not loaded)" : "(no cargado)");
+        int nconf = 0, lost = 0;
+        if (m.on) xcde_mod_conflict_counts(menu_mod_conflicts, m.name, &nconf, &lost);
+        if (nconf > 0) {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), en ? "[%d conflict%s]" : "[%d conflicto%s]",
+                               nconf, nconf == 1 ? "" : "s");
+            ImGui::SetItemTooltip(en ? "%d of these files are replaced by a mod lower in the list; this mod wins the other %d."
+                                     : "%d de estos archivos los reemplaza un mod más abajo; este mod gana los otros %d.",
+                                  lost, nconf - lost);
+        }
         ImGui::PopID();
     }
     if (move_from >= 0) {
@@ -666,6 +714,7 @@ static bool mods_section(bool en) {  // true: a setting changed
         for (const MenuMod &m : menu_mods) order.push_back(m.name.c_str());
         settings_mod_order_set(order.data(), (int)order.size());
         changed = true;
+        menu_conflicts_dirty = true;
     }
     ImGui::Spacing();
     const bool pending = menu_mods_restart_needed();
