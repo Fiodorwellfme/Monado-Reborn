@@ -52,7 +52,6 @@ static inline int xcde_aa_parse(const char *v) {
     return AA_OFF;
 }
 enum { PROMPTS_AUTO = 0, PROMPTS_NINTENDO = 1, PROMPTS_XBOX = 2, PROMPTS_PLAYSTATION = 3, PROMPTS_KEYBOARD = 4 };
-enum { CHAOS_LETTERS_OFF = 0, CHAOS_LETTERS_EXPLORED = 1, CHAOS_LETTERS_MAP = 2 /* explored, all with the Map */ };
 // System language served to the game (runtime/services/am.c GetDesiredLanguage, services/hid_set.c GetLanguageCode):
 // the game picks its text language from it, as it would from the Switch's own system setting. LANG_AUTO follows the
 // host locale ($LC_ALL / $LC_MESSAGES / $LANG); the rest are the codes of the languages the game has text for.
@@ -97,37 +96,13 @@ typedef struct {
     int vulkan_api;       // T256: 0 automatic, 12/13/14 requested backend route (restart)
     int fps;  // [XCDE] frame rate target: 30 (the game's own), 60, 120, 144..., custom 15..1000, 0 = unlimited (runtime/hle/framepace.c)
     int fps_limiter;  // [XCDE] FPS_LIMITER_*: default (game limiter) or early (RTSS / MangoHud style host cap)
-    bool dpad_move;      // the d-pad (and arrow keys) move Link like the stick
-    bool move_360;       // analog movement in any direction (the game snaps the stick to 8): runtime/hle/qol.c
     float run_speed;     // [XCDE] GitHub #100: player movement multiplier (1.0 original, 1.5, 2.0): runtime/hle/party.c
     bool run_speed_combat_default; // [XCDE] GitHub #365: keep default 1x movement speed during combat
-    bool blur_removal;   // no tilt-shift blur at the top / bottom of the screen
-    bool hide_hero_icon; // no Hero Mode icon on the HUD
     uint32_t hud_scale_disabled; // HUD scaling overrides relative to each group’s default.
     bool hud_screen_edges; // Move side HUD groups to the screen edges on ultrawide (default: centered).
     int ui_scale;        // [XCDE] GitHub #121: HUD size in % of the game's (50..100; xcde.ini ui_scale): runtime/ui_scale.h
-    bool mirror_mode;    // the world mirrored left to right (Gameplay tab): renderers + runtime/hle/input.c
     int language;        // LANG_AUTO or an index into g_language_codes: the game's text language
     int prompts;         // PROMPTS_*: button glyphs (auto = dynamic by active input device): runtime/nvn/vulkan/prompt_swap.c
-    bool inv_keys;       // randomizer: show every dungeon's keys on the pause menu's Items page
-    bool tracker;        // randomizer: check tracker on the pause menu's Map page
-    int chaos_letters;   // CHAOS_LETTERS_*: room-shuffle doorway letters on the dungeon map
-    bool aspect_asked;   // the start screen's one-time "authentic 16:9 or unlocked?" question was answered
-    bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
-    // cheats (runtime/ui/cheats.mm), applied every frame while a save is loaded
-    bool cheat_hearts;   // health kept full
-    bool cheat_ammo;     // bombs / arrows / magic powder kept full (for the bags Link owns)
-    bool cheat_rupees;   // rupees kept at 999
-    bool cheat_hookshot; // hookshot latches onto any surface (Gameplay tab; runtime/hle/hookshot.c; seeds made with it: always)
-    bool no_buff_drops;  // no Guardian Acorns / Pieces of Power (Gameplay tab; runtime/hle/qol.c; seeds made with it: always)
-    // difficulty (runtime/ui/difficulty.mm)
-    float diff_damage;   // damage taken multiplier (1 = normal)
-    bool diff_ohko;      // any hit kills
-    bool diff_hero;      // Hero Mode flag forced on in the loaded save (2x damage, no recovery hearts)
-    // cosmetics (runtime/ui/cosmetics.mm; applied live by runtime/nvn/texpatch.c), never part of a seed
-    int tunic;           // index into g_tunic_colours (0 = Default: the game's / the seed's own)
-    int hearts;          // index into g_heart_colours (0 = Default red)
-    char rando_seed[128];  // active randomizer seed (rando/<name>/), empty = vanilla
     bool dof_off;        // [XCDE] T183: skip the game's depth of field (xcde.ini depth_of_field = 0)
     bool vsync;          // [XCDE] FIFO presentation at 30 / 60 fps (xcde.ini vsync = 0/1, default 1)
     bool game_blur;      // [XCDE] the game's own AA / temporal AA / motion blur (lib_nx.ini; xcde.ini game_blur = 0/1)
@@ -177,10 +152,6 @@ typedef struct {
     bool save_slots_99;  // [XCDE] 99 manual save slots (Monado II port, runtime/hle/expanded_saves.c): false = the native three + autosave
     bool skip_launcher;  // [XCDE] Launch the game directly instead of the launcher (xcde.ini skip_launcher)
 } Settings;
-
-enum { N_TUNIC_COLOURS = 13, N_HEART_COLOURS = 9 };
-extern const char *const g_tunic_colours[N_TUNIC_COLOURS];
-extern const char *const g_heart_colours[N_HEART_COLOURS];
 
 extern Settings g_settings;
 // [XCDE] What "Automatic" resolved to on this GPU (runtime/upscaler_policy.h, set once the Vulkan device exists;
