@@ -217,7 +217,7 @@ if(WIN32)
   target_compile_options(monado_rt PRIVATE ${RT_C_FLAGS})
   target_include_directories(monado_rt PRIVATE ${RT_C_INCLUDES})
   target_compile_definitions(monado_rt PRIVATE "GAMELIB_ID=\"${GAMELIB_ID}\"")
-  set_source_files_properties(runtime/host/main_boot.c PROPERTIES COMPILE_DEFINITIONS XCDE_GFX)
+  set_source_files_properties(runtime/host/main_boot.c runtime/hle/party.c PROPERTIES COMPILE_DEFINITIONS XCDE_GFX)
   set_source_files_properties(runtime/nvn/smaa_data.c PROPERTIES INCLUDE_DIRECTORIES "${GEN_INC};${ROOT}/third_party/smaa/Textures")
 
   add_library(monado_ui OBJECT ${UI_SOURCES})

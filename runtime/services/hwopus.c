@@ -8,7 +8,219 @@
 #include "../hle.h"
 #include "../ipc.h"
 
-typedef struct { OpusDecoder *dec; int rate, channels; } Decoder;
+// The Wwise Switch Opus stream reaches hwopus with its packet bytes intact.
+// Match two consecutive packet prefixes from the start of a localized clip.
+#include "voice_subtitles.h"
+#include "../host/utf8_path.h"
+#include "../platform.h"
+#include "../settings.h"
+#include <SDL3/SDL_stdinc.h>
+#include <inttypes.h>
+#include <pthread.h>
+
+typedef struct {
+    uint64_t first, second;
+    uint32_t media_id, duration_ms;
+    char *text;
+} VoiceCaption;
+
+static VoiceCaption *voice_catalog;
+static size_t voice_count;
+static uint8_t voice_glyphs[65536 / 8];
+static pthread_once_t voice_load_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t voice_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    const VoiceCaption *caption;
+    uint64_t expires;
+} voice_active[VOICE_SUBTITLE_ROWS];
+
+static int voice_compare(const void *a, const void *b) {
+    const VoiceCaption *left = a, *right = b;
+    if (left->first != right->first) return left->first < right->first ? -1 : 1;
+    return (left->second > right->second) - (left->second < right->second);
+}
+
+static const char *voice_subtitle_locale(void) {
+    const char *language = settings_language();
+    if (!strcmp(language, "zh-CN")) return "zh-Hans";
+    const char *const localized[] = {"ja", "es", "fr", "de", "it", "ko", "zh-Hans", "zh-Hant"};
+    for (unsigned i = 0; i < sizeof localized / sizeof *localized; ++i)
+        if (!strcmp(language, localized[i])) return localized[i];
+    return "en-US";
+}
+
+const char *voice_subtitle_standard_font(void) {
+    const char *locale = voice_subtitle_locale();
+    if (!strcmp(locale, "ko")) return "font/standard_kr.wifnt";
+    if (!strcmp(locale, "zh-Hans")) return "font/standard_cn.wifnt";
+    if (!strcmp(locale, "zh-Hant")) return "font/standard_tw.wifnt";
+    return "font/standard.wifnt";
+}
+
+static const char *voice_catalog_name(const char *locale) {
+    static const struct { const char *locale, *name; } catalogs[] = {
+        {"en-US", "english-subtitles.tsv"}, {"fr", "french-subtitles.tsv"},
+        {"de", "german-subtitles.tsv"}, {"es", "spanish-subtitles.tsv"},
+        {"it", "italian-subtitles.tsv"}, {"ja", "japanese-subtitles.tsv"},
+        {"ko", "korean-subtitles.tsv"}, {"zh-Hans", "simplified-chinese-subtitles.tsv"},
+        {"zh-Hant", "traditional-chinese-subtitles.tsv"},
+    };
+    for (unsigned i = 0; i < sizeof catalogs / sizeof *catalogs; ++i)
+        if (!strcmp(locale, catalogs[i].locale)) return catalogs[i].name;
+    return catalogs[0].name;
+}
+
+static FILE *voice_catalog_in(const char *dir, const char *name, const char *legacy) {
+    char path[1200];
+    int size = snprintf(path, sizeof path, "%s/translations/%s", dir, name);
+    FILE *file = size > 0 && (size_t)size < sizeof path ? xcde_utf8_fopen(path, "rb") : NULL;
+    if (!file && legacy) {
+        size = snprintf(path, sizeof path, "%s/%s", dir, legacy);
+        if (size > 0 && (size_t)size < sizeof path) file = xcde_utf8_fopen(path, "rb");
+    }
+    return file;
+}
+
+static FILE *voice_catalog_open(const char *name, const char *legacy) {
+    char dir[1100];
+    FILE *file = NULL;
+    if (xcde_utf8_getenv("LARECOMP_DATA_ROOT", dir, sizeof dir) && *dir)
+        file = voice_catalog_in(dir, name, legacy);
+    if (!file) file = voice_catalog_in(".", name, legacy);
+#ifndef _WIN32
+    if (!file) {
+        plat_data_dir(dir, sizeof dir);
+        file = voice_catalog_in(dir, name, legacy);
+    }
+#endif
+    if (!file && plat_exe_path(dir, sizeof dir)) {
+        char *slash = strrchr(dir, '/'), *backslash = strrchr(dir, '\\');
+        if (backslash && (!slash || backslash > slash)) slash = backslash;
+        if (slash) {
+            *slash = '\0';
+            file = voice_catalog_in(dir, name, legacy);
+        }
+    }
+    return file;
+}
+
+static void voice_read_catalog(FILE *file) {
+    char line[2048];
+    size_t capacity = 0;
+    while (fgets(line, sizeof line, file)) {
+        size_t length = strcspn(line, "\r\n");
+        if (length == sizeof line - 1) {
+            int ch;
+            while ((ch = fgetc(file)) != EOF && ch != '\n') {}
+            continue;
+        }
+        line[length] = '\0';
+        VoiceCaption entry = {0};
+        int end = 0;
+        if (sscanf(line, "%" SCNx64 "\t%" SCNx64 "\t%" SCNu32 "\t%" SCNu32 "%n",
+                   &entry.first, &entry.second, &entry.media_id, &entry.duration_ms, &end) != 4 ||
+            line[end] != '\t' || !line[end + 1] || !entry.duration_ms || entry.duration_ms > 60000)
+            continue;
+        if (voice_count == capacity) {
+            capacity = capacity ? capacity * 2 : 32;
+            VoiceCaption *entries = realloc(voice_catalog, capacity * sizeof *entries);
+            if (!entries) break;
+            voice_catalog = entries;
+        }
+        entry.text = strdup(line + end + 1);
+        if (!entry.text) break;
+        for (const char *p = entry.text; *p;) {
+            const uint32_t code = SDL_StepUTF8(&p, NULL);
+            if (code < 65536) voice_glyphs[code / 8] |= 1u << (code % 8);
+        }
+        voice_catalog[voice_count++] = entry;
+    }
+    fclose(file);
+}
+
+static void voice_load(void) {
+    const char *locale = voice_subtitle_locale();
+    const bool is_english = !strcmp(locale, "en-US");
+    char legacy[64];
+    snprintf(legacy, sizeof legacy, "japanese-subtitles.%s.tsv", locale);
+    FILE *file = voice_catalog_open(voice_catalog_name(locale), is_english ? "japanese-subtitles.tsv" : legacy);
+    if (file) voice_read_catalog(file);
+    if (!voice_count && !is_english) {
+        locale = "en-US";
+        file = voice_catalog_open(voice_catalog_name(locale), "japanese-subtitles.tsv");
+        if (file) voice_read_catalog(file);
+    }
+    if (voice_count) {
+        qsort(voice_catalog, voice_count, sizeof *voice_catalog, voice_compare);
+        LOG("[voice-subtitles] Loaded %zu clips (%s)\n", voice_count, locale);
+    }
+}
+
+bool voice_subtitles_available(void) {
+    pthread_once(&voice_load_once, voice_load);
+    return voice_count != 0;
+}
+
+bool voice_subtitles_uses_glyph(unsigned code) {
+    return voice_subtitles_available() && code < 65536 && (voice_glyphs[code / 8] & (1u << (code % 8)));
+}
+
+static void voice_packet(uint64_t *previous, const uint8_t *payload, uint32_t length) {
+    if (!voice_subtitles_available()) return;
+    if (length < 32) {
+        *previous = 0;
+        return;
+    }
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (unsigned i = 0; i < 32; ++i) {
+        hash ^= payload[i];
+        hash *= UINT64_C(1099511628211);
+    }
+    VoiceCaption key = {.first = *previous, .second = hash};
+    *previous = hash;
+
+    const VoiceCaption *entry = bsearch(&key, voice_catalog, voice_count,
+                                       sizeof *voice_catalog, voice_compare);
+    if (!entry) return;
+    // Refuse ambiguous signatures from identical clips.
+    if ((entry > voice_catalog && !voice_compare(entry, entry - 1)) ||
+        (entry + 1 < voice_catalog + voice_count && !voice_compare(entry, entry + 1)))
+        return;
+
+    uint64_t now = plat_now_ns();
+    uint32_t duration = entry->duration_ms < 1200 ? 1200 : entry->duration_ms;
+    pthread_mutex_lock(&voice_lock);
+    if (voice_active[0].caption != entry || voice_active[0].expires <= now) {
+        // A replay during its fade refreshes the same card.
+        if (voice_active[0].caption != entry) voice_active[1] = voice_active[0];
+        voice_active[0].caption = entry;
+        voice_active[0].expires = now + (uint64_t)duration * 1000000;
+    }
+    pthread_mutex_unlock(&voice_lock);
+    LOG("[voice-subtitles] Media %" PRIu32 "\n", entry->media_id);
+}
+
+int voice_subtitles_active(const char *text[VOICE_SUBTITLE_ROWS], float opacity[VOICE_SUBTITLE_ROWS]) {
+    const uint64_t fade_ns = 240000000;
+    uint64_t now = plat_now_ns();
+    int count = 0;
+    pthread_mutex_lock(&voice_lock);
+    for (int i = 0; i < VOICE_SUBTITLE_ROWS; ++i) {
+        const typeof(voice_active[0]) *voice = &voice_active[i];
+        if (!voice->caption || now >= voice->expires + fade_ns) continue;
+        const float t = now <= voice->expires ? 0.f : (float)(now - voice->expires) / fade_ns;
+        text[count] = voice->caption->text;
+        opacity[count++] = 1.f - t * t * (3.f - 2.f * t);
+    }
+    pthread_mutex_unlock(&voice_lock);
+    return count;
+}
+
+typedef struct {
+    OpusDecoder *dec;
+    int rate, channels;
+    uint64_t voice_previous;
+} Decoder;
 
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
@@ -24,10 +236,11 @@ static int decode(Decoder *d, IpcReq *req, int32_t *consumed, int32_t *samples) 
     if (!d || !d->dec || !in || !out || in->size < 8) return 1;
     const uint8_t *pkt = (const uint8_t *)(uintptr_t)in->addr;
     uint32_t payload = be32(pkt);
-    if (payload + 8 > in->size) return 1;
+    if (payload > in->size - 8 || payload > INT32_MAX - 8) return 1;
     int max_frame = (int)(out->size / (2u * (unsigned)d->channels));
     int n = opus_decode(d->dec, pkt + 8, (opus_int32)payload, (opus_int16 *)(uintptr_t)out->addr, max_frame, 0);
     if (n < 0) { LOG("[hwopus] opus_decode failed: %d\n", n); return 1; }
+    voice_packet(&d->voice_previous, pkt + 8, payload);
     *consumed = (int32_t)(payload + 8);
     *samples = n;
     return 0;
@@ -45,7 +258,10 @@ static void decoder(Service *s, IpcReq *req, IpcResp *resp) {
     case 4:  // DecodeInterleavedWithPerfOld
     case 6:  // DecodeInterleavedWithPerfAndResetOld(reset_context)
     case 8:  // DecodeInterleaved(reset_context) (what SDK 9.3.1's nn::codec uses)
-        if (req->cmd != 4 && IN(uint8_t, 0) && d && d->dec) opus_decoder_ctl(d->dec, OPUS_RESET_STATE);
+        if (req->cmd != 4 && IN(uint8_t, 0) && d && d->dec) {
+            opus_decoder_ctl(d->dec, OPUS_RESET_STATE);
+            d->voice_previous = 0;
+        }
         if (decode(d, req, &consumed, &samples)) { resp->result = MAKE_RESULT(111, 3); break; }
         OUT(int32_t, 0) = consumed, OUT(int32_t, 4) = samples;
         OUT(uint64_t, 8) = 0;  // time taken (perf)

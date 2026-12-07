@@ -1,3 +1,4 @@
+#include <array>
 #include <atomic>
 #include "../fps_meter.h"
 #include "gpu_picker.h"
@@ -36,6 +37,14 @@ extern "C" {
 #include "../hle/overflow_stash.h"  // [XCDE] GH-379
 #include "../input_bind.h"
 #include "menu.h"
+#include "../services/voice_subtitles.h"
+float vk_subtitle_portrait_opacity(void);
+const char *vk_subtitle_plate_caption(unsigned row);
+float vk_subtitle_hud_scale(void);
+int party_subtitle_speaker_slot(const char *caption);
+bool party_subtitle_retired(const char *caption);
+bool party_subtitle_native_managed(const char *caption);
+float party_subtitle_format(const char *caption, char *text, size_t capacity);
 extern bool g_party_switch;
 bool vk_imgui_backend_init(void);
 void vk_imgui_backend_shutdown(void);
@@ -94,6 +103,27 @@ static QueuedEvent q[256];
 static int q_n;
 static volatile bool open_, want_window, want_size, want_display, want_text_input;
 #include "overlay_skin.h"
+
+// Advances in the notification's standard font, before the pane's text scale.
+extern "C" unsigned subtitle_glyph_advance(uint32_t code) {
+    static const auto advances = [] {
+        std::array<uint8_t, 65536> widths{};
+        const auto font = overlay_romfs::read(voice_subtitle_standard_font());
+        if (font.size() < 52 || memcmp(font.data(), "LAFT", 4)) return widths;
+        const auto offset = overlay_romfs::word(font, 12);
+        const auto count = overlay_romfs::word(font, 20);
+        const auto reduction = overlay_romfs::word(font, 48);
+        if (uint64_t(offset) + 4ull * count > font.size() || reduction > 64) return widths;
+        for (unsigned i = 0; i < count; ++i) {
+            const auto metric = overlay_romfs::word(font, offset + 4 * i);
+            widths[metric & 0xffff] = std::max(1, int(metric >> 24) - int(reduction));
+        }
+        return widths;
+    }();
+    if (code >= advances.size() || !advances[code]) return 24;
+    return advances[code];
+}
+
 #include "overlay_layout.h"
 #include "hud_scale_preview.h"
 static bool fs_applied = false, fs_init, text_input_on = false;
@@ -1567,10 +1597,13 @@ static float overlay_srgb_to_linear(float value) {
     return value <= 0.04045f ? value / 12.92f : powf((value + 0.055f) / 1.055f, 2.4f);
 }
 
+static float overlay_pq(float normalized_luminance) {
+    const float p = powf(normalized_luminance, 0.1593017578125f);
+    return powf((0.8359375f + 18.8515625f * p) / (1.0f + 18.6875f * p), 78.84375f);
+}
+
 static ImU32 overlay_pq_byte(float normalized_luminance) {
-    float p = powf(normalized_luminance, 0.1593017578125f);
-    float pq = powf((0.8359375f + 18.8515625f * p) / (1.0f + 18.6875f * p), 78.84375f);
-    return (ImU32)lroundf(255.0f * pq);
+    return (ImU32)lroundf(255.0f * overlay_pq(normalized_luminance));
 }
 
 static ImU32 overlay_hdr_rgb(ImU32 rgb, float white, float gamma) {
@@ -1751,6 +1784,117 @@ static void overlay_build_fonts(float font_h, float scale) {
     overlay_font_scale = scale;
 }
 
+static int subtitle_face(const char *caption) {
+    // Character positions in the game's small portrait atlas.
+    static constexpr struct { const char *name; int cell; } faces[] = {
+        {"Shulk", 0}, {"Reyn", 1}, {"Fiora", 2}, {"Dunban", 3}, {"Sharla", 4},
+        {"Riki", 5}, {"Melia", 6}, {"Dickson", 8}, {"Mumkhar", 9}, {"Alvis", 10},
+        {"Kino", 12}, {"Nene", 13}
+    };
+    const char *separator = caption ? strstr(caption, ": ") : nullptr;
+    if (!separator) return -1;
+    const size_t length = separator - caption;
+    for (const auto &speaker : faces)
+        if (length == strlen(speaker.name) && !memcmp(caption, speaker.name, length))
+            return speaker.cell;
+    return -1;
+}
+
+extern "C" const uint8_t *menu_subtitle_card_pixels(const char *caption, unsigned *index) {
+    const int face = subtitle_face(caption);
+    if (face < 0 || overlay_preview_preloaded.empty()) return nullptr;
+    const auto &card = overlay_preview_preloaded[SubtitleCards + face - OverlayArtCount];
+    if (card.pixels.empty()) return nullptr;
+    *index = unsigned(face);
+    return card.pixels.data();
+}
+
+static void draw_voice_subtitles(const char *const *text, const float *opacity, int count, ImVec2 screen) {
+    ImDrawList *draw = ImGui::GetForegroundDrawList();
+    const float ui = ImMin(screen.x / 1280.f, screen.y / 720.f);
+    const float left_edge = (screen.x - 1280.f * ui) * .5f;
+    const float hud = vk_subtitle_hud_scale();
+    const float top = (screen.y - 720.f * ui) * .5f;
+    const float party_opacity = vk_subtitle_portrait_opacity();
+    ImFont *font = overlay_font ? overlay_font : ImGui::GetFont();
+    static const char *fallback[VOICE_SUBTITLE_PARTY_ROWS];
+    const char *native_text[VOICE_SUBTITLE_PARTY_ROWS];
+    for (unsigned row = 0; row < VOICE_SUBTITLE_PARTY_ROWS; ++row)
+        native_text[row] = vk_subtitle_plate_caption(row);
+    const auto native_end = std::end(native_text);
+
+    // Reserve the speaker's row even before the guest emits the native pane.
+    const char *reserved[VOICE_SUBTITLE_PARTY_ROWS] = {};
+    for (int i = 0; i < count; ++i) {
+        const int row = party_subtitle_speaker_slot(text[i]);
+        if (row >= 0 && !reserved[row]) reserved[row] = text[i];
+    }
+    for (unsigned row = 0; row < VOICE_SUBTITLE_PARTY_ROWS; ++row) {
+        const char *caption = fallback[row];
+        if (native_text[row] || (reserved[row] && reserved[row] != caption) ||
+            std::find(text, text + count, caption) == text + count ||
+            std::find(std::begin(native_text), native_end, caption) != native_end ||
+            (caption && party_subtitle_speaker_slot(caption) >= 0 && reserved[row] != caption))
+            fallback[row] = nullptr;
+        if (!native_text[row] && reserved[row] &&
+            std::find(std::begin(native_text), native_end, reserved[row]) == native_end)
+            fallback[row] = reserved[row];
+    }
+    for (int i = count - 1; i >= 0; --i) {
+        if (party_subtitle_speaker_slot(text[i]) >= 0 ||
+            std::find(std::begin(native_text), native_end, text[i]) != native_end ||
+            std::find(std::begin(fallback), std::end(fallback), text[i]) != std::end(fallback))
+            continue;
+        for (unsigned row = 0; row < VOICE_SUBTITLE_PARTY_ROWS; ++row) {
+            if (native_text[row] || fallback[row]) continue;
+            fallback[row] = text[i];
+            break;
+        }
+    }
+    for (unsigned vertical_slot = 0; vertical_slot < VOICE_SUBTITLE_PARTY_ROWS; ++vertical_slot) {
+        const char *caption = fallback[vertical_slot];
+        if (!caption || native_text[vertical_slot]) continue;
+        const float alpha = opacity[std::find(text, text + count, caption) - text];
+        if (alpha <= 0.f) continue;
+        const float left = left_edge + ImLerp(6.f, 224.f * hud, party_opacity) * ui;
+        const float y = top + (96.f + 116.f * vertical_slot) * hud * ui;
+        const int first_vertex = draw->VtxBuffer.Size;
+        const int face = subtitle_face(caption);
+        const bool combined = face >= 0 && overlay_art[SubtitleCards + face].width;
+        if (combined) caption = strstr(caption, ": ") + 2;
+        const float unit = ui * hud;
+        const float width = 310.f * unit;
+        const float height = 55.f * unit;
+        char layout_text[2048];
+        float px = 22.f * unit * party_subtitle_format(caption, layout_text, sizeof layout_text);
+        ImVec2 size = font->CalcTextSizeA(px, FLT_MAX, 0.f, layout_text);
+        const float text_width = (combined ? 260.f : 294.f) * unit;
+        if (size.x > text_width) {
+            px *= text_width / size.x;
+            size = font->CalcTextSizeA(px, FLT_MAX, 0.f, layout_text);
+        }
+        if (overlay_art[PreviewToast].width) {
+            // The authored 344x88 sprite has transparent margins surrounding its visible plate.
+            const OverlayArt plate = combined ? OverlayArt(SubtitleCards + face) : PreviewToast;
+            overlay_image(draw, plate, left - 18.f * unit, y - 16.f * unit,
+                          344.f * unit, 88.f * unit);
+        } else {
+            draw->AddRectFilled(ImVec2(left, y), ImVec2(left + width, y + height), IM_COL32(55, 50, 47, 242), 2.f * unit);
+        }
+        const ImVec2 pos(left + 8.f * unit, y + (height - size.y) * .5f);
+        const ImVec4 clip(left, y, left + width, y + height);
+        draw->AddText(font, px, ImVec2(pos.x + unit, pos.y + unit), IM_COL32(37, 27, 21, 210),
+                      layout_text, nullptr, 0.f, &clip);
+        draw->AddText(font, px, pos, IM_COL32(255, 251, 247, 255), layout_text, nullptr, 0.f, &clip);
+        for (int i = first_vertex; i < draw->VtxBuffer.Size; ++i) {
+            ImU32 &color = draw->VtxBuffer[i].col;
+            const ImU32 vertex_alpha = (color >> IM_COL32_A_SHIFT) & 255u;
+            color = (color & ~IM_COL32_A_MASK) | (ImU32(vertex_alpha * alpha + .5f) << IM_COL32_A_SHIFT);
+        }
+
+    }
+}
+
 extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
     static ImGuiContext *ctx;
     static float font_h;
@@ -1783,7 +1927,20 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
             ctx->IO.AddKeyAnalogEvent(ImGuiKey_GamepadRStickDown, false, 0.f);
         }
     }
-    if (!open_ && !show_counter && hint_done && !show_toast) { perf_overlay_draw(false, 1, w, h, w, h); return; }  // (stops its GPU timing / sampling)
+    const char *voice_text[VOICE_SUBTITLE_ROWS];
+    float voice_opacity[VOICE_SUBTITLE_ROWS];
+    const int active_count = open_ ? 0 : voice_subtitles_active(voice_text, voice_opacity);
+    int voice_count = 0;
+    for (int i = 0; i < active_count; ++i) {
+        // A missing plate draw on this frame can precede the native card or be part
+        // of its exit. Keep the speaker on the native path through those gaps.
+        if (party_subtitle_native_managed(voice_text[i])) continue;
+        if (voice_opacity[i] < 1.f && party_subtitle_retired(voice_text[i])) continue;
+        voice_text[voice_count] = voice_text[i];
+        voice_opacity[voice_count++] = voice_opacity[i];
+    }
+    const bool show_voice = voice_count > 0;
+    if (!open_ && !show_counter && hint_done && !show_toast && !show_voice) { perf_overlay_draw(false, 1, w, h, w, h); return; }  // (stops its GPU timing / sampling)
     if (!ctx) {
         ctx = ImGui::CreateContext();
         ImGui::SetCurrentContext(ctx);
@@ -1874,6 +2031,7 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
     perf_overlay_draw(counter_visible, font_h / 16.0f, logical.x, logical.y, w, h);  // [XCDE] GitHub #39: simple / detailed (perf_overlay.h)
     if (!hint_done && !open_ && !show_toast) launch_hint(font_h / 16.0f, now);
     if (show_toast) draw_toast(font_h / 16.0f, now);
+    if (show_voice) draw_voice_subtitles(voice_text, voice_opacity, voice_count, logical);
     ImGui::Render();
     ImDrawData *draw_data = ImGui::GetDrawData();
     if (open_ && options_preview_t > 0.f) {

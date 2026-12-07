@@ -225,3 +225,25 @@ enabled as well. See the [capture index](render-captures.tsv) for the pass and d
 The native 56-byte packer at `0x7000660194` walks 16-cell blocks and advances at `0x7000660a7c`. Block reuse preserves the native instance order and writes only the 52 output bytes defined by the guest. The reuse key checks cell metadata and live placement bytes, transform inputs, destination counters, and guest register state. Moved-view reuse requires the complete block to stay between the native squared distance limits. A worker captures up to 256 fresh blocks per presented frame. Existing cells use the native or per-cell fallback when a block cannot be reused.
 
 For grass submission in the Vulkan executor, the compatible draw scanner groups existing contiguous instance ranges for the grass depth, grass color, and shrub billboard programs listed above. Program, static vertex bindings, index data, and draw state constrain the grouping.
+
+### Japanese gameplay subtitle cards
+
+`runtime/hle/party.c` creates independent copies of the achievement layout
+through guest factory `70001b7a30` and sets
+`up_mc/pop_up_text_mc/rect_text_item_mc` through `70001b4570`. The real
+notification continues to use its original layout. Wrapped rows share
+the native fit bounds consumed at `700075ed78` and `700075ee5c`.
+
+In `runtime/nvn/vulkan/exec.c`, the subtitle plate is identified by the
+344×88 sprite and its position beside a party row. It uses VS
+`667acba11fccef3f` and FS `2f27feadc02db328`. The duplicate lower plate
+is offset four guest pixels and suppressed. The 408×2280 party portrait
+atlas uses VS `4fc8fb32ce0e7f7e` and FS `e306e8d82c797fe4`. Its tint
+alpha in fragment CB3 float 19 drives the caption's horizontal slide.
+
+The subtitle glyph classifier recognizes the 1444×1520 Korean, 1916×1984
+Simplified Chinese and 1948×1984 Traditional Chinese standard atlases.
+Find these dimensions in the LAFT texture headers of
+`romfs/menu/font/standard_kr.wifnt`, `standard_cn.wifnt` and
+`standard_tw.wifnt` in a local dump. Wrap metrics and fallback overlay
+glyph loading use the catalog's corresponding standard font.

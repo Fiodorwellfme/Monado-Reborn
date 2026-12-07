@@ -578,3 +578,9 @@ Review follow-ups on the two commits above (the Windows runtime is still not exe
   their evidence, and the rest are grouped in the new "Release review" section: what must close before 1.0, what is
   fixed and waiting for confirmation, known bugs, and the backlog after 1.0.
 - Draft release notes: [`RELEASE_NOTES_v21.0.0.md`](../../RELEASE_NOTES_v21.0.0.md).
+
+## 2026-12-07 — Japanese gameplay subtitles
+
+- Added local caption catalog generation and native speaker cards for matched Japanese gameplay dialogue.
+- Select one of the nine supported caption locales at startup and wrap CJK text at UTF-8 character boundaries.
+- Proposed a narrow Article I exception to ship project-authored subtitle catalogs and their match metadata by default (ADR 0014).

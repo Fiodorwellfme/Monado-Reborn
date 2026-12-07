@@ -9,6 +9,7 @@
 #include "../../fast_sync.h"
 #include "../../kernel.h"
 #include "../../platform.h"
+#include "../../services/voice_subtitles.h"
 #include "../../host/utf8_path.h"  // (a GLSL override must be a regular file read through the UTF-8 wrappers)
 #include <SDL3/SDL_cpuinfo.h>
 #include <SDL3/SDL_timer.h>
@@ -2102,6 +2103,7 @@ static uint32_t tex_alloc[2][64][2];   // and its (backend) allocation size, for
 static bool ti_presented;              // texture_info's last answer
 static uint32_t ti_alloc[2];
 static int g_draw_wide_remap;          // the wide-box classification's verdict for the current draw: 1 = non-composite
+static VkImageView g_subtitle_card_view;
 static float g_wide_hud_scale, g_wide_hud_x, g_wide_hud_y; // optional scene-sample transform for edge HUD
 
 // [XCDE] GitHub #120: rgather's guest-texel gather on a non-depth texture at a fractional scale reads each guest
@@ -9996,6 +9998,10 @@ static VkDescriptorSet stage_set_ex(Prog *p, VkDescriptorSetLayout layout, uint3
             if (ti < si->ntex && pre_ii && ti < 64) { ii[n] = pre_ii[ti]; sc[0] = tex_sc[sg][ti][0]; sc[1] = tex_sc[sg][ti][1]; wh[0] = tex_wh[sg][ti][0]; wh[1] = tex_wh[sg][ti][1]; }
             else if (ti < si->ntex) { texture_info(stage, si, ti, &ii[n], sc, wh); if (ti < 64) { tex_d16[sg][ti] = ti_d16; tex_depth[sg][ti] = ti_depth; tex_presented[sg][ti] = ti_presented; tex_alloc[sg][ti][0] = ti_alloc[0]; tex_alloc[sg][ti][1] = ti_alloc[1]; } }
             else { ii[n] = (VkDescriptorImageInfo){vk_default_sampler(true), vk_dummy_view(TEXTYPE_2D), VK_IMAGE_LAYOUT_GENERAL}; sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; if (ti < 64) { tex_d16[sg][ti] = 0; tex_depth[sg][ti] = 0; tex_presented[sg][ti] = 0; } }
+            if (stage == 1 && ti == 0 && g_subtitle_card_view) {
+                ii[n].imageView = g_subtitle_card_view;
+                ii[n].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            }
             if (ti < 64) {
                 tex_sc[sg][ti][0] = sc[0]; tex_sc[sg][ti][1] = sc[1];
                 tex_wh[sg][ti][0] = wh[0]; tex_wh[sg][ti][1] = wh[1];
@@ -11267,6 +11273,76 @@ static VkCliffBatch cliff_batch_try(CmdRec *r, Prog *pr);
 // [XCDE] GitHub #121: HUD scale (runtime/ui_scale.h). XCDE_UI_SCALE=<0.5..1> overrides the setting.
 static uint64_t ui_scale_menu_feedback_frame = ~0ull;
 static uint64_t ui_scale_menu_frame = ~0ull;  // Last frame a menu sizing boundary was drawn.
+// A party roster can survive the HUD's fade. Keep portrait captions attached
+// only on frames where the native portrait atlas actually draws.
+static atomic_uint_fast64_t subtitle_portrait_frame = UINT64_MAX;
+
+static float subtitle_portrait_alpha;
+
+static uint64_t subtitle_plate_frame[3] = {UINT64_MAX, UINT64_MAX, UINT64_MAX};
+
+static float subtitle_exit_offset[3];
+static const char *subtitle_frame_text[3];
+
+const char *vk_subtitle_plate_caption(unsigned row) {
+    return row < 3 && subtitle_plate_frame[row] == renderer_present_count()
+        ? subtitle_frame_text[row] : NULL;
+}
+
+static VkImageView subtitle_card_view(const char *caption) {
+    extern const uint8_t *menu_subtitle_card_pixels(const char *caption, unsigned *index);
+    extern void renderer_upload_rgba(NvnTexture *, const void *, uint32_t, uint32_t, uint32_t);
+    static NvnTexture cards[22];
+    unsigned index;
+    const uint8_t *pixels = menu_subtitle_card_pixels(caption, &index);
+    if (!pixels) return VK_NULL_HANDLE;
+    NvnTexture *texture = &cards[index];
+    if (!texture->backend) {
+        *texture = (NvnTexture){.target = 1, .format = 0x25, .width = 344, .height = 88,
+                                .depth = 1, .levels = 1};
+        vk_tex(texture, false);
+        renderer_upload_rgba(texture, pixels, texture->width, texture->height, texture->width * 4);
+    }
+    TexBackend *backend = vk_tex(texture, false);
+    return vk_image_view(backend, VK_IMAGE_VIEW_TYPE_2D, backend->format, 0, 1, 0, 1,
+                         (VkComponentMapping){0}, VK_IMAGE_ASPECT_COLOR_BIT);
+}
+
+float vk_subtitle_portrait_opacity(void) {
+    if (g_settings.hide_hud) return 0.f;
+    extern uint64_t xcde_frame_now_ns(void);
+    extern int xcde_present_fps(void);
+    static uint64_t sampled_frame = UINT64_MAX, sampled_at, transition_start;
+    static float position, start, target;
+    const uint64_t frame = renderer_present_count();
+    if (frame == sampled_frame) return position;
+
+    const uint64_t last = atomic_load_explicit(&subtitle_portrait_frame, memory_order_relaxed);
+    const float sample = last <= frame && frame - last <= 1 ? subtitle_portrait_alpha : 0.f;
+    const uint64_t now = xcde_frame_now_ns();
+    const int fps = xcde_present_fps();
+    // Like the speech layout, interpolate between successive samples of
+    // the authored 30 Hz animation before applying the shared transform.
+    if (sampled_frame == UINT64_MAX || now < sampled_at || now - sampled_at > 250000000 ||
+        (fps > 0 && fps <= 30)) {
+        position = start = target = sample;
+        transition_start = now;
+    } else {
+        const float fraction = fminf(1.f, (float)(now - transition_start) * (30.f / 1e9f));
+        position = fmaf(fraction, target - start, start);
+        if (sample != target) {
+            start = position;
+            target = sample;
+            transition_start = now;
+        }
+    }
+    sampled_at = now;
+    sampled_frame = frame;
+    return position;
+}
+
+float vk_subtitle_hud_scale(void);
+
 static float ui_scale_factor(void) {
     if (menu_hud_preview_active()) return menu_hud_preview_scale() / 100.0f;
     static float env = -2;
@@ -11274,6 +11350,12 @@ static float ui_scale_factor(void) {
     if (env > 0) return env < UI_SCALE_MIN / 100.0f ? UI_SCALE_MIN / 100.0f : env > 1.0f ? 1.0f : env;
     return ui_scale_percent(g_settings.ui_scale) / 100.0f;
 }
+
+float vk_subtitle_hud_scale(void) {
+    return hud_scale_group_enabled(g_settings.hud_scale_disabled, HUD_SCALE_PARTY)
+        ? ui_scale_factor() : 1.f;
+}
+
 // [XCDE] GitHub #243: screen-space bounding box (guest pixels) of a single-instance 2D UI quad from vertex cbuf 3
 // and attribute 0 float positions (RG32F/RGB32F/RGBA32F). false when the draw is not a 2D cbuf-3 quad.
 static bool ui_quad_box(const __typeof__(st) *state, const CmdRec *r, bool indexed, float box[4]) {
@@ -11523,8 +11605,12 @@ static bool loading_logo_draw(const CmdRec *r, bool indexed, const ShaderInfo *f
            tex_wh[1][1][0] == w && tex_wh[1][1][1] == h;
 }
 
+extern bool party_subtitle_native_active(void);
+extern const char *party_subtitle_row(unsigned row);
+
 static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax, float *ay,
-                             HudScaleGroup *group, bool *party_spell_draw, float hit_box[4]) {
+                             HudScaleGroup *group, bool *party_spell_draw, int *subtitle_row, bool subtitle_layout, float hit_box[4]) {
+    *subtitle_row = -1;
     *party_spell_draw = false;
     static uint64_t hud_draw_serial;
     uint64_t serial = ++hud_draw_serial;
@@ -11556,6 +11642,18 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
     }
     // The projected enemy HP fill uses a small masked viewport; keep it over its actor.
     const float *vp = st.viewport[0];
+    if (vs == 0x81502cc47d5be13eull && fs == 0x2ce1fef6d2fe4bd0ull &&
+        indexed && r->x[0] == 7 && r->x[2] == 4 && r->x[6] == 1 && ntex == 3 &&
+        tex_wh[1][0][0] == 344 && tex_wh[1][0][1] == 88 &&
+        tex_wh[1][1][0] == 8 && tex_wh[1][1][1] == 8 &&
+        vp[0] >= 0.12f * fw && vp[0] <= 0.23f * fw &&
+        vp[1] >= 0.04f * fh && vp[1] <= 0.56f * fh &&
+        vp[2] == 344 && vp[3] == 88 && subtitle_layout) {
+        *subtitle_row = (int)roundf((vp[1] - 79.f) / 116.f);
+        *ax = *ay = 0;
+        *group = HUD_SCALE_PARTY;
+        return true;
+    }
     if (vs == 0x81502cc47d5be13eull && fs == 0x22d2d0ca8e135fe4ull && ntex == 2 &&
         world_hp_fill(r, indexed, tex_wh[1][0][0], tex_wh[1][0][1],
                       tex_wh[1][1][0], tex_wh[1][1][1])) {
@@ -11668,6 +11766,22 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
     static uint64_t enemy_plate_frame = UINT64_MAX;
     static float enemy_plate[4];
     const unsigned sprite_w = tex_wh[1][0][0], sprite_h = tex_wh[1][0][1];
+    const bool subtitle_font_atlas = (sprite_w == 2052 && sprite_h == 2144) ||
+        (sprite_w == 1444 && sprite_h == 1520) ||
+        ((sprite_w == 1916 || sprite_w == 1948) && sprite_h == 1984);
+    // Native caption panes use the notification asset, but the plate and
+    // both glyph passes follow the portrait HUD's upper-left transform.
+    if (have_box && box[0] >= 0.15f * fw && box[0] <= 0.24f * fw &&
+        box[2] <= 0.46f * fw && box[1] >= 0.10f * fh && box[3] <= 0.58f * fh &&
+        ((sprite && sprite_w == 344 && sprite_h == 88) ||
+         (layout_text && glyph_text && subtitle_font_atlas)) &&
+        subtitle_layout) {
+        *subtitle_row = (int)roundf((box[1] - 90.f) / 116.f);
+        *ax = *ay = 0;
+        *group = HUD_SCALE_PARTY;
+        return true;
+    }
+
     // The loot window is a nine-slice panel around the centre of the field HUD.
     static uint64_t items_frame = UINT64_MAX;
     bool items_bounds = have_box && box[0] >= 0.34f * fw && box[2] <= 0.66f * fw &&
@@ -12392,13 +12506,24 @@ static bool ui_scale_element(CmdRec *r, bool indexed, ShaderInfo *fi, float *ax,
         uint64_t addr = highlight && highlight->format == 0x4d ? highlight->addr : 0;
         bool world_spell = addr == 0x728941c000ull || addr == 0x728941e000ull ||
                            addr == 0x7289420000ull || addr == 0x7289425000ull;
-        bool party_spell = addr == 0x7289246000ull || addr == 0x728924f000ull ||
-                           addr == 0x7289258000ull || addr == 0x728925a000ull || addr == 0x728925c000ull;
+        // The animated party target frame reuses the 184x80 Layout sprite
+        // from the middle of the screen through to the portrait column.
+        // Match the asset shape even when the guest texture allocation moves.
+        bool party_spell = addr && ((tw == 184 && th == 80) ||
+                           addr == 0x7289246000ull || addr == 0x728924f000ull ||
+                           addr == 0x7289258000ull || addr == 0x728925a000ull || addr == 0x728925c000ull);
         if (world_spell || party_spell) {
             bool follows_bar = overhead_bar_frame == frame &&
                 fabsf(cx - overhead_bar_x) <= 150 && fabsf(cy - overhead_bar_y) <= 64;
-            *ax = party_spell ? 0 : follows_bar ? overhead_bar_x : cx;
-            *ay = party_spell ? 0 : follows_bar ? overhead_bar_y : cy;
+            if (party_spell) {
+                const float party_edge = 0.10f * fw;
+                const float t = fminf(1.f, fmaxf(0.f, (cx - party_edge) / (0.5f * fw - party_edge)));
+                *ax = cx * t;
+                *ay = cy * t;
+            } else {
+                *ax = follows_bar ? overhead_bar_x : cx;
+                *ay = follows_bar ? overhead_bar_y : cy;
+            }
             *group = HUD_SCALE_SPELL_TARGET;
             *party_spell_draw = party_spell;
             return true;
@@ -13343,6 +13468,7 @@ static void ui_inventory_draw(const CmdRec *r, const Prog *pr, bool indexed, Tex
 }
 
 static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
+    g_subtitle_card_view = VK_NULL_HANDLE;
     cliff_batch_pending.draws = 1;  // [XCDE] T-CLIFF-BATCH
     mdi_batch_pending.draws = 1;
     if (prof) prof_tp_ = SDL_GetTicksNS();
@@ -14313,9 +14439,40 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
     float ui_s_ax = 0, ui_s_ay = 0;  // (this draw's anchor, guest pixels)
     static int ui_stretch = -1;
     if (__builtin_expect(ui_stretch < 0, 0)) ui_stretch = getenv("XCDE_UI_STRETCH") != NULL;
-    bool ui_classify = !ui_stretch && (fabsf(pass_sx - pass_sy) > 0.01f * pass_sy || ui_s != 1.0f || g_settings.hide_hud || preview) &&
-                       st.rt.ncolor && renderer_texture_presented(st.rt.color[0]);
     const uint64_t ui_frame = renderer_present_count();
+    const bool presented = st.rt.ncolor && renderer_texture_presented(st.rt.color[0]);
+    static uint64_t subtitle_layout_frame = UINT64_MAX;
+    if (presented && party_subtitle_native_active()) subtitle_layout_frame = ui_frame;
+    // The guest can clear its last caption while this frame's draws are still
+    // queued. Keep classifying those draws at the same scale until drained.
+    const bool live_subtitles = presented && subtitle_layout_frame <= ui_frame &&
+        ui_frame - subtitle_layout_frame <= 2;
+    static int subtitle_portrait_enabled = -1;
+    if (subtitle_portrait_enabled < 0)
+        subtitle_portrait_enabled = voice_subtitles_available();
+    if (presented && subtitle_portrait_enabled &&
+        st.program->stages[0].code_hash == 0x4fc8fb32ce0e7f7eull &&
+        st.program->stages[1].code_hash == 0xe306e8d82c797fe4ull && pr->fi->ntex == 2) {
+        const NvnTexture *texture = shader_texture_object(1, &pr->fi->tex[0]);
+        const float *vp = st.viewport[0];
+        if (texture && texture->width == 408 && texture->height == 2280 &&
+            vp[0] >= 0.f && vp[0] <= 24.f && vp[1] >= 22.f && vp[1] <= 465.f &&
+            vp[2] == 120.f && vp[3] == 96.f && !g_settings.hide_hud) {
+            const uint64_t cb = st.ubuf[1][0].addr;
+            const float *color = (const float *)(uintptr_t)cb;
+            // Layout's portrait tint alpha falls almost to zero on the
+            // last HUD fade frame, before the game stops issuing the draw.
+            const float alpha = cb && st.ubuf[1][0].size >= 20 * sizeof(float)
+                ? fminf(1.f, fmaxf(0.f, color[19])) : 1.f;
+            const bool sampled = atomic_load_explicit(&subtitle_portrait_frame, memory_order_relaxed) == ui_frame;
+            subtitle_portrait_alpha = sampled ? fmaxf(subtitle_portrait_alpha, alpha) : alpha;
+            atomic_store_explicit(&subtitle_portrait_frame, ui_frame, memory_order_relaxed);
+        }
+    }
+
+    bool ui_classify = !ui_stretch && presented &&
+        (fabsf(pass_sx - pass_sy) > 0.01f * pass_sy || ui_s != 1.0f ||
+         g_settings.hide_hud || preview || live_subtitles);
     // The battle timing flare draws into the scene before the Layout HUD.
     // The timing streak follows its 32 px disk. Standalone 64 px scene
     // overlays also use this program and must keep the scene viewport.
@@ -14364,6 +14521,36 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
                 LOG("[ui-scale] frame %llu: title screen boundary\n", (unsigned long long)ui_frame);
             ui_scale_menu_frame = ui_frame;
             if (tile->width == 600) title_prompt_frame = ui_frame;
+        }
+    }
+
+    int native_plate_row = -1;
+    if (live_subtitles) {
+        const uint64_t vs = st.program->stages[0].code_hash, fs = st.program->stages[1].code_hash;
+        const bool backdrop = vs == 0x81502cc47d5be13eull && fs == 0x2ce1fef6d2fe4bd0ull && pr->fi->ntex == 3;
+        const bool plate = vs == 0x667acba11fccef3full && fs == 0x2f27feadc02db328ull && pr->fi->ntex == 1;
+        if (backdrop || plate) {
+            const NvnTexture *texture = shader_texture_object(1, &pr->fi->tex[0]);
+            float box[4];
+            if (texture && texture->width == 344 && texture->height == 88 &&
+                (backdrop || ui_draw_quad_box(r, indexed, box))) {
+                const float x = backdrop ? st.viewport[0][0] : box[0];
+                const float y = backdrop ? st.viewport[0][1] : box[1];
+
+                const float primary_y = backdrop ? 79.f : 80.f;
+                const float row = roundf((y - primary_y) / 116.f);
+                if (x >= 205.f && x <= 218.f && row >= 0.f && row < VOICE_SUBTITLE_PARTY_ROWS) {
+                    const float row_y = y - (primary_y + 116.f * row);
+                    if (fabsf(row_y - VOICE_SUBTITLE_SECOND_PANE_Y) <= 1.5f) return;
+                    if (fabsf(row_y) <= 1.5f) {
+                        // Match the primary sprite throughout the authored
+                        // rightward exit, then mirror that travel for the left HUD.
+                        if (backdrop) return;
+                        native_plate_row = (int)row;
+                        subtitle_exit_offset[native_plate_row] = -2.f * fmaxf(0.f, x - 206.f);
+                    }
+                }
+            }
         }
     }
 
@@ -14592,16 +14779,37 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
                   (prompt_fs == 0x01d12398c94b9eefull || prompt_fs == 0x8cb487e7c14cf9bbull)));
             if (edge_hud && (loading_logo || title_prompt)) hud_shift_x = box_ox;
             // [XCDE] #121: the HUD only - menus are whole-screen layouts and stay as the game draws them
-            if (!loading_logo && (ui_s != 1.0f || g_settings.hide_hud || preview || edge_hud) && !ui_menu) {
+            if (!loading_logo && ((ui_s != 1.0f || g_settings.hide_hud || preview || edge_hud || live_subtitles) && (!ui_menu || live_subtitles))) {
                 bool party_spell_draw;
+                int subtitle_row;
                 bool hud_draw = ui_scale_element(r, indexed, pr->fi, &ui_s_ax, &ui_s_ay, &preview_group,
-                                                 &party_spell_draw, preview ? preview_box : NULL);
+                                                 &party_spell_draw, &subtitle_row, live_subtitles, preview ? preview_box : NULL);
+                if (native_plate_row >= 0) {
+                    subtitle_row = native_plate_row;
+                    ui_s_ax = ui_s_ay = 0.f;
+                    preview_group = HUD_SCALE_PARTY;
+                    hud_draw = true;
+                }
+                const bool subtitle_draw = subtitle_row >= 0;
+                if (ui_menu && !subtitle_draw) hud_draw = false;
                 if (!hud_draw) preview_box[2] = preview_box[0];
-                if (!preview && g_settings.hide_hud && hud_draw) return;
+                if (!preview && g_settings.hide_hud && hud_draw && !subtitle_draw) return;
                 if (hud_draw) {
                     HudScaleGroup edge_group = hud_edge_group(preview_group, party_spell_draw);
                     hud_shift_x = hud_edge_offset(edge_hud, edge_group, box_ox, ui_s_ax,
                                                   (float)st.rt.color[0]->width);
+                }
+                if (subtitle_draw) {
+                    if (native_plate_row >= 0) {
+                        subtitle_plate_frame[subtitle_row] = ui_frame;
+                        subtitle_frame_text[subtitle_row] = party_subtitle_row(subtitle_row);
+                        if (!subtitle_frame_text[subtitle_row]) return;
+                        g_subtitle_card_view = subtitle_card_view(subtitle_frame_text[subtitle_row]);
+                    }
+                    if ((unsigned)subtitle_row < 3 && subtitle_plate_frame[subtitle_row] == ui_frame)
+                        hud_shift_x += subtitle_exit_offset[subtitle_row] * vk_subtitle_hud_scale() * box_u;
+                    const float attached = 224.f * vk_subtitle_hud_scale();
+                    hud_shift_x += (6.f - attached) * (1.f - vk_subtitle_portrait_opacity()) * box_u;
                 }
                 uint32_t disabled = preview ? menu_hud_preview_disabled() : g_settings.hud_scale_disabled;
                 ui_s_draw = hud_draw && ui_s != 1.0f && hud_scale_group_enabled(disabled, preview_group);
@@ -15105,7 +15313,7 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
     float rs0[4] = {vp_sx, vp_sy, vp_ox, vp_oy};
     uint64_t prof_t1_ = prof ? SDL_GetTicksNS() : 0;
     VkDescriptorSet fset;
-    bool dynamic_hdr_settings = pr->fs_code_hash == 0xa7e0523761a10e91ull ||
+    bool dynamic_hdr_settings = g_subtitle_card_view || pr->fs_code_hash == 0xa7e0523761a10e91ull ||
                                 pr->fs_code_hash == 0x67f9fe4b5f734db1ull;
     if (!pr->hdr_lut && !dynamic_hdr_settings && ss_on && lfs_cache[ds_slot].pr == pr && lfs_cache[ds_slot].gen == g_stage_desc_gen[1] && !need_pre_fii && !ui_s_draw &&
         !g_draw_wide_remap && !g_hr.on && !draw_feedback_mask && !nfeedback && !pr->fi->uses_gmem_store &&

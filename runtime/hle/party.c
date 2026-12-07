@@ -17,6 +17,11 @@
 #include "../host/utf8_path.h"  // [XCDE] T278: UTF-8 paths through the wide APIs
 #include "../platform.h"
 #include "../settings.h"
+#include "../hle.h"
+#include "../services/voice_subtitles.h"
+#ifdef XCDE_GFX
+#include <SDL3/SDL_stdinc.h>
+#endif
 #include "footstep_repeat.h"
 #include "event_scroll.h"
 #include <stdatomic.h>
@@ -1311,6 +1316,409 @@ static void ent_scan(Cpu *c, uint64_t frame) {
     LOG("[ents] f%llu: %d objects\n", (unsigned long long)frame, shown);
 }
 
+#ifdef XCDE_GFX
+static uint64_t party_subtitle_roster(Cpu *c) {
+    uint64_t packed = 0;
+    Found found;
+    found_get(&found);
+    uint64_t field = found_one(&found, K_FIELD);
+    if (field && found_one(&found, K_HUD) && player_in_control(found_one(&found, K_PLAYER))) {
+        uint64_t list = call_guest(c, PARTY_LIST_FN, field + 0x20, 0);
+        if (list) {
+            uint64_t count = LD64(list + 0x18);
+            if (count <= 16) {
+                for (unsigned i = 0; i < count && i < 3; ++i) {
+                    uint16_t id = *(const uint16_t *)(uintptr_t)(list + 2 * i);
+                    packed |= (uint64_t)id << (16 * i);
+                }
+            }
+        }
+    }
+    return packed;
+}
+
+// The notification resource owns the factory, while each factory call creates
+// an independent mnu003 layout. Each portrait owns a plate and an optional
+// second copy of the one-line achievement widget.
+typedef struct {
+    uint64_t wrapper, layout, anchor, body, buffer;
+    _Atomic(const char *) displayed;
+    bool closing;
+    uint64_t closing_frame;
+    _Atomic(const char *) retired;
+} SubtitlePane;
+
+static SubtitlePane subtitle_panes[3][2];
+static uint64_t subtitle_notice_owner;
+static _Atomic unsigned subtitle_native_rows;
+static uint64_t subtitle_notice_factory;
+static uint64_t subtitle_notice_context;
+static uint64_t subtitle_game_layout;
+
+
+static uint64_t subtitle_native_call(Cpu *cpu, uint64_t function, uint64_t a, uint64_t b, uint64_t d) {
+    cpu->x[0] = a;
+    cpu->x[1] = b;
+    cpu->x[2] = d;
+    guest_call(cpu, function);
+    return cpu->x[0];
+}
+
+static void subtitle_release_layout(Cpu *cpu, uint64_t layout) {
+    // Same strong reference returned by the factory and released by the
+    // notification owner at 700034cd88.
+    uint32_t refs = LD32(layout + 0x18);
+    if (!refs) return;
+    ST32(layout + 0x18, refs - 1);
+    if (refs == 1) {
+        uint64_t drop = LD64(LD64(layout) + 8);
+        subtitle_native_call(cpu, drop, layout, 0, 0);
+    }
+}
+
+static void subtitle_release(Cpu *game) {
+    Cpu cpu = *game;
+    cpu.sp = (cpu.sp - 0x400) & ~15ull;
+    for (unsigned i = 0; i < 6; ++i) {
+        SubtitlePane *pane = &subtitle_panes[i / 2][i % 2];
+        atomic_store(&pane->displayed, NULL);
+        pane->closing = false;
+        atomic_store(&pane->retired, NULL);
+        if (!pane->layout) continue;
+        subtitle_native_call(&cpu, 0x70001b4450ull, pane->wrapper + 0x10, 0, 0);
+        subtitle_native_call(&cpu, 0x7000230140ull, pane->wrapper, 0, 0);
+        subtitle_release_layout(&cpu, pane->layout);
+        pane->layout = pane->anchor = pane->body = 0;
+    }
+    atomic_store(&subtitle_native_rows, 0);
+    subtitle_notice_owner = subtitle_notice_factory = subtitle_notice_context = subtitle_game_layout = 0;
+}
+
+static void subtitle_notice_loaded(Cpu *cpu) {
+    uint64_t owner = cpu->x[0];
+    dispatch_lookup(0x700034cfb0ull)(cpu);
+    if (!voice_subtitles_available()) return;
+    uint64_t context = LD64(owner + 0x480);
+    uint64_t factory = LD64(owner + 0x28);
+    uint64_t layout = context ? LD64(context + 0x10) : 0;
+    if (!layout || !factory) return;
+    if (subtitle_notice_context == context && subtitle_game_layout == layout) return;
+    if (subtitle_notice_owner) subtitle_release(cpu);
+    subtitle_notice_owner = owner;
+    subtitle_notice_factory = factory;
+    subtitle_notice_context = context;
+    subtitle_game_layout = layout;
+}
+
+static void subtitle_notice_destroy(Cpu *cpu, uint64_t original) {
+    if (cpu->x[0] == subtitle_notice_owner) subtitle_release(cpu);
+    dispatch_lookup(original)(cpu);
+}
+
+static void subtitle_notice_destructor(Cpu *cpu) { subtitle_notice_destroy(cpu, 0x700034cd60ull); }
+static void subtitle_notice_delete(Cpu *cpu) { subtitle_notice_destroy(cpu, 0x700034ced0ull); }
+
+__attribute__((constructor)) static void register_subtitle_notice(void) {
+    hle_override(0x700034cfb0ull, subtitle_notice_loaded, "subtitle_notice_loaded");
+    hle_override(0x700034cd60ull, subtitle_notice_destructor, "subtitle_notice_destructor");
+    hle_override(0x700034ced0ull, subtitle_notice_delete, "subtitle_notice_delete");
+}
+
+RT_ON_RESET(native_subtitle_reset) {
+    atomic_store(&subtitle_native_rows, 0);
+    subtitle_notice_owner = subtitle_notice_factory = subtitle_notice_context = subtitle_game_layout = 0;
+    for (unsigned i = 0; i < 6; ++i) {
+        SubtitlePane *pane = &subtitle_panes[i / 2][i % 2];
+        pane->wrapper = pane->layout = pane->anchor = pane->body = pane->buffer = 0;
+        atomic_store(&pane->displayed, NULL);
+        pane->closing = false;
+        atomic_store(&pane->retired, NULL);
+    }
+}
+
+static bool subtitle_pane_create(Cpu *cpu, SubtitlePane *pane) {
+    if (!pane->wrapper) {
+        pane->wrapper = (uintptr_t)hle_alloc(0x3b0);
+        pane->buffer = (uintptr_t)hle_alloc(2048);
+    }
+
+    // x8 points to the factory's out parameter. The returned layout is
+    // reference-counted and already registered with the native renderer.
+    cpu->x[8] = pane->buffer;
+    ST64(pane->buffer, 0);
+    subtitle_native_call(cpu, 0x70001b7a30ull, subtitle_notice_factory, 0, 0);
+    uint64_t layout = LD64(pane->buffer);
+    if (!layout) return false;
+    if (layout == subtitle_game_layout) {
+        subtitle_release_layout(cpu, layout);
+        return false;
+    }
+
+    memset((void *)(uintptr_t)pane->wrapper, 0, 0x3b0);
+    subtitle_native_call(cpu, 0x700022fdb0ull, pane->wrapper, layout, LD64(subtitle_notice_context + 8));
+    subtitle_native_call(cpu, 0x7000231720ull, pane->wrapper, 0, 0);
+    subtitle_native_call(cpu, 0x70001b3b20ull, pane->wrapper + 0x20, 1, 0);
+
+    const uint64_t native = subtitle_native_call(cpu, 0x7000579860ull, layout, 0, 0);
+    memcpy((void *)(uintptr_t)pane->buffer, "up_mc", sizeof "up_mc");
+    pane->anchor = subtitle_native_call(cpu, 0x700057aeb0ull, native, pane->buffer, 0);
+    const uint32_t group = LD32(pane->wrapper + 0x18);
+    const uint64_t body = subtitle_native_call(cpu, 0x700057a830ull, native, group, 0x70009b6f17ull);
+    pane->body = body ? LD64(body + 0x38) : 0;
+    if (!pane->anchor || !pane->body) {
+        subtitle_native_call(cpu, 0x7000230140ull, pane->wrapper, 0, 0);
+        subtitle_release_layout(cpu, layout);
+        return false;
+    }
+    subtitle_native_call(cpu, 0x70001b44a0ull, pane->wrapper + 0x10,
+                         0x70009b7219ull, 0); // up_mc/rect_text_Category_mc
+    pane->layout = layout;
+    return true;
+}
+
+static const char *subtitle_party_name(unsigned id) {
+    // BTL_pclist_ms. Several story slots share a character name.
+    static const char *const names[] = {
+        "", "Shulk", "Reyn", "Fiora", "Dunban", "Sharla", "Riki", "Melia",
+        "Fiora", "Dickson", "Mumkhar", "Alvis", "Dunban", "Dunban", "Kino", "Nene",
+        "Wunwun", "Tutu", "DryDry", "Fofora", "Faifa", "Hekasa", "Setset", "Tei-Tei",
+        "Nonona", "Dekadeka", "Evelen", "Tentoo"
+    };
+    return id < sizeof(names) / sizeof(*names) ? names[id] : "";
+}
+
+extern unsigned subtitle_glyph_advance(uint32_t code);
+
+static bool subtitle_east_asian(uint32_t code) {
+    return (code >= 0x3000 && code <= 0x9fff) ||
+           (code >= 0xff00 && code <= 0xffef);
+}
+
+static bool subtitle_closing_punctuation(uint32_t code) {
+    return code == 0x3001 || code == 0x3002 || code == 0x300d || code == 0x300f ||
+           code == 0xff01 || code == 0xff09 || code == 0xff0c || code == 0xff1a || code == 0xff1f;
+}
+
+static float subtitle_wrap(char *text, size_t capacity, char **second) {
+    // At native size the notification's text area fits about 450 font units beside the round portrait.
+    const unsigned limit = 450;
+    unsigned width = 0;
+    for (const char *p = text; *p;)
+        width += subtitle_glyph_advance(SDL_StepUTF8(&p, NULL));
+    *second = NULL;
+    if (width <= limit) return 1.f;
+
+    unsigned left = 0, longest = width, punctuation_width = width;
+    char *split = NULL, *punctuation_split = NULL;
+    uint32_t previous = 0;
+    for (const char *p = text; *p;) {
+        const char *start = p;
+        const uint32_t code = SDL_StepUTF8(&p, NULL);
+        const unsigned advance = subtitle_glyph_advance(code);
+        const bool space = code == ' ' && *p;
+        const bool east_asian_break = subtitle_east_asian(previous) && subtitle_east_asian(code) &&
+            !subtitle_closing_punctuation(code) && previous != 0x300c && previous != 0x300e && previous != 0xff08;
+        if (start != text && (space || east_asian_break)) {
+            const unsigned right = width - left - (space ? advance : 0);
+            const unsigned candidate = left > right ? left : right;
+            if (east_asian_break && subtitle_closing_punctuation(previous) && candidate < punctuation_width) {
+                punctuation_width = candidate;
+                punctuation_split = (char *)start;
+            }
+            if (candidate < longest) {
+                longest = candidate;
+                split = (char *)start;
+            }
+        }
+        left += advance;
+        previous = code;
+    }
+    if (punctuation_split && punctuation_width <= limit && punctuation_width <= longest + longest / 10) {
+        split = punctuation_split;
+        longest = punctuation_width;
+    }
+    if (split) {
+        if (*split != ' ') {
+            if (strlen(text) + 1 >= capacity) return (float)limit / width;
+            memmove(split + 1, split, strlen(split) + 1);
+        }
+        *split = '\0';
+        *second = split + 1;
+    }
+    return longest > limit ? (float)limit / longest : 1.f;
+}
+
+static void subtitle_copy_text(const char *caption, char *text, size_t capacity) {
+    snprintf(text, capacity, "%s", caption);
+    // Square brackets are layout markup. Show caption cues as text.
+    for (char *p = text; *p; ++p) {
+        if (*p == '[') *p = '(';
+        if (*p == ']') *p = ')';
+    }
+}
+
+float party_subtitle_format(const char *caption, char *text, size_t capacity) {
+    subtitle_copy_text(caption, text, capacity);
+    char *second;
+    const float scale = subtitle_wrap(text, capacity, &second);
+    if (second) second[-1] = '\n';
+    return scale;
+}
+
+static void subtitle_pane_xy(Cpu *cpu, uint64_t function, uint64_t pane, float x, float y) {
+    memcpy(&cpu->v[0], &x, sizeof x);
+    memcpy(&cpu->v[1], &y, sizeof y);
+    subtitle_native_call(cpu, function, pane, 0, 0);
+}
+
+static void subtitle_draw_line(Cpu *cpu, SubtitlePane *pane, uint64_t text,
+                               float scale, float x, float y, float body_x, float body_y) {
+    subtitle_native_call(cpu, 0x70001b3b90ull, pane->wrapper + 0x20, 0x70009afd47ull, 0); // wait
+    subtitle_native_call(cpu, 0x70001b4570ull, pane->wrapper + 0x10,
+                         0x70009b6f17ull, text); // achievement body pane
+    subtitle_pane_xy(cpu, 0x700074e7b0ull, pane->body, scale, scale);
+    subtitle_pane_xy(cpu, 0x700074e6a0ull, pane->body, body_x, body_y);
+    subtitle_pane_xy(cpu, 0x700074e6a0ull, pane->anchor, x, y);
+    subtitle_native_call(cpu, 0x70001b4450ull, pane->wrapper + 0x10, 1, 0);
+}
+
+static _Atomic(uint64_t) subtitle_roster;
+
+int party_subtitle_speaker_slot(const char *caption) {
+    const uint64_t roster = atomic_load(&subtitle_roster);
+    for (unsigned slot = 0; slot < VOICE_SUBTITLE_PARTY_ROWS; ++slot) {
+        const char *name = subtitle_party_name((roster >> (16 * slot)) & 0xffffu);
+        const size_t len = strlen(name);
+        if (len && !SDL_strncasecmp(caption, name, len) && !strncmp(caption + len, ": ", 2))
+            return (int)slot;
+    }
+    return -1;
+}
+
+static void subtitle_native_tick(Cpu *game, uint64_t roster, uint64_t frame) {
+    atomic_store(&subtitle_roster, roster);
+    if (!subtitle_notice_owner) return;
+    const char *captions[VOICE_SUBTITLE_ROWS];
+    float opacity[VOICE_SUBTITLE_ROWS];
+    const int count = roster ? voice_subtitles_active(captions, opacity) : 0;
+    Cpu cpu = *game;
+    cpu.sp = (cpu.sp - 0x400) & ~15ull;
+    bool claimed[VOICE_SUBTITLE_ROWS] = {false};
+    unsigned native_rows = 0;
+    for (unsigned slot = 0; slot < VOICE_SUBTITLE_PARTY_ROWS; ++slot) {
+        SubtitlePane *pane = &subtitle_panes[slot][0];
+        SubtitlePane *lower = &subtitle_panes[slot][1];
+        const char *name = subtitle_party_name((roster >> (16 * slot)) & 0xffffu);
+        const size_t len = strlen(name);
+        if (len) native_rows |= 1u << slot;
+        const char *active = NULL;
+        float alpha = 0.f;
+        for (int i = 0; len && i < count; ++i) {
+            if (!claimed[i] && (captions[i] != atomic_load(&pane->retired) || opacity[i] >= 1.f) &&
+                SDL_strncasecmp(captions[i], name, len) == 0 &&
+                !strncmp(captions[i] + len, ": ", 2)) {
+                claimed[i] = true;
+                active = captions[i];
+                alpha = opacity[i];
+                break;
+            }
+        }
+        const char *displayed = atomic_load(&pane->displayed);
+        if (active == displayed && (!active || alpha >= 1.f)) continue;
+        if (displayed && (!active || active == displayed) && party_subtitle_speaker_slot(displayed) == (int)slot) {
+            if (!pane->closing) {
+                // Same "out" animation as the base notification timeout.
+                subtitle_native_call(&cpu, 0x70001b3b90ull, pane->wrapper + 0x20, 0x70009b18a8ull, 0);
+                if (lower->layout)
+                    subtitle_native_call(&cpu, 0x70001b3b90ull, lower->wrapper + 0x20, 0x70009b18a8ull, 0);
+                pane->closing_frame = frame;
+                pane->closing = true;
+                continue;
+            }
+
+            // The native animation updater clears the closing clip when done.
+            subtitle_native_call(&cpu, 0x70001b39a0ull, pane->wrapper + 0x20, 0, 0);
+            if (lower->layout)
+                subtitle_native_call(&cpu, 0x70001b39a0ull, lower->wrapper + 0x20, 0, 0);
+            if (LD32(pane->wrapper + 0x44) != UINT32_MAX && frame - pane->closing_frame < 90)
+                continue;
+            atomic_store(&pane->retired, displayed);
+            active = NULL;
+        }
+        if (active && (pane->layout || subtitle_pane_create(&cpu, pane))) {
+            char *text = (char *)(uintptr_t)pane->buffer;
+            subtitle_copy_text(active + len + 2, text, 2048);
+            char *second;
+            const float scale = subtitle_wrap(text, 2048, &second);
+            const bool wrapped = second && (lower->layout || subtitle_pane_create(&cpu, lower));
+            if (!second || wrapped) {
+                const float y = -246.f + 116.f * slot;
+                const float anchor_x = -730.f;
+                const float center_adjust = wrapped ? 5.f * (scale - 0.6f) : 0.f;
+                subtitle_draw_line(&cpu, pane, pane->buffer, scale, anchor_x, y, 0.f,
+                                   wrapped ? -24.f - center_adjust : -10.f);
+                if (wrapped) {
+                    // Tag the second plate vertically so the renderer can
+                    // discard it without changing either text box's width.
+                    subtitle_draw_line(&cpu, lower, (uintptr_t)second, scale,
+                                       anchor_x, y + VOICE_SUBTITLE_SECOND_PANE_Y, 0.f,
+                                       5.f - center_adjust - VOICE_SUBTITLE_SECOND_PANE_Y / (0.660f * scale));
+                    // Use the wider row's native fit bounds for both strings.
+                    // The guest derives its draw scale from these horizontal
+                    // bounds at 0x700075ed78 and 0x700075ee5c.
+                    const uint16_t left = LD16(pane->body + 0x2d2);
+                    const uint16_t right = LD16(pane->body + 0x2d6);
+                    const uint16_t lower_left = LD16(lower->body + 0x2d2);
+                    const uint16_t lower_right = LD16(lower->body + 0x2d6);
+                    const bool upper_wider = right >= lower_right;
+                    ST16(pane->body + 0x2d2, upper_wider ? left : lower_left);
+                    ST16(lower->body + 0x2d2, upper_wider ? left : lower_left);
+                    // The native renderer fits this width into the card. Use
+                    // a slightly smaller fit width to enlarge both rows together.
+                    const unsigned fit_right = ((upper_wider ? right : lower_right) * 100u + 52u) / 104u;
+                    ST16(pane->body + 0x2d6, fit_right);
+                    ST16(lower->body + 0x2d6, fit_right);
+                } else if (lower->layout) {
+                    subtitle_native_call(&cpu, 0x70001b4450ull, lower->wrapper + 0x10, 0, 0);
+                }
+                pane->closing = false;
+                atomic_store(&pane->retired, NULL);
+                atomic_store(&pane->displayed, active);
+                continue;
+            }
+        }
+        if (active) native_rows &= ~(1u << slot);
+        if (pane->layout) subtitle_native_call(&cpu, 0x70001b4450ull, pane->wrapper + 0x10, 0, 0);
+        if (lower->layout) subtitle_native_call(&cpu, 0x70001b4450ull, lower->wrapper + 0x10, 0, 0);
+        atomic_store(&pane->displayed, NULL);
+        pane->closing = false;
+    }
+    atomic_store(&subtitle_native_rows, native_rows);
+}
+
+bool party_subtitle_native_managed(const char *caption) {
+    const int slot = party_subtitle_speaker_slot(caption);
+    return slot >= 0 && (atomic_load(&subtitle_native_rows) & (1u << slot));
+}
+
+bool party_subtitle_native_active(void) {
+    for (unsigned slot = 0; slot < VOICE_SUBTITLE_PARTY_ROWS; ++slot)
+        if (atomic_load(&subtitle_panes[slot][0].displayed)) return true;
+    return false;
+}
+
+const char *party_subtitle_row(unsigned row) {
+    return row < VOICE_SUBTITLE_PARTY_ROWS ? atomic_load(&subtitle_panes[row][0].displayed) : NULL;
+}
+
+bool party_subtitle_retired(const char *caption) {
+    for (unsigned slot = 0; slot < VOICE_SUBTITLE_PARTY_ROWS; ++slot)
+        if (atomic_load(&subtitle_panes[slot][0].retired) == caption) return true;
+    return false;
+}
+
+#endif
+
 void party_game_tick(Cpu *c, uint64_t frame) {
     camera_follow_jump(c, frame);
     ent_scan(c, frame);
@@ -1318,6 +1726,8 @@ void party_game_tick(Cpu *c, uint64_t frame) {
     debug_tour(c, frame);
     run_speed_leader(c);
     extern bool g_party_switch;
+    static int subtitles = -1;
+    if (subtitles < 0) subtitles = voice_subtitles_available();
     static uint64_t at[16];
     static int nat = -1;
     if (nat < 0) {
@@ -1329,7 +1739,7 @@ void party_game_tick(Cpu *c, uint64_t frame) {
     }
 #ifdef _WIN32
     static bool scanner;
-    if (!scanner && (g_party_switch || nat || g_art_used || g_cam_used || g_warp_used || run_scale() > 1.0f ||
+    if (!scanner && (g_party_switch || subtitles || nat || g_art_used || g_cam_used || g_warp_used || run_scale() > 1.0f ||
                      xcde_dpad_action_is_party_switch(g_settings.dpad_left_action) ||
                      xcde_dpad_action_is_party_switch(g_settings.dpad_right_action))) {  // (only with an option on: no thread, no scans otherwise)
         scanner = true;
@@ -1338,7 +1748,7 @@ void party_game_tick(Cpu *c, uint64_t frame) {
     }
 #else
     static bool scanner;
-    if (!scanner && (g_party_switch || nat || g_art_used || g_cam_used || g_warp_used || run_scale() > 1.0f ||
+    if (!scanner && (g_party_switch || subtitles || nat || g_art_used || g_cam_used || g_warp_used || run_scale() > 1.0f ||
                      xcde_dpad_action_is_party_switch(g_settings.dpad_left_action) ||
                      xcde_dpad_action_is_party_switch(g_settings.dpad_right_action))) {
         scanner = true;
@@ -1346,6 +1756,13 @@ void party_game_tick(Cpu *c, uint64_t frame) {
         if (!pthread_create(&t, NULL, party_scanner, NULL)) pthread_detach(t);
     }
 #endif
+    static uint64_t subtitle_frame = UINT64_MAX;
+    if (subtitles && subtitle_frame != frame) {
+        subtitle_frame = frame;
+#ifdef XCDE_GFX
+        subtitle_native_tick(c, party_subtitle_roster(c), frame);
+#endif
+    }
     for (int i = 0; i < nat; i++) if (at[i] == frame) { at[i] = 0; g_switch_req = 1; }
     static int probe = -1;  // (tests: XCDE_PARTY_PROBE=<n>: the deployed members' positions every n frames)
     if (probe < 0) probe = getenv("XCDE_PARTY_PROBE") ? atoi(getenv("XCDE_PARTY_PROBE")) : 0;
