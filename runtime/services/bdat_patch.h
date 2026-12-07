@@ -7,12 +7,15 @@
 //
 //   { "_comment": "keys starting with _ are ignored",
 //     "BTL_enelist": { "1234": { "lv": 50, "hp": 9000 },     <- table, row ID (as the game numbers rows), columns
-//                      "1235": { "resist": [10, null, 30] } } } <- array column: null keeps that element
+//                      "1235": { "resist": [10, null, 30] },  <- array column: null keeps that element
+//                      "3551": { "_from": 1234, "lv": 70 } }, <- a new row (right after the last one), copying 1234
+//     "BTL_enelist_ms": { "12": { "name": "Lord Text" } } }   <- text
 //
 // Table and column names are case-sensitive, as the game spells them; "name#2" picks the second column of a repeated
-// name (bdat_common JNL_PCrelatelist has two on_pain6). Numbers only for now (u8/u16/u32/s8/s16/s32 checked against the column's range, f32); text columns are refused,
-// since changing a string means rebuilding the table's string block. Mods apply in load order on top of whatever
-// file won the romfs/ overlay; when two mods set the same cell, the later one wins and the log says so.
+// name (bdat_common JNL_PCrelatelist has two on_pain6). Numbers are checked against the column's type (u8/u16/u32/
+// s8/s16/s32 range, f32). Text values and new rows rebuild the table (xbdat_rebuild): the file grows, nothing is
+// removed. Mods apply in load order on top of whatever file won the romfs/ overlay; when two mods set the same cell,
+// the later one wins and the log says so.
 //
 // Header-only and C / C++ compatible: the runtime applies patches, and the launcher's / F1 menu's conflict indicator
 // (runtime/ui/mod_conflicts.h) lists the cells two mods both set. Table layout as tools/tours/bdat1.py reads it.
@@ -179,6 +182,7 @@ typedef struct {
     size_t limit;      // bytes from the table start to the end of the file
     size_t meta_len;
     uint16_t row_size, rows_off, nrows, base_id, mem_off, nmem, names_off;
+    size_t off;        // where the table starts in the file
 } XBdatTable;
 typedef struct { int kind, vt, off, count; } XBdatColumn;
 
@@ -220,7 +224,7 @@ static inline bool xbdat_table_open(uint8_t *f, size_t len, int i, XBdatTable *t
     if (o + 0x24 > len || memcmp(f + o, "BDAT", 4)) return false;
     uint8_t *h = f + o;
     uint16_t flags = xbdat_u16(h + 4), names_off = xbdat_u16(h + 6), hash_off = xbdat_u16(h + 10), key = xbdat_u16(h + 22);
-    t->raw = h, t->limit = len - o;
+    t->raw = h, t->limit = len - o, t->off = o;
     t->row_size = xbdat_u16(h + 8), t->rows_off = xbdat_u16(h + 14), t->nrows = xbdat_u16(h + 16);
     t->base_id = xbdat_u16(h + 18), t->mem_off = xbdat_u16(h + 32), t->nmem = xbdat_u16(h + 34), t->names_off = names_off;
     uint32_t str_off = xbdat_u32(h + 24), str_len = xbdat_u32(h + 28);
@@ -280,7 +284,7 @@ static inline int xbdat_vt_size(int vt) {
 // Writes v into element k of column c of row index r (write false: only checks). NULL on success, else why not.
 static inline const char *xbdat_cell_set(XBdatTable *t, int r, const XBdatColumn *c, int k, double v, bool write) {
     const int sz = xbdat_vt_size(c->vt);
-    if (c->vt == XBDAT_VT_STR) return "text columns cannot be patched yet";
+    if (c->vt == XBDAT_VT_STR) return "a text column";
     if (!sz) return "unknown column type";
     if (k < 0 || k >= c->count || (size_t)c->off + (size_t)c->count * sz > t->row_size) return "column outside the row";
     size_t at = (size_t)t->rows_off + (size_t)r * t->row_size + (size_t)c->off + (size_t)k * sz;
@@ -307,11 +311,135 @@ static inline const char *xbdat_cell_set(XBdatTable *t, int r, const XBdatColumn
     return NULL;
 }
 
+// ---- table rebuild: text values and new rows change a table's size ----
+// Layout (checked over every table of the game's 618 .bdat files): header, names + member definitions (scrambled),
+// name hash, rows (16-aligned), string block (at the next 16-byte boundary after the rows, scrambled, its length a
+// multiple of 4, each string NUL-terminated and 2-aligned), then the next table at once. Every string pointer is
+// table-relative and points into the table's own string block; rows share strings, so an edit appends a new string
+// and re-points only its own cell.
+typedef struct { uint8_t *p; size_t len, cap; bool oom; } XBuf;
+static inline void xbuf_put(XBuf *b, const void *src, size_t n) {  // src NULL: n zero bytes
+    if (b->oom || !n) return;
+    if (b->len + n > b->cap) {
+        size_t ncap = b->cap ? b->cap : 256;
+        while (ncap < b->len + n) ncap *= 2;
+        uint8_t *np = (uint8_t *)realloc(b->p, ncap);
+        if (!np) { b->oom = true; return; }
+        b->p = np, b->cap = ncap;
+    }
+    if (src) memcpy(b->p + b->len, src, n); else memset(b->p + b->len, 0, n);
+    b->len += n;
+}
+static inline void xbdat_w32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+static inline void xbdat_scramble(uint8_t *b, size_t start, size_t end, uint16_t key) {  // (xbdat_descramble's inverse)
+    uint8_t k1 = (uint8_t)(((key >> 8) & 0xFF) ^ 0xFF), k2 = (uint8_t)((key & 0xFF) ^ 0xFF);
+    for (size_t i = start; i + 1 < end; i += 2) {
+        uint8_t c1 = b[i] ^ k1, c2 = b[i + 1] ^ k2;
+        b[i] = c1, b[i + 1] = c2;
+        k1 = (uint8_t)(k1 + c1), k2 = (uint8_t)(k2 + c2);
+    }
+}
+// Appends a NUL-terminated string, padded to an even length (strings are 2-aligned). Returns its offset in b.
+static inline size_t xbdat_put_string(XBuf *b, const char *s, size_t n) {
+    size_t at = b->len;
+    xbuf_put(b, s, n);
+    xbuf_put(b, NULL, (n + 1) % 2 ? 2 : 1);
+    return at;
+}
+typedef struct { int row, off; size_t rel; } XBdatText;  // row index, pointer's byte offset in the row, offset in extra
+
+// Rebuilds table t of *file: `add` rows appended (from[k]: the row index to copy, -1: zeros with empty text), the
+// strings in `extra` appended to the string block and pointed to by `texts`. *file is replaced (the old buffer freed).
+// NULL on success, else why not (the file is left as it was).
+static inline const char *xbdat_rebuild(uint8_t **file, size_t *len, const XBdatTable *t, int add, const int *from,
+                                        const uint8_t *extra, size_t extra_len, const XBdatText *texts, int ntexts) {
+    uint8_t *f = *file;
+    const size_t o = t->off;
+    size_t end = *len;
+    const int n = xbdat_table_count(f, *len);
+    for (int i = 0; i < n; i++) {
+        size_t x = xbdat_u32(f + 8 + 4 * (size_t)i);
+        if (x > o && x < end) end = x;
+    }
+    const uint8_t *h = f + o;
+    const uint16_t flags = xbdat_u16(h + 4), key = xbdat_u16(h + 22);
+    const uint32_t str_off = xbdat_u32(h + 24), str_len = xbdat_u32(h + 28);
+    const size_t rows_end = (size_t)t->rows_off + (size_t)t->nrows * t->row_size;
+    if (str_off < rows_end || (size_t)str_off + str_len > end - o || str_len % 4 || t->rows_off % 16) return "unexpected table layout";
+    if ((long)t->nrows + add > 0xFFFF || (long)t->base_id + t->nrows + add - 1 > 0xFFFF) return "too many rows";
+    int scols[64][2], nscols = 0;  // text columns: (byte offset, element count)
+    for (int m = 0; m < t->nmem; m++) {
+        size_t mo = (size_t)t->mem_off + 6u * (size_t)m;
+        if (mo + 6 > t->meta_len) return "unexpected table layout";
+        size_t info = xbdat_u16(t->meta + mo);
+        if (info + 6 > t->meta_len) return "unexpected table layout";
+        int kind = t->meta[info], vt = t->meta[info + 1], off = xbdat_u16(t->meta + info + 2);
+        int cnt = kind == 2 ? xbdat_u16(t->meta + info + 4) : 1;
+        if ((kind == 1 || kind == 2) && vt == XBDAT_VT_STR) {
+            if (nscols == 64 || off + 4 * cnt > t->row_size) return "unexpected table layout";
+            scols[nscols][0] = off, scols[nscols][1] = cnt, nscols++;
+        }
+    }
+    XBuf strs = {0, 0, 0, false}, tb = {0, 0, 0, false};
+    xbuf_put(&strs, h + str_off, str_len);
+    if (strs.p && (flags & 2)) xbdat_descramble(strs.p, 0, str_len, key);
+    xbuf_put(&strs, extra, extra_len);
+    size_t empty_rel = 0;
+    bool need_empty = false;
+    for (int k = 0; k < add; k++) need_empty |= from[k] < 0;
+    if (need_empty && nscols) empty_rel = xbdat_put_string(&strs, "", 0);
+    while (strs.len % 4) xbuf_put(&strs, NULL, 1);
+    const size_t total_rows = (size_t)t->nrows + (size_t)add;
+    const size_t new_str_off = ((size_t)t->rows_off + total_rows * t->row_size + 15) & ~(size_t)15;
+    if (new_str_off + strs.len > 0xFFFFFFFFu) { free(strs.p); return "table too large"; }
+    const int64_t delta = (int64_t)new_str_off - (int64_t)str_off;
+    xbuf_put(&tb, h, rows_end);  // header, names, hash, the old rows
+    xbuf_put(&tb, NULL, new_str_off - rows_end);
+    xbuf_put(&tb, strs.p, strs.len);
+    free(strs.p);
+    if (tb.oom) { free(tb.p); return "out of memory"; }
+    uint8_t *rows = tb.p + t->rows_off;
+    for (size_t r = 0; r < t->nrows; r++)  // the old rows' strings moved with the block
+        for (int c = 0; c < nscols; c++)
+            for (int e = 0; e < scols[c][1]; e++) {
+                uint8_t *q = rows + r * t->row_size + scols[c][0] + 4 * e;
+                uint32_t v = xbdat_u32(q);
+                if (v >= str_off && v < str_off + str_len) xbdat_w32(q, (uint32_t)((int64_t)v + delta));
+            }
+    for (int k = 0; k < add; k++) {  // (in order: a new row may copy an earlier new one)
+        uint8_t *q = rows + ((size_t)t->nrows + (size_t)k) * t->row_size;
+        if (from[k] >= 0) { memcpy(q, rows + (size_t)from[k] * t->row_size, t->row_size); continue; }
+        for (int c = 0; c < nscols; c++)
+            for (int e = 0; e < scols[c][1]; e++) xbdat_w32(q + scols[c][0] + 4 * e, (uint32_t)(new_str_off + empty_rel));
+    }
+    for (int i = 0; i < ntexts; i++)
+        xbdat_w32(rows + (size_t)texts[i].row * t->row_size + texts[i].off, (uint32_t)(new_str_off + str_len + texts[i].rel));
+    if (flags & 2) xbdat_scramble(tb.p, new_str_off, tb.len, key);
+    tb.p[16] = (uint8_t)total_rows, tb.p[17] = (uint8_t)(total_rows >> 8);
+    xbdat_w32(tb.p + 24, (uint32_t)new_str_off), xbdat_w32(tb.p + 28, (uint32_t)(tb.len - new_str_off));
+    // Splice the table in; the tables after it move (each table's length stays a multiple of 4: they stay 4-aligned).
+    const size_t old_size = end - o, new_len = *len - old_size + tb.len;
+    uint8_t *nf = (uint8_t *)malloc(new_len);
+    if (!nf) { free(tb.p); return "out of memory"; }
+    memcpy(nf, f, o);
+    memcpy(nf + o, tb.p, tb.len);
+    memcpy(nf + o + tb.len, f + end, *len - end);
+    free(tb.p);
+    for (int i = 0; i < n; i++) {
+        size_t x = xbdat_u32(nf + 8 + 4 * (size_t)i);
+        if (x > o) xbdat_w32(nf + 8 + 4 * (size_t)i, (uint32_t)(x + tb.len - old_size));
+    }
+    xbdat_w32(nf + 4, (uint32_t)new_len);
+    free(f);
+    *file = nf, *len = new_len;
+    return NULL;
+}
+
 // ---- patch files ----
 typedef void (*XBdatLog)(void *ud, const char *msg);
 // Called for every cell a patch names (apply: after it was written). row = the row ID as written in the patch.
 typedef void (*XBdatCellFn)(void *ud, const char *table, long row, const char *column);
-typedef struct { int cells, errors; } XBdatResult;
+typedef struct { int cells, errors, rows; } XBdatResult;  // rows: rows added
 
 static inline bool xbdat_row_key(const XJNode *n, long *row) {
     if (!n->key_len || n->key_len > 9) return false;
@@ -323,6 +451,7 @@ static inline bool xbdat_row_key(const XJNode *n, long *row) {
     *row = v;
     return true;
 }
+static inline bool xbdat_meta_key(const XJNode *n) { return n->key_len && n->key[0] == '_'; }  // ("_from", "_about")
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((format(printf, 4, 5)))
 #endif
@@ -335,6 +464,46 @@ static inline void xbdat_logf(XBdatLog log, void *ud, XBdatResult *res, const ch
     if (res) res->errors++;
     if (log) log(ud, msg);
 }
+static inline int xj_hex4(const char *s, const char *end) {
+    int v = 0;
+    for (int i = 0; i < 4; i++) {
+        if (s + i >= end) return -1;
+        char c = s[i];
+        v = v * 16 + (c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -100);
+        if (v < 0) return -1;
+    }
+    return v;
+}
+// A JSON string's text as UTF-8 into out. NULL on success, else why not.
+static inline const char *xj_unescape(const char *s, size_t n, XBuf *out) {
+    const char *end = s + n;
+    while (s < end) {
+        if (*s != '\\') { xbuf_put(out, s++, 1); continue; }
+        if (++s >= end) return "bad escape";
+        char c = *s++;
+        const char *simple = strchr("\"\\/bfnrt", c);
+        if (c && simple) { static const char map[] = "\"\\/\b\f\n\r\t"; xbuf_put(out, &map[simple - "\"\\/bfnrt"], 1); continue; }
+        if (c != 'u') return "bad escape";
+        int u = xj_hex4(s, end);
+        if (u < 0) return "bad \\u escape";
+        s += 4;
+        if (u >= 0xD800 && u < 0xDC00) {  // a surrogate pair
+            int lo = s + 1 < end && s[0] == '\\' && s[1] == 'u' ? xj_hex4(s + 2, end) : -1;
+            if (lo < 0xDC00 || lo > 0xDFFF) return "bad \\u surrogate pair";
+            s += 6;
+            u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
+        } else if (u >= 0xDC00 && u < 0xE000) return "bad \\u surrogate pair";
+        if (!u) return "text cannot contain \\u0000";
+        uint8_t b[4];
+        size_t bn;
+        if (u < 0x80) b[0] = (uint8_t)u, bn = 1;
+        else if (u < 0x800) b[0] = (uint8_t)(0xC0 | u >> 6), b[1] = (uint8_t)(0x80 | (u & 0x3F)), bn = 2;
+        else if (u < 0x10000) b[0] = (uint8_t)(0xE0 | u >> 12), b[1] = (uint8_t)(0x80 | (u >> 6 & 0x3F)), b[2] = (uint8_t)(0x80 | (u & 0x3F)), bn = 3;
+        else b[0] = (uint8_t)(0xF0 | u >> 18), b[1] = (uint8_t)(0x80 | (u >> 12 & 0x3F)), b[2] = (uint8_t)(0x80 | (u >> 6 & 0x3F)), b[3] = (uint8_t)(0x80 | (u & 0x3F)), bn = 4;
+        xbuf_put(out, b, bn);
+    }
+    return out->oom ? "out of memory" : NULL;
+}
 
 // The cells a patch file names, without a .bdat (the conflict indicator). False: the file is not a valid patch.
 static inline bool xbdat_patch_cells(const char *json, size_t len, XBdatCellFn cell, void *ud, XBdatLog log, void *log_ud) {
@@ -343,14 +512,14 @@ static inline bool xbdat_patch_cells(const char *json, size_t len, XBdatCellFn c
     if (!ok) xbdat_logf(log, log_ud, NULL, "not a patch: %s", j.err[0] ? j.err : "the top level must be { \"table\": ... }");
     for (int ti = ok ? j.nodes[0].first : -1; ti >= 0; ti = j.nodes[ti].next) {
         const XJNode *tn = &j.nodes[ti];
-        if (tn->key_len && tn->key[0] == '_') continue;
-        if (tn->type != XJ_OBJ) continue;
+        if (xbdat_meta_key(tn) || tn->type != XJ_OBJ) continue;
         char table[128];
         snprintf(table, sizeof table, "%.*s", (int)(tn->key_len < 127 ? tn->key_len : 127), tn->key);
         for (int ri = tn->first; ri >= 0; ri = j.nodes[ri].next) {
             long row;
             if (!xbdat_row_key(&j.nodes[ri], &row) || j.nodes[ri].type != XJ_OBJ) continue;
             for (int ci = j.nodes[ri].first; ci >= 0; ci = j.nodes[ci].next) {
+                if (xbdat_meta_key(&j.nodes[ci])) continue;
                 char col[128];
                 snprintf(col, sizeof col, "%.*s", (int)(j.nodes[ci].key_len < 127 ? j.nodes[ci].key_len : 127), j.nodes[ci].key);
                 if (cell) cell(ud, table, row, col);
@@ -361,34 +530,132 @@ static inline bool xbdat_patch_cells(const char *json, size_t len, XBdatCellFn c
     return ok;
 }
 
-// Applies one patch file to a .bdat file in memory (same size: numbers are written in place).
-static inline XBdatResult xbdat_apply(uint8_t *bdat, size_t len, const char *json, size_t json_len, XBdatLog log, void *log_ud,
+static inline int xbdat_find_row(const XJson *j, int table_node, long id) {  // the patch's row object for id, or -1
+    for (int ri = j->nodes[table_node].first; ri >= 0; ri = j->nodes[ri].next) {
+        long row;
+        if (j->nodes[ri].type == XJ_OBJ && xbdat_row_key(&j->nodes[ri], &row) && row == id) return ri;
+    }
+    return -1;
+}
+static inline bool xbdat_open_named(uint8_t *bdat, size_t len, const char *name, size_t name_len, XBdatTable *t) {
+    const int n = xbdat_table_count(bdat, len);
+    for (int i = 0; i < n; i++) {
+        if (!xbdat_table_open(bdat, len, i, t)) continue;
+        const char *tn = xbdat_table_name(t);
+        if (tn && xbdat_eq(name, name_len, tn)) return true;
+        xbdat_table_free(t);
+    }
+    return false;
+}
+static inline void xbdat_cell_done(XBdatResult *res, XBdatCellFn cell, void *ud, const char *table, long row, const XJNode *cn) {
+    res->cells++;
+    if (!cell) return;
+    char col[128];
+    snprintf(col, sizeof col, "%.*s", (int)(cn->key_len < 127 ? cn->key_len : 127), cn->key);
+    cell(ud, table, row, col);
+}
+
+// Applies one patch file to a .bdat file in memory. Numbers are written in place; text values and new rows rebuild
+// their table, so *bdat may be replaced (the old buffer freed) and *len change.
+//   new rows: the IDs right after the table's last row, in order (a gap stops them); each starts as zeros with empty
+//   text, or as a copy of another row with "_from": <row ID> (that row as it was before this file's values).
+static inline XBdatResult xbdat_apply(uint8_t **bdat, size_t *len, const char *json, size_t json_len, XBdatLog log, void *log_ud,
                                       XBdatCellFn cell, void *cell_ud) {
-    XBdatResult res = {0, 0};
+    XBdatResult res = {0, 0, 0};
     XJson j;
     if (!xj_parse(&j, json, json_len) || j.nodes[0].type != XJ_OBJ) {
         xbdat_logf(log, log_ud, &res, "not a patch: %s", j.err[0] ? j.err : "the top level must be { \"table\": ... }");
         xj_free(&j);
         return res;
     }
-    const int ntables = xbdat_table_count(bdat, len);
     for (int ti = j.nodes[0].first; ti >= 0; ti = j.nodes[ti].next) {
         const XJNode *tn = &j.nodes[ti];
-        if (tn->key_len && tn->key[0] == '_') continue;  // ("_comment", "_about": notes for people)
+        if (xbdat_meta_key(tn)) continue;  // ("_comment", "_about": notes for people)
         XBdatTable t;
-        bool found = false;
-        for (int i = 0; i < ntables && !found; i++) {
-            if (!xbdat_table_open(bdat, len, i, &t)) continue;
-            const char *name = xbdat_table_name(&t);
-            found = name && xbdat_eq(tn->key, tn->key_len, name);
-            if (!found) xbdat_table_free(&t);
-        }
-        if (!found) {
+        if (!xbdat_open_named(*bdat, *len, tn->key, tn->key_len, &t)) {
             xbdat_logf(log, log_ud, &res, "no table %.*s in this file (names are case-sensitive)", (int)tn->key_len, tn->key);
             continue;
         }
-        const char *tname = xbdat_table_name(&t);
+        char tname[128];
+        snprintf(tname, sizeof tname, "%s", xbdat_table_name(&t));
         if (tn->type != XJ_OBJ) { xbdat_logf(log, log_ud, &res, "%s: expected { \"row ID\": { ... } }", tname); xbdat_table_free(&t); continue; }
+
+        // 1. Structure: new rows (contiguous after the last) and text values, applied in one rebuild of the table.
+        const long last = (long)t.base_id + t.nrows - 1;
+        int add = 0;
+        while (add < 0xFFFF && xbdat_find_row(&j, ti, last + 1 + add) >= 0) add++;
+        int *from = add ? (int *)malloc(sizeof *from * (size_t)add) : NULL;
+        if (add && !from) { xbdat_logf(log, log_ud, &res, "%s: out of memory", tname); xbdat_table_free(&t); continue; }
+        XBuf extra = {0, 0, 0, false};
+        XBdatText *texts = NULL;
+        int ntexts = 0, ctexts = 0;
+        for (int k = 0; k < add; k++) {
+            from[k] = -1;
+            const int ri = xbdat_find_row(&j, ti, last + 1 + k);
+            for (int ci = j.nodes[ri].first; ci >= 0; ci = j.nodes[ci].next) {
+                const XJNode *cn = &j.nodes[ci];
+                if (!xbdat_eq(cn->key, cn->key_len, "_from")) continue;
+                const double v = cn->num;
+                if (cn->type != XJ_NUM || v != (double)(long)v || v < t.base_id || v > last + k)
+                    xbdat_logf(log, log_ud, &res, "%s row %ld _from: not a row before it (rows %u..%ld)", tname, last + 1 + k, t.base_id, last + k);
+                else from[k] = (int)((long)v - t.base_id);
+            }
+        }
+        for (int ri = tn->first; ri >= 0; ri = j.nodes[ri].next) {
+            const XJNode *rn = &j.nodes[ri];
+            long row;
+            if (rn->type != XJ_OBJ || !xbdat_row_key(rn, &row) || row < t.base_id || row > last + add) continue;
+            for (int ci = rn->first; ci >= 0; ci = j.nodes[ci].next) {
+                const XJNode *cn = &j.nodes[ci];
+                XBdatColumn c;
+                if (xbdat_eq(cn->key, cn->key_len, "_from") && row <= last)
+                    xbdat_logf(log, log_ud, &res, "%s row %ld _from: only for new rows (after row %ld)", tname, row, last);
+                if (xbdat_meta_key(cn) || !xbdat_column_find(&t, cn->key, cn->key_len, &c, NULL) || c.vt != XBDAT_VT_STR) continue;
+                const char *why = c.kind != 1 ? "text arrays cannot be patched" : cn->type != XJ_STR ? "a text column: give \"text\"" : NULL;
+                XBuf u = {0, 0, 0, false};
+                if (!why) why = xj_unescape(cn->str, cn->str_len, &u);
+                if (!why && (size_t)c.off + 4 > t.row_size) why = "column outside the row";
+                if (why) { xbdat_logf(log, log_ud, &res, "%s row %ld %.*s: %s", tname, row, (int)cn->key_len, cn->key, why); free(u.p); continue; }
+                if (ntexts == ctexts) {
+                    XBdatText *nt = (XBdatText *)realloc(texts, sizeof *nt * (size_t)(ctexts = ctexts ? ctexts * 2 : 16));
+                    if (!nt) { free(u.p); extra.oom = true; break; }
+                    texts = nt;
+                }
+                texts[ntexts].row = (int)(row - t.base_id), texts[ntexts].off = c.off;
+                texts[ntexts++].rel = xbdat_put_string(&extra, u.p ? (const char *)u.p : "", u.len);
+                free(u.p);
+            }
+        }
+        bool skip_table = false;  // (then t is closed)
+        if (extra.oom) { xbdat_logf(log, log_ud, &res, "%s: out of memory", tname); xbdat_table_free(&t); skip_table = true; }
+        else if (add || ntexts) {
+            const char *why = xbdat_rebuild(bdat, len, &t, add, from, extra.p, extra.len, texts, ntexts);
+            xbdat_table_free(&t);
+            if (why) { xbdat_logf(log, log_ud, &res, "%s: cannot add rows / text: %s", tname, why); skip_table = true; }
+            else if (!xbdat_open_named(*bdat, *len, tn->key, tn->key_len, &t)) {
+                xbdat_logf(log, log_ud, &res, "%s: lost after the rebuild", tname);  // (cannot happen: same name, same index)
+                skip_table = true;
+            } else res.rows += add;
+        }
+        free(from);
+        free(extra.p);
+        if (!skip_table && ntexts) {  // (report the text cells now that they are in)
+            for (int ri = tn->first; ri >= 0; ri = j.nodes[ri].next) {
+                long row;
+                if (j.nodes[ri].type != XJ_OBJ || !xbdat_row_key(&j.nodes[ri], &row) || row < t.base_id || row >= (long)t.base_id + t.nrows) continue;
+                for (int ci = j.nodes[ri].first; ci >= 0; ci = j.nodes[ci].next) {
+                    XBdatColumn c;
+                    const XJNode *cn = &j.nodes[ci];
+                    if (!xbdat_meta_key(cn) && cn->type == XJ_STR && xbdat_column_find(&t, cn->key, cn->key_len, &c, NULL) &&
+                        c.vt == XBDAT_VT_STR && c.kind == 1)
+                        xbdat_cell_done(&res, cell, cell_ud, tname, row, cn);
+                }
+            }
+        }
+        free(texts);
+        if (skip_table) continue;
+
+        // 2. Numbers, in place (the rows are final now).
         for (int ri = tn->first; ri >= 0; ri = j.nodes[ri].next) {
             const XJNode *rn = &j.nodes[ri];
             long row;
@@ -397,11 +664,13 @@ static inline XBdatResult xbdat_apply(uint8_t *bdat, size_t len, const char *jso
                 continue;
             }
             if (row < t.base_id || row >= (long)t.base_id + t.nrows) {
-                xbdat_logf(log, log_ud, &res, "%s: no row %ld (rows %u..%u)", tname, row, t.base_id, t.base_id + t.nrows - 1);
+                xbdat_logf(log, log_ud, &res, "%s: no row %ld (rows %u..%u; new rows continue from %u without gaps)", tname, row,
+                           t.base_id, t.base_id + t.nrows - 1, t.base_id + t.nrows);
                 continue;
             }
             for (int ci = rn->first; ci >= 0; ci = j.nodes[ci].next) {
                 const XJNode *cn = &j.nodes[ci];
+                if (xbdat_meta_key(cn)) continue;
                 XBdatColumn c;
                 const char *hint;
                 if (!xbdat_column_find(&t, cn->key, cn->key_len, &c, &hint)) {
@@ -409,6 +678,7 @@ static inline XBdatResult xbdat_apply(uint8_t *bdat, size_t len, const char *jso
                                hint ? " (names are case-sensitive: " : "", hint ? hint : "", hint ? "?)" : "");
                     continue;
                 }
+                if (c.vt == XBDAT_VT_STR) continue;  // (done in 1.)
                 const char *why = NULL;
                 const int r = (int)(row - t.base_id);
                 if (cn->type == XJ_NUM && c.kind == 1) why = xbdat_cell_set(&t, r, &c, 0, cn->num, true);
@@ -421,15 +691,9 @@ static inline XBdatResult xbdat_apply(uint8_t *bdat, size_t len, const char *jso
                             else if (j.nodes[ei].type != XJ_NULL) why = "array elements must be numbers or null";
                         }
                     }
-                } else why = c.kind == 2 ? "an array column: give [ ... ]" : c.vt == XBDAT_VT_STR ? "text columns cannot be patched yet"
-                                                                                                  : "expected a number";
+                } else why = c.kind == 2 ? "an array column: give [ ... ]" : "expected a number";
                 if (why) { xbdat_logf(log, log_ud, &res, "%s row %ld %.*s: %s", tname, row, (int)cn->key_len, cn->key, why); continue; }
-                res.cells++;
-                if (cell) {
-                    char col[128];
-                    snprintf(col, sizeof col, "%.*s", (int)(cn->key_len < 127 ? cn->key_len : 127), cn->key);
-                    cell(cell_ud, tname, row, col);
-                }
+                xbdat_cell_done(&res, cell, cell_ud, tname, row, cn);
             }
         }
         xbdat_table_free(&t);

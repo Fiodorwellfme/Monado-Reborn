@@ -11,8 +11,9 @@ that changed; patches from several mods are merged into the game's file at boot 
       mods/<name>/bdat/<same path>.json (move or delete romfs/bdat/<file>.bdat afterwards, or it still replaces the
       whole file - the patch then applies on top of it, harmless but pointless)
 
-Text columns, added or removed tables / rows, and changed table layouts cannot be expressed as a patch yet: they are
-listed on stderr and the exit status is 2, so keep such a file as a whole-file mod.
+Changed numbers and text, and rows added after a table's last row, become patch values. Removed rows, added or
+removed tables and changed table layouts cannot be expressed as a patch: they are listed on stderr and the exit
+status is 2, so keep such a file as a whole-file mod.
 """
 import argparse
 import json
@@ -28,7 +29,8 @@ import bdat1  # noqa: E402  (the table reader shared with the tour generators)
 def tables(path):
     """{table: (columns, {row ID: {column key: value}})}. Column keys as the patcher takes them: the name, and
     "name#2" for a second column of the same name (bdat_common JNL_PCrelatelist has two on_pain6)."""
-    data = open(path, 'rb').read()
+    with open(path, 'rb') as f:
+        data = f.read()
     n = struct.unpack_from('<I', data, 0)[0]
     out = {}
     for off in struct.unpack_from('<%dI' % n, data, 8):
@@ -77,17 +79,27 @@ def diff(orig_path, edit_path, problems):
         if [c[1:] for c in ocols] != [c[1:] for c in ecols]:
             problems.append('%s: table %s changed its columns' % (edit_path, name))
             continue
-        if set(orows) != set(erows):
-            problems.append('%s: table %s has added or removed rows' % (edit_path, name))
+        if not set(orows) <= set(erows):
+            problems.append('%s: table %s has removed rows (a patch can only add rows)' % (edit_path, name))
             continue
-        for rid in sorted(orows):
+        last = max(orows) if orows else 0
+        added = sorted(set(erows) - set(orows))
+        if orows and added != list(range(last + 1, last + 1 + len(added))):
+            problems.append('%s: table %s has added rows that are not right after its last row' % (edit_path, name))
+            continue
+        for rid in sorted(erows):
+            # a new row starts as zeros with empty text (the patcher's default), so only what differs is written
+            base = orows.get(rid) or {c[0]: ('' if c[3] == 7 else [0] * c[5] if c[2] == 2 else 0) for c in ocols}
             cells = {}
             for cname, _name, kind, vt, _off, _cnt in ocols:
-                a, b = orows[rid].get(cname), erows[rid].get(cname)
+                a, b = base.get(cname), erows[rid].get(cname)
                 if a == b:
                     continue
                 if vt == 7:
-                    problems.append('%s: %s #%d %s: text changed (text cannot be patched yet)' % (edit_path, name, rid, cname))
+                    if kind == 2:
+                        problems.append('%s: %s #%d %s: a text array changed (cannot be patched)' % (edit_path, name, rid, cname))
+                    else:
+                        cells[cname] = b if b is not None else ''
                     continue
                 if vt == 8:
                     if kind == 2:  # (no float arrays in the game's tables; kept general)
@@ -97,7 +109,7 @@ def diff(orig_path, edit_path, problems):
                 if kind == 2:
                     b = [y if x != y else None for x, y in zip(list(a), list(b))]  # null: element unchanged
                 cells[cname] = b
-            if cells:
+            if cells or rid not in orows:  # (an added row is written even when it is all zeros)
                 patch.setdefault(name, {})[str(rid)] = cells
     return patch
 

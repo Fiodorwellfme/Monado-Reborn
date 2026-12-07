@@ -447,8 +447,11 @@ static int bdat_patch_dir(Dir *root, BdatCtx *c, const char *dir, const char *re
             if (!bytes) { bdat_log(c, "cannot read the game's file"); free(json); continue; }
             f->mem = bytes, f->size = n;
         }
-        XBdatResult res = xbdat_apply(f->mem, (size_t)f->size, (const char *)json, jn, bdat_log, c, bdat_cell, c);
-        rt_logf("[bdat] %s: %s: %d values set%s\n", c->mod, target, res.cells, res.errors ? " (see the problems above)" : "");
+        size_t size = (size_t)f->size;  // (text and new rows grow the file: f->mem may be replaced)
+        XBdatResult res = xbdat_apply(&f->mem, &size, (const char *)json, jn, bdat_log, c, bdat_cell, c);
+        f->size = size;
+        rt_logf("[bdat] %s: %s: %d values set, %d rows added%s\n", c->mod, target, res.cells, res.rows,
+                res.errors ? " (see the problems above)" : "");
         cells += res.cells;
         free(json);
     }

@@ -77,19 +77,26 @@ class BdatMakePatchTest(unittest.TestCase):
     def test_no_change_is_an_empty_patch(self):
         self.assertEqual(bdat_make_patch.diff(self.orig, self.orig, []), {})
 
-    def test_text_changes_are_reported_not_patched(self):
+    def test_text_changes_become_a_patch(self):
         problems = []
         patch = bdat_make_patch.diff(self.orig, self.edited([(10, 1, 2, 1.5, (1, 2, 3)), (11, 3, 4, 2.0, (4, 5, 6))],
-                                                            ('alpha', 'gamma')), problems)
-        self.assertEqual(patch, {})
-        self.assertEqual(len(problems), 1)
-        self.assertIn('T #2 name: text changed', problems[0])
+                                                            ('alpha', 'gamma \u00e9')), problems)
+        self.assertEqual(problems, [])
+        self.assertEqual(patch, {'T': {'2': {'name': 'gamma \u00e9'}}})
 
-    def test_added_rows_are_reported(self):
+    def test_added_rows_become_new_rows(self):
+        problems = []
+        rows = [(10, 1, 2, 1.5, (1, 2, 3)), (11, 3, 4, 2.0, (4, 5, 6)), (0, 0, 9, 0.0, (0, 7, 0)), (0, 0, 0, 0.0, (0, 0, 0))]
+        patch = bdat_make_patch.diff(self.orig, self.edited(rows, ('alpha', 'beta', 'new', '')), problems)
+        self.assertEqual(problems, [])
+        # (only what differs from a zero row with empty text; an all-zero row is still written, as {})
+        self.assertEqual(patch, {'T': {'3': {'dup#2': 9, 'arr': [None, 7, None], 'name': 'new'}, '4': {}}})
+
+    def test_removed_or_gapped_rows_are_reported(self):
         problems = []
         bdat_make_patch.diff(self.orig, self.edited([(10, 1, 2, 1.5, (1, 2, 3))], ('alpha',)), problems)
         self.assertEqual(len(problems), 1)
-        self.assertIn('added or removed rows', problems[0])
+        self.assertIn('removed rows', problems[0])
 
     def test_converts_a_whole_mod(self):
         game = os.path.join(self.tmp.name, 'romfs')
