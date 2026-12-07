@@ -121,5 +121,44 @@ int main(void) {
         xcde_set_prop_lod_percent(100);
         xcde_foliage_set_preset(GRASS_DEFAULT);
     }
+    {
+        // Shadow cascade distance scaling and soft-shadow filtering live controls.
+        uint8_t cfg[0x1220];
+        memset(cfg, 0, sizeof cfg);
+        const unsigned ext_off[3] = {0x394, 0x398, 0x39c};
+        const unsigned fwd_off[3] = {0x378, 0x37c, 0x380};
+        const unsigned zrg_off[3] = {0x36c, 0x370, 0x374};
+        const float base_ext[3] = {10.f, 40.f, 120.f};
+        const float base_fwd[3] = {-8.f, -32.f, 96.f};
+        const float base_zrg[3] = {100.f, 200.f, 400.f};
+        for (int k = 0; k < 3; k++) {
+            memcpy(cfg + ext_off[k], &base_ext[k], 4);
+            memcpy(cfg + fwd_off[k], &base_fwd[k], 4);
+            memcpy(cfg + zrg_off[k], &base_zrg[k], 4);
+        }
+        GraphicsOptions sd = gfx_defaults();
+        assert(gfx_load_key(&sd, "shadow_distance", "ultra"));
+        assert(gfx_load_key(&sd, "shadow_filter", "pcf"));
+        xcde_graphics_publish(&sd);
+        assert(xcde_graphics_shadow_filter() == GFX_SHADOW_FILTER_PCF);
+        gfx_overlay(cfg, gfx_pack(&sd));
+        float c0_ext, c0_fwd, c2_ext, c2_fwd, c2_zrg;
+        memcpy(&c0_ext, cfg + 0x394, 4);
+        memcpy(&c0_fwd, cfg + 0x378, 4);
+        memcpy(&c2_ext, cfg + 0x39c, 4);
+        memcpy(&c2_fwd, cfg + 0x380, 4);
+        memcpy(&c2_zrg, cfg + 0x374, 4);
+        assert(fabsf(c0_ext - 25.f) < 1e-4f);
+        assert(fabsf(c0_fwd - (-20.f)) < 1e-4f);
+        assert(fabsf(c2_ext - 360.f) < 1e-4f);
+        assert(fabsf(c2_fwd - 288.f) < 1e-4f);
+        assert(fabsf(c2_zrg - 800.f) < 1e-4f);
+        assert(gfx_load_key(&sd, "shadow_filter", "ultra"));
+        xcde_graphics_publish(&sd);
+        assert(xcde_graphics_shadow_filter() == GFX_SHADOW_FILTER_ULTRA);
+        assert(gfx_load_key(&sd, "shadow_filter", "original"));
+        xcde_graphics_publish(&sd);
+        assert(xcde_graphics_shadow_filter() == GFX_SHADOW_FILTER_ORIGINAL);
+    }
     puts("Graphics choices, authored-copy restoration and invalid-address guards: OK");
 }

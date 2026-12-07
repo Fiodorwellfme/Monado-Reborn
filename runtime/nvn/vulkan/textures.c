@@ -15,6 +15,7 @@
 #include "vk.h"
 #include "vkq.h"  // [XCDE] the ordered recording worker: uploads, copies and barriers queue in order with the draws
 #include "prompt_swap.h"  // [XCDE] GitHub #366: dynamic button prompt texture swapper
+#include "tex_override.h"  // [XCDE] Hash-based HD texture override loader
 #include "texture_index.h"
 #include "tex_resize.h"
 #include "temporal.h"
@@ -956,6 +957,7 @@ void vk_textures_reset(void) {
     extern void vk_alias_reset(void);
     vk_alias_reset();
     vk_prompt_reset();
+    vk_tex_override_reset();
     while (g_nlive > 0) backend_texture_destroyed(g_live[g_nlive - 1]);
     vk_collect_dead();
     LOG("[vk] reboot: %d textures released\n", n);
@@ -1360,6 +1362,21 @@ static void upload_texture_(NvnTexture *t, TexBackend *b) {
     b->prompt_id = (t->depth <= 1 && t->layout.layers <= 1 && !(t->flags & 0x10))
                        ? vk_prompt_match(t->width, t->height, mem, total)
                        : 0;
+    if (t->depth <= 1 && t->layout.layers <= 1 && !(t->flags & 0x10) && !b->dynamic &&
+        !(b->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))) {
+        LevelLayout l0 = tegra_level(&t->layout, 0);
+        uint32_t bpb0 = t->layout.fmt ? t->layout.fmt->bpb : 0;
+        uint64_t mip0_sz = total;
+        if (bpb0 && l0.wb && l0.hb) {
+            uint64_t wg = ((uint64_t)l0.wb * bpb0 + 63u) / 64u;
+            uint32_t gr = 8u << l0.block_height_log2;
+            uint64_t m0 = wg * 512ull * (1ull << l0.block_height_log2) * ((l0.hb + gr - 1u) / gr);
+            if (m0 > 0 && m0 <= total) mip0_sz = m0;
+        }
+        b->override_id = vk_tex_override_match(t, b, mem, mip0_sz);
+    } else {
+        b->override_id = 0;
+    }
     VkFmt mf = fmt_of(t->format);
     if (b->format != mf.vf && !b->astc_bw) return;  // unsupported format: nothing sensible to copy
     uint64_t cq = __builtin_expect(g_up_prof > 0, 0) ? SDL_GetTicksNS() : 0;
@@ -1699,16 +1716,33 @@ static TexBackend *slice0_copy(TexBackend *b) {
     return d;
 }
 
+static bool tex_fmt_is_srgb(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_B8G8R8A8_SRGB: case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+    case VK_FORMAT_BC1_RGB_SRGB_BLOCK: case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+    case VK_FORMAT_BC2_SRGB_BLOCK: case VK_FORMAT_BC3_SRGB_BLOCK: case VK_FORMAT_BC7_SRGB_BLOCK:
+        return true;
+    default:
+        return f >= VK_FORMAT_ASTC_4x4_SRGB_BLOCK && f <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK &&
+               ((f - VK_FORMAT_ASTC_4x4_UNORM_BLOCK) & 1);
+    }
+}
+
 bool vk_view_mismatch;  // (set when vk_view returned the dummy for a type it can't view the texture as)
 VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool render, int want_textype) {
     TexBackend *b = vk_tex(t, render);
+    if (!has_view) v = NULL;
+    bool swapped_override = false;
     if (!render && b->prompt_id) {
         TexBackend *alt = vk_prompt_backend(b);
         if (alt) b = alt;
+    } else if (!render && b->override_id) {
+        VkFormat req_fmt = (v && (v->setmask & 4)) ? fmt_of(v->format).vf : b->format;
+        TexBackend *alt = vk_tex_override_backend(b, tex_fmt_is_srgb(req_fmt));
+        if (alt) { b = alt; swapped_override = true; }
     }
-    if (!has_view) v = NULL;
     VkFormat fmt = b->format;
-    if (v && (v->setmask & 4) && !(b->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))) {
+    if (!swapped_override && v && (v->setmask & 4) && !(b->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))) {
         VkFormat vf = fmt_of(v->format).vf;
         if (vk_format(t->format) == b->format) fmt = vf;  // (fallback images keep their own format)
     }

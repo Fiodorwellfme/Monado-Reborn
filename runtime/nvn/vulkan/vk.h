@@ -188,6 +188,7 @@ typedef struct TexBackend {
     uint8_t n_view_slots, view_slot_overflow;
     uint64_t total_size;          // [XCDE] Wave 18: cached tegra_total_size(&t->layout)
     uint16_t prompt_id;           // [XCDE] GitHub #366: 1-based dynamic button prompt entry ID (0 = none)
+    uint32_t override_id;         // [XCDE] Hash-based HD texture override entry ID (0 = none)
 } TexBackend;
 
 TexBackend *vk_tex(NvnTexture *t, bool for_render);  // backend image (uploads CPU contents unless for_render)

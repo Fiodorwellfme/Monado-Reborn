@@ -29,7 +29,8 @@ void rt_logf(const char *fmt, ...);
 #endif
 enum { GFX_SHADOWS, GFX_SHADOW_MASK, GFX_EFFECTS_RES, GFX_CLOUD, GFX_AO,
        GFX_REFLECTIONS, GFX_BLOOM, GFX_GODRAYS, GFX_SHAFTS, GFX_MOTION_BLUR,
-       GFX_FUR_BLUR, GFX_FILTERING, GFX_SHADOW_MAPS, GFX_PROP_LOD, GFX_ACTOR_DISTANCE, GFX_COUNT };
+       GFX_FUR_BLUR, GFX_FILTERING, GFX_SHADOW_MAPS, GFX_PROP_LOD, GFX_ACTOR_DISTANCE,
+       GFX_SHADOW_DISTANCE, GFX_SHADOW_FILTER, GFX_COUNT };
 typedef struct { int value[GFX_COUNT]; } GraphicsOptions;
 static inline GraphicsOptions gfx_defaults(void) {
     GraphicsOptions o = {{0}};
@@ -38,9 +39,11 @@ static inline GraphicsOptions gfx_defaults(void) {
     return o;
 }
 static const char *const gfx_keys[GFX_COUNT] = {"shadows", "shadow_mask", "effects_resolution", "cloud_shadows", "ambient_occlusion",
-    "reflections", "bloom", "godrays", "light_shafts", "motion_blur", "fur_blur", "texture_filtering", "shadow_map_resolution", "prop_lod", "actor_distance"};
+    "reflections", "bloom", "godrays", "light_shafts", "motion_blur", "fur_blur", "texture_filtering", "shadow_map_resolution", "prop_lod", "actor_distance",
+    "shadow_distance", "shadow_filter"};
 static const char *const gfx_labels[GFX_COUNT] = {"Shadows", "Shadow mask (restart)", "Effects resolution (restart)", "Cloud shadows", "Ambient occlusion",
-    "Screen-space reflections", "Bloom", "God rays", "Light shafts", "Motion blur", "Fur blur", "Texture filtering", "Shadow maps (restart)", "Tree / rock LOD (restart)", "Monster Draw Distance"};
+    "Screen-space reflections", "Bloom", "God rays", "Light shafts", "Motion blur", "Fur blur", "Texture filtering", "Shadow maps (restart)", "Tree / rock LOD (restart)", "Monster Draw Distance",
+    "Shadow distance", "Shadow filtering"};
 // Retired effects-resolution Full (2026-11-12): it set TransReduction=off, which the game never shipped. The
 // occlusion boxes then test a full-size depth whose only content is a 640x360 quarter: field objects popped in and
 // out on camera pans (prologue). Only Original remains; the slot stays so indices and live packing are unchanged.
@@ -49,7 +52,9 @@ static const char *const gfx_labels[GFX_COUNT] = {"Shadows", "Shadow mask (resta
 enum { GFX_AO_CLASSIC = 3 };
 // [XCDE] T283: bloom modes retain the previous packed setting values.
 enum { GFX_BLOOM_ORIGINAL, GFX_BLOOM_OFF, GFX_BLOOM_ENHANCED };
-static inline int gfx_count(int i) { return i==GFX_EFFECTS_RES ? 1 : i==GFX_PROP_LOD || i==GFX_AO || i==GFX_ACTOR_DISTANCE ? 4 : i==GFX_FILTERING ? 5 : i==GFX_SHADOWS || i==GFX_SHADOW_MASK || i==GFX_SHADOW_MAPS ? 2 : 3; }
+// [XCDE] Soft-shadow filtering modes (rotated-disk PCF / Ultra Soft).
+enum { GFX_SHADOW_FILTER_ORIGINAL, GFX_SHADOW_FILTER_PCF, GFX_SHADOW_FILTER_ULTRA };
+static inline int gfx_count(int i) { return i==GFX_EFFECTS_RES ? 1 : i==GFX_PROP_LOD || i==GFX_AO || i==GFX_ACTOR_DISTANCE || i==GFX_SHADOW_DISTANCE ? 4 : i==GFX_FILTERING ? 5 : i==GFX_SHADOWS || i==GFX_SHADOW_MASK || i==GFX_SHADOW_MAPS ? 2 : 3; }
 // Retired 4096 choice (index 2) exceeded the native render-pool layout.
 // Normalize persisted/in-memory legacy choices to the supported 2048 mode.
 static inline int gfx_normalize(int i,int v) {
@@ -67,6 +72,8 @@ static inline const char *gfx_choice(int i,int v) {
     if(i==GFX_PROP_LOD) { static const char *const x[]={"original","low","high","ultra"};return x[v]; }
     if(i==GFX_AO) { static const char *const x[]={"original","off","on","classic"};return x[v]; }
     if(i==GFX_BLOOM) { static const char *const x[]={"original","off","enhanced"};return x[v]; }
+    if(i==GFX_SHADOW_DISTANCE) { static const char *const x[]={"original","extended","far","ultra"};return x[v]; }
+    if(i==GFX_SHADOW_FILTER) { static const char *const x[]={"original","pcf","ultra"};return x[v]; }
     return i==GFX_FILTERING ? af[v] : i==GFX_SHADOW_MASK || i==GFX_EFFECTS_RES ? full[v] : tri[v];
 }
 static inline const char *gfx_display(int i,int v) {
@@ -77,6 +84,8 @@ static inline const char *gfx_display(int i,int v) {
     if(i==GFX_PROP_LOD) { static const char *const x[]={"Original (1x)","Low (0.5x)","High (1.5x)","Ultra (2x)"};return x[v]; }
     if(i==GFX_AO) { static const char *const x[]={"Original","Off","On","Classic, no trails (restart)"};return x[v]; }
     if(i==GFX_BLOOM) { static const char *const x[]={"Original","Off","Enhanced"};return x[v]; }
+    if(i==GFX_SHADOW_DISTANCE) { static const char *const x[]={"Original (1x)","Extended (1.5x)","Far (2x)","Ultra (3x)"};return x[v]; }
+    if(i==GFX_SHADOW_FILTER) { static const char *const x[]={"Original","Soft PCF (9-tap)","Ultra Soft (16-tap)"};return x[v]; }
     return i==GFX_FILTERING ? af[v] : i==GFX_SHADOW_MASK || i==GFX_EFFECTS_RES ? full[v] : tri[v];
 }
 static inline int gfx_load_key(GraphicsOptions *o,const char *key,const char *value) {
@@ -123,12 +132,50 @@ static inline void gfx_overlay(uint8_t *p,uint64_t b) {
         for(unsigned i=0;i<sizeof(f)/sizeof(*f);i++)memcpy(p+f[i],&zero,4);
         p[0x3ad]=0; // Shadows Off also suppresses cloud-shadow contribution.
     }
+    // [XCDE] Shadow cascade distance scaling (live per-view config overlay):
+    // 0x394/0x398/0x39c = cascade 0/1/2 ortho half-extents; 0x378/0x37c/0x380 = forward offsets;
+    // 0x36c/0x370/0x374 = ortho Z depth ranges (widened modestly so tall terrain doesn't clip).
+    // Cascade 0 scales conservatively to keep near-camera shadow texels sharp at 2048px.
+    int sdist = gfx_value(b, GFX_SHADOW_DISTANCE);
+    if (sdist >= 1 && sdist <= 3) {
+        static const float xy_scale[4][3] = {
+            {1.00f, 1.00f, 1.00f},
+            {1.50f, 1.60f, 1.50f}, // Extended (1.5x)
+            {2.00f, 2.25f, 2.00f}, // Far (2x)
+            {2.50f, 3.25f, 3.00f}, // Ultra (3x)
+        };
+        static const float z_scale[4][3] = {
+            {1.00f, 1.00f, 1.00f},
+            {1.25f, 1.30f, 1.25f},
+            {1.50f, 1.60f, 1.50f},
+            {1.75f, 2.00f, 2.00f},
+        };
+        static const unsigned ext_off[3] = {0x394, 0x398, 0x39c};
+        static const unsigned fwd_off[3] = {0x378, 0x37c, 0x380};
+        static const unsigned zrg_off[3] = {0x36c, 0x370, 0x374};
+        for (unsigned k = 0; k < 3; k++) {
+            const unsigned offs[3] = {ext_off[k], fwd_off[k], zrg_off[k]};
+            const float scales[3] = {xy_scale[sdist][k], xy_scale[sdist][k], z_scale[sdist][k]};
+            for (unsigned j = 0; j < 3; j++) {
+                uint32_t bits; float val;
+                memcpy(&bits, p + offs[j], 4);
+                if ((bits & 0x7f800000u) == 0x7f800000u) continue; // skip NaN/Inf
+                memcpy(&val, &bits, 4);
+                // Forward offsets (0x378..0x380) can be signed; extents/Z-ranges are positive.
+                if (j == 1 ? (val != 0.0f && val > -1e6f && val < 1e6f) : (val > 0.0f && val < 1e6f)) {
+                    val *= scales[j];
+                    memcpy(p + offs[j], &val, 4);
+                }
+            }
+        }
+    }
 }
 #ifdef __cplusplus
 extern "C" {
 #endif
 void xcde_graphics_publish(const GraphicsOptions *o);
 bool xcde_graphics_bloom_enhanced(void);
+int xcde_graphics_shadow_filter(void);
 void xcde_graphics_taa_off(bool off);  // the game's temporal AA off this frame (runtime/hle/graphics.c)
 void xcde_graphics_copy(uint64_t destination);
 void xcde_graphics_forget(uint64_t destination);
@@ -146,7 +193,8 @@ void xcde_set_prop_lod_percent(int value);
 static const char *const gfx_labels_es[GFX_COUNT] = {"Sombras", "Máscara de sombras (al reiniciar)", "Resolución de efectos (al reiniciar)",
     "Sombras de nubes", "Oclusión ambiental", "Reflejos en pantalla", "Bloom", "Rayos de luz (god rays)", "Haces de luz",
     "Desenfoque de movimiento", "Desenfoque del pelo", "Filtrado de texturas", "Mapas de sombras (al reiniciar)",
-    "LOD de árboles / rocas (al reiniciar)", "Distancia de dibujado de monstruos"};
+    "LOD de árboles / rocas (al reiniciar)", "Distancia de dibujado de monstruos",
+    "Distancia de sombras", "Filtrado de sombras"};
 static inline const char *gfx_label(int i, int en) { return en ? gfx_labels[i] : gfx_labels_es[i]; }
 static inline const char *gfx_display_lang(int i, int v, int en) {
     if (en) return gfx_display(i, v);
@@ -156,6 +204,8 @@ static inline const char *gfx_display_lang(int i, int v, int en) {
     if (i == GFX_PROP_LOD) { static const char *const x[] = {"Original (1x)", "Bajo (0,5x)", "Alto (1,5x)", "Ultra (2x)"}; return x[v]; }
     if (i == GFX_AO) { static const char *const x[] = {"Original", "Desactivado", "Activado", "Clásica, sin estelas (al reiniciar)"}; return x[v]; }
     if (i == GFX_BLOOM) { static const char *const x[] = {"Original", "Desactivado", "Mejorado"}; return x[v]; }
+    if (i == GFX_SHADOW_DISTANCE) { static const char *const x[] = {"Original (1x)", "Extendida (1,5x)", "Lejana (2x)", "Ultra (3x)"}; return x[v]; }
+    if (i == GFX_SHADOW_FILTER) { static const char *const x[] = {"Original", "PCF suave (9 muestras)", "Ultra suave (16 muestras)"}; return x[v]; }
     if (i == GFX_FILTERING || i == GFX_ACTOR_DISTANCE) return gfx_display(i, v);
     return i == GFX_SHADOW_MASK || i == GFX_EFFECTS_RES ? full[v] : tri[v];
 }
@@ -164,7 +214,7 @@ static inline const char *gfx_display_lang(int i, int v, int en) {
 // cloud shadows) were a second switch for the same effects - two "ambient occlusion" controls in two places. They
 // are folded into these choices at load (gfx_fold_effects_off). All five apply live (F1) in both directions: checked
 // in deterministic captures with XCDE_GRAPHICS_LIVE (hle/graphics.c), and Off skips the passes, not just their output.
-static const int gfx_ui_shadows[] = {GFX_SHADOWS, GFX_SHADOW_MAPS, GFX_SHADOW_MASK, GFX_CLOUD};
+static const int gfx_ui_shadows[] = {GFX_SHADOWS, GFX_SHADOW_MAPS, GFX_SHADOW_MASK, GFX_SHADOW_DISTANCE, GFX_SHADOW_FILTER, GFX_CLOUD};
 static const int gfx_ui_detail[] = {GFX_PROP_LOD, GFX_FILTERING, GFX_ACTOR_DISTANCE};
 static const int gfx_ui_effects[] = {GFX_AO, GFX_REFLECTIONS, GFX_BLOOM, GFX_GODRAYS, GFX_SHAFTS, GFX_MOTION_BLUR, GFX_FUR_BLUR};
 // effects_off bit i -> the option it switched off (quality_policy.h EFFECT_* order).
