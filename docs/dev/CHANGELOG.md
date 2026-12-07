@@ -583,3 +583,4 @@ Review follow-ups on the two commits above (the Windows runtime is still not exe
 
 - Added local caption catalog generation and native speaker cards for matched Japanese gameplay dialogue.
 - Select one of the nine supported caption locales at startup and wrap CJK text at UTF-8 character boundaries.
+- Proposed a narrow Article I exception to ship project-authored subtitle catalogs and their match metadata by default (ADR 0014).

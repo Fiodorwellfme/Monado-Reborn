@@ -13,6 +13,7 @@ tools/gamebuild/gamebuild_stage.py + tools/gamebuild/freeze_gamebuild.py). The p
 Needs appimagetool (https://github.com/AppImage/appimagetool) on PATH or given with --appimagetool.
 """
 import argparse
+from bundle_subtitles import bundle_subtitles
 import os
 from pathlib import Path
 import re
@@ -145,6 +146,7 @@ def main():
         # RecompLauncher reads /recomplauncher.json from the AppImage itself (no file beside it in a release)
         shutil.copy2(ROOT / 'recomplauncher.json', appdir / 'recomplauncher.json')
         shutil.copy2(ROOT / 'data/variants_seed.bin', share / 'variants_seed.bin')
+        bundle_subtitles(ROOT / "translations", bin_)
         if a.release:  # the first-start builder and its resources (AppRun exports XCDE_GAMEBUILD_DIR)
             shutil.copytree(a.gamebuild.resolve(), share / 'gamebuild', symlinks=False,
                             ignore=shutil.ignore_patterns('obj', 'generated', 'progress.txt', '*.log'))

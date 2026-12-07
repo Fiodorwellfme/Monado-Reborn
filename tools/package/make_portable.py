@@ -22,6 +22,7 @@ result is checked with tools/package/package_guard.py.
 Only the standard library is used.
 """
 import argparse
+from bundle_subtitles import bundle_subtitles
 import glob
 import os
 import shutil
@@ -366,6 +367,7 @@ def main():
 
     if not a.no_game:
         copy_game(out)
+    bundle_subtitles(os.path.join(HERE, "..", "..", "translations"), os.path.join(out, "build"))
     if a.release:
         copy_tree(os.path.join('build', 'gamebuild'), os.path.join(out, 'build', 'gamebuild'), 'first-start game code builder/')
         copy_launcher_manifest(out)  # published packages only: its prepare step runs the builder above

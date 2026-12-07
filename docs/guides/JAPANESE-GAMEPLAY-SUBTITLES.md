@@ -15,22 +15,29 @@ python3 tools/media/japanese_voice.py /path/to/romfs/sound/jp.pck generated/subt
   --reviewed /path/to/reviewed-captions.tsv
 ```
 
-Place the resulting catalog beside `xcde.ini` in the Monado data directory.
-Name it for the language of your reviewed lines so Monado can select it from
-the game text language on launch.
+Release packages include the English catalog in the `translations/` folder
+beside the executable. Select Japanese voices in the game to use these
+captions. When a catalog exists for the configured game text language,
+Monado uses it. Otherwise it uses the English catalog.
+
+To add a language to a release, generate its catalog with the command above
+and place it under the repository's `translations/` folder. Both release
+packagers copy all `*-subtitles.tsv` files from that folder. Personal
+catalogs may also be placed in `translations/` beside `xcde.ini`.
 
 | Game text language | Catalog filename |
 | --- | --- |
-| English | `japanese-subtitles.tsv` |
-| Spanish | `japanese-subtitles.es.tsv` |
-| French | `japanese-subtitles.fr.tsv` |
-| German | `japanese-subtitles.de.tsv` |
-| Italian | `japanese-subtitles.it.tsv` |
-| Japanese | `japanese-subtitles.ja.tsv` |
-| Korean | `japanese-subtitles.ko.tsv` |
-| Simplified Chinese | `japanese-subtitles.zh-Hans.tsv` |
-| Traditional Chinese | `japanese-subtitles.zh-Hant.tsv` |
+| English | `english-subtitles.tsv` |
+| Spanish | `spanish-subtitles.tsv` |
+| French | `french-subtitles.tsv` |
+| German | `german-subtitles.tsv` |
+| Italian | `italian-subtitles.tsv` |
+| Japanese | `japanese-subtitles.tsv` |
+| Korean | `korean-subtitles.tsv` |
+| Simplified Chinese | `simplified-chinese-subtitles.tsv` |
+| Traditional Chinese | `traditional-chinese-subtitles.tsv` |
 
-Select your game text language in the launcher and Japanese voices in the
-game’s sound settings. Restart Monado after adding or editing a catalog.
-A locale without a local catalog uses the game's regular subtitle behavior.
+Monado reads catalogs at launch. Restart after adding a file or changing
+the game text language. For compatibility, existing catalogs beside
+`xcde.ini` may retain their original names (`japanese-subtitles.tsv` for
+English and `japanese-subtitles.<locale>.tsv` for other locales).

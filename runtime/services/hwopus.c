@@ -57,26 +57,40 @@ const char *voice_subtitle_standard_font(void) {
     return "font/standard.wifnt";
 }
 
-static FILE *voice_catalog_in(const char *dir, const char *name) {
-    char path[1200];
-    const int size = snprintf(path, sizeof path, "%s/%s", dir, name);
-    return size > 0 && (size_t)size < sizeof path ? xcde_utf8_fopen(path, "rb") : NULL;
+static const char *voice_catalog_name(const char *locale) {
+    static const struct { const char *locale, *name; } catalogs[] = {
+        {"en-US", "english-subtitles.tsv"}, {"fr", "french-subtitles.tsv"},
+        {"de", "german-subtitles.tsv"}, {"es", "spanish-subtitles.tsv"},
+        {"it", "italian-subtitles.tsv"}, {"ja", "japanese-subtitles.tsv"},
+        {"ko", "korean-subtitles.tsv"}, {"zh-Hans", "simplified-chinese-subtitles.tsv"},
+        {"zh-Hant", "traditional-chinese-subtitles.tsv"},
+    };
+    for (unsigned i = 0; i < sizeof catalogs / sizeof *catalogs; ++i)
+        if (!strcmp(locale, catalogs[i].locale)) return catalogs[i].name;
+    return catalogs[0].name;
 }
 
-static void voice_load(void) {
-    const char *locale = voice_subtitle_locale();
-    char name[64], dir[1100];
-    if (!strcmp(locale, "en-US")) snprintf(name, sizeof name, "japanese-subtitles.tsv");
-    else snprintf(name, sizeof name, "japanese-subtitles.%s.tsv", locale);
+static FILE *voice_catalog_in(const char *dir, const char *name, const char *legacy) {
+    char path[1200];
+    int size = snprintf(path, sizeof path, "%s/translations/%s", dir, name);
+    FILE *file = size > 0 && (size_t)size < sizeof path ? xcde_utf8_fopen(path, "rb") : NULL;
+    if (!file && legacy) {
+        size = snprintf(path, sizeof path, "%s/%s", dir, legacy);
+        if (size > 0 && (size_t)size < sizeof path) file = xcde_utf8_fopen(path, "rb");
+    }
+    return file;
+}
 
+static FILE *voice_catalog_open(const char *name, const char *legacy) {
+    char dir[1100];
     FILE *file = NULL;
     if (xcde_utf8_getenv("LARECOMP_DATA_ROOT", dir, sizeof dir) && *dir)
-        file = voice_catalog_in(dir, name);
-    if (!file) file = xcde_utf8_fopen(name, "rb");
+        file = voice_catalog_in(dir, name, legacy);
+    if (!file) file = voice_catalog_in(".", name, legacy);
 #ifndef _WIN32
     if (!file) {
         plat_data_dir(dir, sizeof dir);
-        file = voice_catalog_in(dir, name);
+        file = voice_catalog_in(dir, name, legacy);
     }
 #endif
     if (!file && plat_exe_path(dir, sizeof dir)) {
@@ -84,11 +98,13 @@ static void voice_load(void) {
         if (backslash && (!slash || backslash > slash)) slash = backslash;
         if (slash) {
             *slash = '\0';
-            file = voice_catalog_in(dir, name);
+            file = voice_catalog_in(dir, name, legacy);
         }
     }
-    if (!file) return;
+    return file;
+}
 
+static void voice_read_catalog(FILE *file) {
     char line[2048];
     size_t capacity = 0;
     while (fgets(line, sizeof line, file)) {
@@ -120,8 +136,24 @@ static void voice_load(void) {
         voice_catalog[voice_count++] = entry;
     }
     fclose(file);
-    if (voice_count) qsort(voice_catalog, voice_count, sizeof *voice_catalog, voice_compare);
-    LOG("[voice-subtitles] Loaded %zu clips (%s)\n", voice_count, locale);
+}
+
+static void voice_load(void) {
+    const char *locale = voice_subtitle_locale();
+    const bool is_english = !strcmp(locale, "en-US");
+    char legacy[64];
+    snprintf(legacy, sizeof legacy, "japanese-subtitles.%s.tsv", locale);
+    FILE *file = voice_catalog_open(voice_catalog_name(locale), is_english ? "japanese-subtitles.tsv" : legacy);
+    if (file) voice_read_catalog(file);
+    if (!voice_count && !is_english) {
+        locale = "en-US";
+        file = voice_catalog_open(voice_catalog_name(locale), "japanese-subtitles.tsv");
+        if (file) voice_read_catalog(file);
+    }
+    if (voice_count) {
+        qsort(voice_catalog, voice_count, sizeof *voice_catalog, voice_compare);
+        LOG("[voice-subtitles] Loaded %zu clips (%s)\n", voice_count, locale);
+    }
 }
 
 bool voice_subtitles_available(void) {

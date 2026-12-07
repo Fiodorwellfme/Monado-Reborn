@@ -11,9 +11,11 @@ entry with the reason.
 2. Everything derived lives in `targets/`, `build/`, `generated/`, `cache/`, ignored by git.
 3. The packager MUST fail when it finds a derived file (`tools/package/package_guard.py`, run by CI and by a unit test).
 4. Allowed: public SDK API names, addresses, counts and version-check hashes.
-5. One named exception: `data/variants_seed.bin`, numeric pipeline-state keys recorded by our own runtime (no shader
+5. Named exceptions: `data/variants_seed.bin`, numeric pipeline-state keys recorded by our own runtime (no shader
    code, assets or text), may be in the repository and in packages ([ADR 0013](docs/adr/0013-variant-seed-publication.md);
-   changelog 2026-12-02). Anything else of that kind needs its own ADR.
+   changelog 2026-12-02). The release subtitle catalogs under `translations/`
+   may also include project-authored captions and their audio match metadata
+   ([ADR 0014](docs/adr/0014-bundled-subtitle-catalogs.md)). Anything else of that kind needs its own ADR.
 
 ### Article II — Your own dump, no keys
 1. Only `exefs/` and `romfs/` already decrypted from the user's own copy are accepted: extracted to folders, or in a
