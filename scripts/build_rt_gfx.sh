@@ -25,6 +25,7 @@ fail=0
 for f in $RT; do
   pick "$f" || continue
   o=build/rt/$(echo $f | tr / _).o; extra=""
+  [ "$f" = hle/party ] && extra="-DXCDE_GFX"
   [ "$f" = host/main_boot ] && { o=build/rt/host_main_boot_gfx.o; extra="-DXCDE_GFX"; }
   case "$f" in kernel|platform/windows|hle/collision_bvh) extra="$extra -O2" ;; esac
   # [XCDE] Recomp Achievements: the vendored SDK's include paths (third_party/rl_achievements/README.md)

@@ -97,7 +97,9 @@ enum OverlayArt {
     PreviewArtCooldownBase,
     PreviewArtCooldownArc,
     PreviewArtRun,
-    OverlayArtWithPreviewCount
+    SubtitleFaces,
+    SubtitleCards = SubtitleFaces + 22,
+    OverlayArtWithPreviewCount = SubtitleCards + 22
 };
 
 struct OverlaySprite {

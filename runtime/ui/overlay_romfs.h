@@ -184,7 +184,7 @@ static std::vector<Record> load_preview_art() {
         {"mnu026_cont01", 44, 12, 12, 56, 56},
         {"icon_arts", 0, 1164, 1329, 65, 63},
     };
-    static_assert(IM_ARRAYSIZE(sources) == OverlayArtWithPreviewCount - OverlayArtCount);
+    static_assert(IM_ARRAYSIZE(sources) == SubtitleFaces - OverlayArtCount);
     std::vector<Record> result;
     result.reserve(IM_ARRAYSIZE(sources));
     const char *last_name = "";
@@ -233,10 +233,16 @@ static std::vector<Record> load_preview_art() {
                 pixel[channel] = (pixel[channel] * (169 - fill) + empty_color[channel] * fill) / 169;
         }
     }
+    if (voice_subtitles_available()) {
+        const Record faces = texture(read("image/icon_face_s.wilay"), 0);
+        for (unsigned i = 0; i < 22; ++i)
+            result.push_back(crop(faces, i % 9 * 64, i / 9 * 64, 64, 64));
+    } else {
+        result.resize(SubtitleCards - OverlayArtCount);
+    }
     const Record portrait_mask = texture(read("image/mnu003_cont01.wilay"), 7);
     if (!portrait_mask.pixels.empty()) {
-        for (const OverlayArt art : {PreviewAffinityShulk, PreviewAffinitySharla}) {
-            Record &portrait = result[art - OverlayArtCount];
+        auto mask_face = [&](Record &portrait) {
             for (unsigned y = 0; y < portrait.height; ++y) {
                 for (unsigned x = 0; x < portrait.width; ++x) {
                     const unsigned mx = x * portrait_mask.width / portrait.width;
@@ -245,7 +251,69 @@ static std::vector<Record> load_preview_art() {
                     alpha = alpha * portrait_mask.pixels[4ull * (my * portrait_mask.width + mx) + 3] / 255;
                 }
             }
+        };
+        mask_face(result[PreviewAffinityShulk - OverlayArtCount]);
+        mask_face(result[PreviewAffinitySharla - OverlayArtCount]);
+        for (unsigned art = SubtitleFaces; art < SubtitleCards; ++art)
+            mask_face(result[art - OverlayArtCount]);
+    }
+    // Bake the ring over the face so their overlap is faded only once.
+    const Record &ring = result[PreviewAffinityRing - OverlayArtCount];
+    for (unsigned art = SubtitleFaces; art < SubtitleCards && !ring.pixels.empty(); ++art) {
+        Record &portrait = result[art - OverlayArtCount];
+        if (portrait.pixels.empty()) continue;
+        const auto face = portrait.pixels;
+        const unsigned width = portrait.width, height = portrait.height;
+        for (unsigned y = 0; y < height; ++y) {
+            for (unsigned x = 0; x < width; ++x) {
+                auto *out = &portrait.pixels[4ull * (y * width + x)];
+                const auto *edge = &ring.pixels[4ull * (y * ring.height / height * ring.width +
+                                                      x * ring.width / width)];
+                const auto *inside = x >= 2 && x < width - 2 && y >= 2 && y < height - 2
+                    ? &face[4ull * ((y - 2) * height / (height - 4) * width +
+                                    (x - 2) * width / (width - 4))] : nullptr;
+                const unsigned face_alpha = inside ? inside[3] * (255 - edge[3]) : 0;
+                const unsigned ring_alpha = edge[3] * 255;
+                const unsigned total_alpha = face_alpha + ring_alpha;
+                if (total_alpha) {
+                    for (unsigned channel = 0; channel < 3; ++channel) {
+                        const unsigned face_color = inside ? inside[channel] * face_alpha : 0;
+                        out[channel] = (edge[channel] * ring_alpha + face_color) / total_alpha;
+                    }
+                }
+                out[3] = (total_alpha + 127) / 255;
+            }
         }
+    }
+    if (voice_subtitles_available()) {
+        const Record plate = result[PreviewToast - OverlayArtCount];
+        for (unsigned art = SubtitleFaces; art < SubtitleCards; ++art) {
+            const Record &face = result[art - OverlayArtCount];
+            if (plate.width != 344 || plate.height != 88 || face.width != 64 || face.height != 64) {
+                result.emplace_back();
+                continue;
+            }
+
+            // Inset the composited 64 px badge in the plate at its 32 px
+            // layout size. Both colors then share one texture sample and fade.
+            Record card = plate;
+            for (unsigned y = 0; y < 32; ++y) {
+                for (unsigned x = 0; x < 32; ++x) {
+                    const auto *badge = &face.pixels[4ull * (y * 2 * face.width + x * 2)];
+                    auto *dst = &card.pixels[4ull * ((22 + y) * plate.width + 291 + x)];
+                    const unsigned badge_alpha = badge[3] * 255;
+                    const unsigned plate_alpha = dst[3] * (255 - badge[3]);
+                    const unsigned combined = badge_alpha + plate_alpha;
+                    if (!combined) continue;
+                    for (unsigned c = 0; c < 3; ++c)
+                        dst[c] = (badge[c] * badge_alpha + dst[c] * plate_alpha) / combined;
+                    dst[3] = (combined + 127) / 255;
+                }
+            }
+            result.push_back(std::move(card));
+        }
+    } else {
+        result.resize(OverlayArtWithPreviewCount - OverlayArtCount);
     }
     Record &stripes = result[PreviewWarning - OverlayArtCount];
     for (unsigned y = 0; y < stripes.height; ++y) {
@@ -404,7 +472,8 @@ static bool title_layers(const std::array<Glyph, 128> &glyphs, int cw, int ch, i
 static std::vector<Record> load(bool mincho = false) {
     std::vector<Record> records;
     if (!mincho && !load_art(records)) return {};
-    const Bytes font = read(mincho ? "font/mincho.wifnt" : "font/standard.wifnt");
+    const char *standard = voice_subtitles_available() ? voice_subtitle_standard_font() : "font/standard.wifnt";
+    const Bytes font = read(mincho ? "font/mincho.wifnt" : standard);
     if (font.size() < 64 || memcmp(font.data(), "LAFT", 4)) return {};
     const size_t info = word(font, 12), settings = word(font, 44);
     const unsigned count = word(font, 20), reduction = word(font, 48);
@@ -426,7 +495,7 @@ static std::vector<Record> load(bool mincho = false) {
         const unsigned metric = word(font, info + 4 * i), code = metric & 65535;
         if (mincho && (code < 32 || code > 126)) continue;
         if (!(code >= 32 && code <= 255) && code != 0x2013 && code != 0x2014 && code != 0x2019 &&
-            code != 0x2026 && code != 0x2190 && code != 0x2192) continue;
+            code != 0x2026 && code != 0x2190 && code != 0x2192 && !voice_subtitles_uses_glyph(code)) continue;
         const unsigned x = i % cols * cw, y = i / cols * ch;
         const unsigned left = metric >> 16 & 255, advance = metric >> 24;
         const unsigned span = std::max(advance, 1u);
