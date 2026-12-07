@@ -11,12 +11,17 @@ void xcde_graphics_publish(const GraphicsOptions *o) { atomic_store_explicit(&re
 bool xcde_graphics_bloom_enhanced(void) {
     return gfx_value(atomic_load_explicit(&request, memory_order_acquire), GFX_BLOOM) == GFX_BLOOM_ENHANCED;
 }
+// [XCDE] Renderer reads the published live Soft-Shadow Filtering mode.
+int xcde_graphics_shadow_filter(void) {
+    return gfx_value(atomic_load_explicit(&request, memory_order_acquire), GFX_SHADOW_FILTER);
+}
 // Per-view configurations can be reused without another memcpy. Restore only
 // the fields our previous overlay actually changed, before native camera setup.
 // A new native copy supersedes that saved state. This makes On/Off -> Original
 // reversible while preserving camera restrictions and authored/mod values.
-// (the last field, 0x111, is the game's temporal AA flag (lib_nx.ini tmaa): see xcde_game_taa_off below)
-static const unsigned overlay_offsets[]={0x3ad,0x17c,0x19c,0x492,0x3c,0xec,0x520,0x204,0x53d,0x368,0x47c,0x2b0,0x2b4,0x111};
+// (0x111 is the game's temporal AA flag; 0x394..0x39c, 0x36c..0x374, 0x378..0x380 are shadow cascade splits)
+static const unsigned overlay_offsets[]={0x3ad,0x17c,0x19c,0x492,0x3c,0xec,0x520,0x204,0x53d,0x368,0x47c,0x2b0,0x2b4,0x111,
+    0x394,0x398,0x39c,0x36c,0x370,0x374,0x378,0x37c,0x380};
 enum { OVERLAY_FIELDS = sizeof overlay_offsets/sizeof *overlay_offsets };
 static unsigned overlay_width(unsigned field) { return field<9 || field==13 ? 1 : 4; }
 _Static_assert(OVERLAY_FIELDS<=32,"overlay field mask");
@@ -87,8 +92,15 @@ void xcde_graphics_finish(uint64_t destination) {
     static uint64_t last=UINT64_MAX;
     if(bits==last)return;
     last=bits;
-    rt_logf("[graphics-final] options=%llx cloud=%u tssao=%u ssao=%u ssr=%u bloom=%u godrays=%u shafts=%u motion=%u fur=%u taa=%u\n",
-        (unsigned long long)bits,p[0x3ad],p[0x17c],p[0x19c],p[0x492],p[0x3c],p[0xec],p[0x520],p[0x204],p[0x53d],p[0x111]);
+    float shw_ext[3], shw_fwd[3], shw_zrg[3];
+    memcpy(shw_ext, p + 0x394, 12);
+    memcpy(shw_fwd, p + 0x378, 12);
+    memcpy(shw_zrg, p + 0x36c, 12);
+    rt_logf("[graphics-final] options=%llx cloud=%u tssao=%u ssao=%u ssr=%u bloom=%u godrays=%u shafts=%u motion=%u fur=%u taa=%u shw_ext=(%.1f,%.1f,%.1f) shw_fwd=(%.1f,%.1f,%.1f) shw_zrg=(%.1f,%.1f,%.1f)\n",
+        (unsigned long long)bits,p[0x3ad],p[0x17c],p[0x19c],p[0x492],p[0x3c],p[0xec],p[0x520],p[0x204],p[0x53d],p[0x111],
+        (double)shw_ext[0],(double)shw_ext[1],(double)shw_ext[2],
+        (double)shw_fwd[0],(double)shw_fwd[1],(double)shw_fwd[2],
+        (double)shw_zrg[0],(double)shw_zrg[1],(double)shw_zrg[2]);
 }
 
 // Size and LOD choices are latched on first use: UI changes require a restart,

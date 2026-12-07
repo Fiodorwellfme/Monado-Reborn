@@ -10122,13 +10122,20 @@ static VkDescriptorSet stage_set_ex(Prog *p, VkDescriptorSetLayout layout, uint3
             }
             if (rscale_row0) memcpy(rs[0], rscale_row0, 16);
             else { rs[0][0] = 1.0f; rs[0][1] = 1.0f; rs[0][2] = 0.0f; rs[0][3] = 0.0f; }
+            int shadow_filter_mode = stage == 1 ? xcde_graphics_shadow_filter() : 0;
+            float shadow_filter_rad = shadow_filter_mode == GFX_SHADOW_FILTER_PCF ? 1.5f
+                                    : shadow_filter_mode == GFX_SHADOW_FILTER_ULTRA ? 2.75f : 0.0f;
             for (int t = 0; t < ntex; t++) {
                 rs[1 + t][0] = tex_sc[sg][t][0]; rs[1 + t][1] = tex_sc[sg][t][1]; rs[1 + t][2] = tex_d16[sg][t];
-                rs[1 + t][3] = tex_depth[sg][t];  // [XCDE] #96: rgather's depth flag
-                if (!tex_depth[sg][t] && rgather_lerp(tex_sc[sg][t])) rs[1 + t][3] = 2;  // [XCDE] #120
-                if (stage == 1 && g_hr.on && g_hr.vs_hit && si->tex[t].scaled_gather && tex_wh[sg][t][0] == g_hr.w &&
-                    tex_wh[sg][t][1] == g_hr.h && tex_sc[sg][t][0] == g_hr.sx && tex_sc[sg][t][1] == g_hr.sy)
-                    rs[1 + t][3] = 1;  // (the half-res grid now runs at its physical size: its own texels)
+                if (stage == 1 && si->tex[t].shadow) {
+                    rs[1 + t][3] = shadow_filter_rad;  // [XCDE] rotated-disk PCF radius in texels (0 = original)
+                } else {
+                    rs[1 + t][3] = tex_depth[sg][t];  // [XCDE] #96: rgather's depth flag
+                    if (!tex_depth[sg][t] && rgather_lerp(tex_sc[sg][t])) rs[1 + t][3] = 2;  // [XCDE] #120
+                    if (stage == 1 && g_hr.on && g_hr.vs_hit && si->tex[t].scaled_gather && tex_wh[sg][t][0] == g_hr.w &&
+                        tex_wh[sg][t][1] == g_hr.h && tex_sc[sg][t][0] == g_hr.sx && tex_sc[sg][t][1] == g_hr.sy)
+                        rs[1 + t][3] = 1;  // (the half-res grid now runs at its physical size: its own texels)
+                }
                 if (stage == 1 && g_draw_wide_remap && tex_presented[sg][t] &&
                     tex_sc[sg][t][0] != tex_sc[sg][t][1] && tex_alloc[sg][t][0] && tex_alloc[sg][t][1]) {
                     float u = fminf(tex_sc[sg][t][0], tex_sc[sg][t][1]);

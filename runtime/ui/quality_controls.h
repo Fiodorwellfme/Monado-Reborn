@@ -96,6 +96,10 @@ static inline const char *monado_gfx_tooltip(int i, bool en) {
                                 : "Desactivado quita el sombreado dinámico (también las sombras de nubes); el sombreado precalculado se queda.";
     case GFX_SHADOW_MAPS: return en ? "Cascade shadow-map resolution. 2048 px: four times the original texels."
                                     : "Resolución de los mapas de sombras en cascada. 2048 px: cuatro veces los texels originales.";
+    case GFX_SHADOW_DISTANCE: return en ? "Extends shadow cascade coverage further into open areas (applies live). Best paired with 2048 px shadow maps."
+                                        : "Extiende el alcance de las cascadas de sombras en zonas abiertas (en vivo). Recomendado con mapas de 2048 px.";
+    case GFX_SHADOW_FILTER: return en ? "Upgrades shadow-map sampling with rotated-disk PCF soft filtering (applies live)."
+                                      : "Mejora el filtrado de sombras con PCF suave en disco rotado (en vivo).";
     case GFX_CLOUD: return en ? "Shadows Off takes priority over this setting." : "Sombras Desactivado tiene prioridad sobre este ajuste.";
     case GFX_PROP_LOD: return en ? "Intermediate mesh-LOD transitions of recognized trees, ivy and rocks only; final distances stay."
                                  : "Solo las transiciones intermedias de LOD de árboles, hiedra y rocas reconocidos; las distancias finales no cambian.";

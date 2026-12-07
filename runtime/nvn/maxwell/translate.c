@@ -72,6 +72,7 @@ typedef struct {
     bool uses_branches, uses_cc, uses_local, uses_vid, uses_iid, uses_frag_coord, uses_front_facing, uses_lane;
     bool uses_rscale;  // resolution-scale table (fragment/compute only)
     bool uses_scaled_gather;  // [XCDE] rgather helper emitted (scaled_gather.h)
+    bool uses_soft_shadow;    // [XCDE] rshadow2d helper emitted (soft_shadow.h)
     uint32_t flat_mask;           // fragment inputs using constant (flat) interpolation
     uint32_t noperspective_mask;  // fragment inputs using pass (linear) interpolation
     uint32_t omap_target, omap_depth;
@@ -772,7 +773,18 @@ static void glsl_sample(Ctx *c, char *out, int slot, const char *const *co, cons
     }
     char e[2000], ex[300] = "";
     if (extra) snprintf(ex, sizeof ex, ", %s", extra);
-    if (lod_kind == 0) snprintf(e, sizeof e, "texture(t%d, %s%s)", slot, P, ex);
+    static _Thread_local int soft_shw = -1;
+    if (soft_shw < 0) { const char *ev = getenv("XCDE_SOFT_SHADOW"); soft_shw = !(ev && *ev == '0'); }
+    if (t->shadow && soft_shw && c->stage == STAGE_FRAGMENT && !extra &&
+        ((type == TEXTYPE_2D && (lod_kind == 0 || lod_kind == 1)) || (type == TEXTYPE_2D_ARRAY && lod_kind == 0))) {
+        c->uses_rscale = c->uses_soft_shadow = true;
+        if (type == TEXTYPE_2D && lod_kind == 0)
+            snprintf(e, sizeof e, "rshadow2d(t%d, %s, rscale[%d].w)", slot, P, slot + 1);
+        else if (type == TEXTYPE_2D && lod_kind == 1)
+            snprintf(e, sizeof e, "rshadow2d_lod(t%d, %s, %s, rscale[%d].w)", slot, P, lod, slot + 1);
+        else
+            snprintf(e, sizeof e, "rshadow2d_arr(t%d, %s, rscale[%d].w)", slot, P, slot + 1);
+    } else if (lod_kind == 0) snprintf(e, sizeof e, "texture(t%d, %s%s)", slot, P, ex);
     else if (lod_kind == 1) snprintf(e, sizeof e, "textureLod(t%d, %s%s, %s)", slot, P, ex, lod);
     else snprintf(e, sizeof e, "texture(t%d, %s%s, %s)", slot, P, ex, lod);
     if (t->shadow) sprintf(out, "vec4(%s)", e);
@@ -2436,6 +2448,7 @@ static const char *glsl_sampler_type(const ShaderTexture *t) {
 }
 
 #include "scaled_gather.h"
+#include "soft_shadow.h"
 
 // Declarations + entry point around the (rewritten) body; mirrors the MSL assembly in maxwell_translate.
 static ShaderInfo *glsl_finish(Ctx *c, int flow_mode, bool dbg) {
@@ -2535,6 +2548,7 @@ static ShaderInfo *glsl_finish(Ctx *c, int flow_mode, bool dbg) {
         }
     }
     if (c->uses_scaled_gather) sp(&s, "%s", scaled_gather_glsl);  // [XCDE] rgather
+    if (c->uses_soft_shadow) sp(&s, "%s", soft_shadow_glsl);      // [XCDE] rshadow2d
     if (stage == STAGE_VERTEX) {
         for (int i = 0; i < 32; i++) {
             if (!(c->in_attr_mask & (1u << i))) continue;
