@@ -206,8 +206,8 @@ class ManifestSettings(unittest.TestCase):
             if not seen or seen[-1] != g:
                 self.assertNotIn(g, seen, f'group {g} is split')
                 seen.append(g)
-        self.assertEqual({g['id'] for g in self.manifest['groups']}, {'Cheats', 'Troubleshooting'})
-        self.assertTrue(all(g['advanced'] for g in self.manifest['groups']))
+        self.assertEqual({g['id'] for g in self.manifest['groups']}, {'Cheats', 'Quality of life', 'Troubleshooting'})
+        self.assertEqual({g['id'] for g in self.manifest['groups'] if g['advanced']}, {'Cheats', 'Troubleshooting'})  # Quality of life is a normal visible group
 
     def test_every_setting_has_defaults_for_what_it_shows(self):
         # Before the game first saves xcde.ini, the launcher shows a setting from its defaults.

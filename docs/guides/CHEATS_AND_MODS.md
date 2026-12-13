@@ -10,7 +10,7 @@ Native save formats are unchanged throughout.
 
 ## Cheats (F1 → Cheats / Trucos)
 
-Each one starts off. Changes apply at once during play; **Apply** writes them to `xcde.ini` for the next start.
+Every cheat sits behind a master switch, `cheats_enabled` in `xcde.ini` (the launcher's **Enable cheats** checkbox, at the top of its Cheats tab), and it starts off. An `xcde.ini` from before this switch, with cheats already turned on and no `cheats_enabled` key, is treated as enabled, so existing setups keep working with nothing to re-pick; the switch starts off only when no cheats are configured. While it is off no cheat is active — the game plays as originally intended, the F1 menu has no Cheats tab, and the launcher shows every option on its Cheats tab greyed out (the configured values are kept and apply again once cheats are enabled). Features that give no advantage — the 99 save slots, auto-loot, suppressed loot notifications and the overflow stash — are not cheats: they live on the separate **Quality of life** tab (in both the launcher and the F1 menu) and are not gated by this switch. Each cheat also starts off individually. Changes apply at once during play; **Apply** writes them to `xcde.ini` for the next start.
 
 | Option | `xcde.ini` keys | Effect |
 |---|---|---|
@@ -90,7 +90,7 @@ On by default. The Save and Load lists hold 99 manual slots plus the autosave. T
 the logical record list and the separate CPU thumbnail arena are larger. Title *Continue* and the title's save-presence
 check scan the extra files too. Files keep the game's own names and format.
 
-Turn it off in the launcher (Cheats → Save files) or with `save_slots_99 = 0` in `xcde.ini`, before starting the game.
+Turn it off in the launcher (Quality of life → Save files) or with `save_slots_99 = 0` in `xcde.ini`, before starting the game.
 The game's own list returns: the autosave plus three manual slots (files `00`–`02`), and *Continue* and the save-presence
 check only look at those. Saves in slots 4–99 stay in `save/` but are not listed until the option is turned back on;
 while it is off, new saves use the native slots. The larger buffers stay reserved, but every save-list, sort and

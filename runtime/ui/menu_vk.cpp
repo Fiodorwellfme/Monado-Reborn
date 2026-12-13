@@ -809,8 +809,9 @@ static void ui(void) {
     bool reset_section_scroll = false;
     bool focus_footer = false;
     compact_selector_id = 0;
-    const char *sections[] = {T("Graphics"), T("Audio"), "HUD", T("Controls"), T("Cheats"), "Mods",
-                              T("Advanced")};
+    const char *sections[] = {T("Graphics"), T("Audio"), "HUD", T("Controls"), T("Cheats"), T("Quality of life"), "Mods",
+                              T("Advanced")};  // [XCDE] index 5 = Quality of life (no-advantage features, always present)
+    if (!g_settings.cheats_enabled && section == 4) section = 3;  // [XCDE] master switch off: there is no Cheats tab to stay on
     const ImGuiWindowFlags fixed = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
     if (!skinned) ImGui::SetNextWindowBgAlpha(0.92f);
@@ -855,6 +856,7 @@ static void ui(void) {
             if (focus_footer || from_footer) ImGui::NavMoveRequestCancel();
             const int tab_to_focus = from_footer ? last_tab : focus_tabs ? section : -1;
             for (int i = 0; i < IM_ARRAYSIZE(sections); ++i) {
+                if (i == 4 && !g_settings.cheats_enabled) continue;  // [XCDE] master switch off: no Cheats tab in the F1 menu
                 const bool navigating_tabs = nav.NavWindow == tabs && nav.NavCursorVisible && nav.NavId != 0;
                 const bool selected = tab_to_focus >= 0 ? i == tab_to_focus :
                     !focus_footer && !footer_focused &&
@@ -912,6 +914,7 @@ static void ui(void) {
             if (dropdown) {
                 bool picked_section = false;
                 for (int i = 0; i < IM_ARRAYSIZE(sections); ++i) {
+                    if (i == 4 && !g_settings.cheats_enabled) continue;  // [XCDE] master switch off: no Cheats tab in the F1 menu
                     if (ImGui::Selectable(sections[i], section == i)) {
                         section = i;
                         picked_section = true;
@@ -932,6 +935,7 @@ static void ui(void) {
         ImGui::SetNavCursorVisibleAfterMove();
     }
     const auto show_section = [&](int i) {
+        if (i == 4 && !g_settings.cheats_enabled) return false;  // [XCDE] master switch off: no Cheats tab (unskinned tab bar either)
         if (skinned) return i == section;
         if (!ImGui::BeginTabItem(sections[i])) return false;
         static int unskinned_section = -1;
@@ -1301,6 +1305,12 @@ static void ui(void) {
             bool cheats_changed = monado_cheat_exploration(&g_settings, lang);
             cheats_changed |= monado_cheat_controls(&g_settings, lang, overlay_slider<int>);
             if (cheats_changed) xcde_cheats_publish(&g_settings);
+            if (!skinned) ImGui::EndTabItem();
+        }
+        if (show_section(5)) {
+            const int lang = g_settings.ui_lang;
+            ImGui::SeparatorText(T("Exploration"));
+            if (monado_qol_controls(&g_settings, lang)) xcde_cheats_publish(&g_settings);  // [XCDE] Quality of life: own toggles, not gated by the cheats master switch
             // [XCDE] GH-379: Overflow Inventory Stash viewer & management
             const size_t stash_total = xcde_overflow_stash_total_count();
             if (g_settings.overflow_inventory_stash || stash_total > 0) {
@@ -1365,11 +1375,11 @@ static void ui(void) {
             }
             if (!skinned) ImGui::EndTabItem();
         }
-        if (show_section(5)) {
+        if (show_section(6)) {
             if (mods_section(g_settings.ui_lang)) { saved_note = false; dirty = true; }
             if (!skinned) ImGui::EndTabItem();
         }
-        if (show_section(6)) {
+        if (show_section(7)) {
             const int lang = g_settings.ui_lang;
             overlay_checkbox(T("Skip launcher on startup"), &g_settings.skip_launcher);
             ImGui::SetItemTooltip("%s", T("Starts the game directly on launch instead of opening the launcher.\nUntick and click Save settings to show the launcher again on the next launch."));

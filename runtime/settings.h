@@ -138,6 +138,7 @@ typedef struct {
     int hdr_saturation_percent;
     int hdr_gamma_percent;
     // [XCDE] Optional gameplay cheats (ported from Monado II; runtime/cheats_options.h): each off by default, live from F1.
+    bool cheats_enabled;  // [XCDE] master switch for every cheat below (xcde.ini cheats_enabled, off by default): off = no cheat is active, no F1 Cheats tab, launcher greys them out; the configured values are kept
     bool cheat_damage_dealt, cheat_damage_received, cheat_exp, cheat_ap, cheat_sp, cheat_gold, cheat_enemy_health, cheat_party_affinity;
     int cheat_damage_dealt_percent, cheat_damage_received_percent, cheat_exp_percent, cheat_ap_percent,
         cheat_sp_percent, cheat_gold_percent, cheat_enemy_health_percent;  // 100 = 1.00x (0..2000; enemy health 10..2000)

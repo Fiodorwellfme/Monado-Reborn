@@ -15,6 +15,13 @@ static inline bool monado_cheat_exploration(Settings *s, int lang) {
     ImGui::SetItemTooltip("%s", xcde_ui_text(lang, "Raises the field camera with the controlled character's jumps, so a high jump stays in view.\nThe camera controls, collisions and cutscenes are unchanged."));
     changed |= ImGui::Checkbox(xcde_ui_text(lang, "No crystal mining delay"), &s->cheat_mine_no_delay);  // [XCDE] GH-401
     ImGui::SetItemTooltip("%s", xcde_ui_text(lang, "Crystal deposits can be mined again as soon as the mining action ends, with no cooldown pause between attempts.\nThe mining action, the crystals obtained and the deposit respawn time are unchanged."));
+    return changed;
+}
+
+// [XCDE] Quality-of-life controls: convenience features that give no advantage (no Casual achievements, not gated by
+// the cheats master switch). They live on their own tab in both the launcher and the F1 menu.
+static inline bool monado_qol_controls(Settings *s, int lang) {
+    bool changed = false;
     changed |= ImGui::Checkbox(xcde_ui_text(lang, "Auto-loot enemy drops"), &s->auto_loot_enemy_drops);  // [XCDE] GH-368
     ImGui::SetItemTooltip("%s", xcde_ui_text(lang, "Automatically collects items dropped by defeated enemies without spawning treasure chests on the field.\nChest rarity, drop rates and achievements are unchanged."));
     changed |= ImGui::Checkbox(xcde_ui_text(lang, "Suppress loot notifications"), &s->suppress_loot_notifications);  // [XCDE] GH-368

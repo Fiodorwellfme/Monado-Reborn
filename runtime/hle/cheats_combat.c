@@ -74,7 +74,7 @@ bool cheats_skip_fall_damage(Cpu *c) {
     // The emitter uses the original no-damage return path; the caller retains
     // landing animation, movement resets and post-landing state transitions.
     const XcdeCheats options = xcde_cheats_snapshot();
-    bool skip = options.no_fall_damage && (uint32_t)c->x[23] == 2 && !(c->x[22] & 1);
+    bool skip = options.cheats_enabled && options.no_fall_damage && (uint32_t)c->x[23] == 2 && !(c->x[22] & 1);  // [XCDE] master switch off: native landing damage
     if (ENV("XCDE_CHEAT_TRACE")) LOG("[cheats] landing kind %u forced %u -> %s\n", (unsigned)c->x[23], (unsigned)(c->x[22] & 1),
                 skip ? "no damage" : "native");
     return skip;
@@ -85,6 +85,7 @@ uint32_t xcde_cheats_jump_scale(void) {
     // (f_7000429b00 in the checked 2.0.0 main). 1.0 keeps the native jump; 8.0 is the community "jump x8" code.
     // Only the scale changes: the game still computes the impulse and resolves the landing itself.
     const XcdeCheats options = xcde_cheats_snapshot();
-    if (ENV("XCDE_CHEAT_TRACE")) LOG("[cheats] jump height scale %s\n", options.high_jump ? "x8" : "x1");
-    return options.high_jump ? 0x41000000u /* 8.0f */ : 0x3F800000u /* 1.0f */;
+    const bool high_jump = options.cheats_enabled && options.high_jump;  // [XCDE] master switch off: native jump
+    if (ENV("XCDE_CHEAT_TRACE")) LOG("[cheats] jump height scale %s\n", high_jump ? "x8" : "x1");
+    return high_jump ? 0x41000000u /* 8.0f */ : 0x3F800000u /* 1.0f */;
 }

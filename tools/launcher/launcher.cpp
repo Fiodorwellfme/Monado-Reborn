@@ -559,6 +559,7 @@ static void load() {
     FILE *f = xcde_utf8_fopen(path("xcde.ini").c_str(), "r");
     if (!f) { g.ui_lang = xcde_ui_lang_detect(); return; }  // (first run: follow the OS language)
     bool saw_launcher_lang = false;
+    bool saw_cheats_enabled = false;  // [XCDE] master switch key present? (absent + cheats configured = pre-switch ini: see below)
     int layout = 1;  // (bind_layout: an older file's keyboard lines are the old layout - the new defaults replace them)
     bool joined[NACT] = {};  // (inputs set by a bind_keys_ line)
     bool pad_joined[NPAD] = {};  // [XCDE] GitHub #387: (buttons set by a bind_pads_ line: it wins, as in bindings.c)
@@ -616,6 +617,7 @@ static void load() {
         else if (!strcmp(k, "run_speed")) { float x = (float)atof(v); g.run_speed = x < 1.0f ? 1.0f : x > 2.0f ? 2.0f : x; }
         else if (!strcmp(k, "run_speed_combat_default")) g.run_speed_combat_default = xcde_cheat_enabled(v);  // [XCDE] GitHub #365
         else if (!strcmp(k, "climb_speed")) { float x = (float)atof(v); g.climb_speed = x < 1.0f ? 1.0f : x > 2.0f ? 2.0f : x; }  // [XCDE] GitHub #402
+        else if (!strcmp(k, "cheats_enabled")) { saw_cheats_enabled = true; g.cheats.cheats_enabled = xcde_cheat_enabled(v); }  // [XCDE] master switch, off by default
         // [XCDE] Monado II cheats: the same keys and value rules as the game (runtime/host/settings_ini.c)
 #define LOAD_CHEAT(name, minimum) \
         else if (!strcmp(k, "cheat_" #name)) g.cheats.cheat_##name = xcde_cheat_enabled(v); \
@@ -705,6 +707,16 @@ static void load() {
         else if (!strcmp(k, "gamebuild_in_dump")) g.gamebuild_in_dump = atoi(v) != 0;
     }
     fclose(f);
+    if (!saw_cheats_enabled && !g.cheats.cheats_enabled) {
+        // [XCDE] Migration (as in the game, settings_ini.c): a pre-switch ini with cheats already on keeps them on,
+        // so the controls below are not greyed out and nothing needs re-picking. Quality-of-life toggles never imply it.
+#define CHEAT_CONFIGURED(name, minimum) || g.cheats.cheat_##name
+        g.cheats.cheats_enabled = false XCDE_CHEAT_MULTIPLIERS(CHEAT_CONFIGURED)
+            || g.cheats.cheat_no_fall_damage || g.cheats.cheat_high_jump || g.cheats.cheat_mine_no_delay
+            || g.cheats.cheat_chest_tier != XCDE_CHEST_TIER_NATIVE || g.cheats.camera_follow_jump
+            || g.run_speed > 1.0f || g.climb_speed > 1.0f;
+#undef CHEAT_CONFIGURED
+    }
     { std::string env_lang = env_u8("XCDE_UI_LANG"); int parsed = xcde_ui_lang_find(env_lang.c_str());
       if (parsed >= 0) g.ui_lang = parsed;  // ($XCDE_UI_LANG overrides the file, for tests and support)
       else if (!saw_launcher_lang) g.ui_lang = xcde_ui_lang_detect(); }  // (first run: follow the OS language)
@@ -761,6 +773,7 @@ static bool save() {
     fprintf(f, "run_speed = %.2f\n", g.run_speed);
     fprintf(f, "run_speed_combat_default = %d\n", g.run_speed_combat_default);  // [XCDE] GitHub #365
     fprintf(f, "climb_speed = %.2f\n", g.climb_speed);  // [XCDE] GitHub #402
+    fprintf(f, "cheats_enabled = %d\n", g.cheats.cheats_enabled);  // [XCDE] master switch (off = original game, no active cheats)
     // [XCDE] Monado II cheats: out-of-range multipliers are written as 1.00x, as the game does (settings_ini.c)
 #define SAVE_CHEAT(name, minimum) fprintf(f, "cheat_" #name " = %d\ncheat_" #name "_percent = %d\n", \
         g.cheats.cheat_##name, xcde_cheat_percent_bound(g.cheats.cheat_##name##_percent, minimum));
@@ -2602,9 +2615,9 @@ static void tab_controls() {
 // (runtime/host/settings_ini.c); the F1 menu changes the same keys live.
 static void tab_cheats() {
     ImGui::TextDisabled(T("Options that are not part of the original game. They apply when the game starts."));
-    ImGui::SeparatorText(T("Save files"));
-    ImGui::Checkbox(T("99 manual save slots (plus the autosave)"), &g.save_slots_99);
-    ImGui::SetItemTooltip("%s", T("The game shows four cards and allows 99 manual saves. Off, it goes back to\nits native 3 manual slots plus the autosave.\nApplies when the game starts. Saves in slots 04-99 stay in save/ but\nare not listed until it is turned back on."));
+    ImGui::Checkbox(T("Enable cheats"), &g.cheats.cheats_enabled);  // [XCDE] master switch, off by default
+    ImGui::SetItemTooltip("%s", T("When off, no cheats are active and the game plays as originally intended;\nthe F1 menu also has no Cheats tab. The settings below are kept but greyed out\nand have no effect until cheats are enabled."));
+    ImGui::BeginDisabled(!g.cheats.cheats_enabled);
     ImGui::SeparatorText(T("Movement"));
     static const char *rs_ui[] = {"Normal (x1)", "Fast (x1.5)", "Very fast (x2)"};
     static const float rs_val[] = {1.0f, 1.5f, 2.0f};
@@ -2624,6 +2637,18 @@ static void tab_cheats() {
     // Exploration. live = false: the game is not running, so they apply at the next launch.
     monado_cheat_controls(&g.cheats, g.ui_lang);
     ImGui::TextWrapped("%s", T("You can also change them in the F1 menu during play, where they apply at once."));
+    ImGui::EndDisabled();
+}
+
+// Quality of life: convenience features that give no advantage (99 save slots, auto-loot, loot-popup suppression and
+// the overflow stash). They are not gated by the cheats master switch and have their own toggles.
+static void tab_qol() {
+    ImGui::TextDisabled(T("Options that are not part of the original game. They apply when the game starts."));
+    ImGui::SeparatorText(T("Save files"));
+    ImGui::Checkbox(T("99 manual save slots (plus the autosave)"), &g.save_slots_99);
+    ImGui::SetItemTooltip("%s", T("The game shows four cards and allows 99 manual saves. Off, it goes back to\nits native 3 manual slots plus the autosave.\nApplies when the game starts. Saves in slots 04-99 stay in save/ but\nare not listed until it is turned back on."));
+    ImGui::SeparatorText(T("Exploration"));
+    monado_qol_controls(&g.cheats, g.ui_lang);
 }
 
 // Mods: every folder in mods/ with a romfs/ inside (runtime/services/romfs_virtual.c applies them alphabetically,
@@ -3232,8 +3257,8 @@ int main(int argc, char **argv) {
         }
         return true;
     };
-    static const int shot_section[] = {1, 2, 4, 5, 0, 6, 3};  // --shot tab: graphics, controls, audio, mods, home, diagnostics, cheats
-    int section=shot ? (shot_tab >= 0 && shot_tab < 7 ? shot_section[shot_tab] : 0) : 0;
+    static const int shot_section[] = {1, 2, 5, 6, 0, 7, 3, 4};  // --shot tab: graphics, controls, audio, mods, home, diagnostics, cheats, quality of life
+    int section=shot ? (shot_tab >= 0 && shot_tab < 8 ? shot_section[shot_tab] : 0) : 0;
     uint64_t last_input=SDL_GetTicks(); bool got_event=false;
     // [XCDE] T282 review: answer "shaders prepared?" once before the window appears. The status walk measured 71-72 ms on
     // the full dump, but a cold / network drive can take seconds: do it before the first frame instead of freezing one,
@@ -3312,23 +3337,20 @@ int main(int argc, char **argv) {
         ImGui::BeginChild("navigation",ImVec2(224*scale,-bottom),0,ImGuiWindowFlags_AlwaysUseWindowPadding);
         ImGui::TextDisabled("%s", T("CONFIGURATION"));
         ImGui::Spacing();
-        const char *en[]={"Home","Graphics","Controls","Cheats","Audio & language","Mods","Diagnostics"};
+        const char *en[]={"Home","Graphics","Controls","Cheats","Quality of life","Audio & language","Mods","Diagnostics"};
         static int shown_section = -1;
         ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(.50f,.13f,.19f,1));  // the selected page: the crimson accent
         ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(.65f,.18f,.24f,1));
         ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(.75f,.20f,.26f,1));
-        for (int i=0;i<7;i++) if (ImGui::Selectable(T(en[i]),section==i,0,ImVec2(0,38*scale))) section=i;
+        for (int i=0;i<8;i++) if (ImGui::Selectable(T(en[i]),section==i,0,ImVec2(0,38*scale))) section=i;
         ImGui::PopStyleColor(3);
-        ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
-        ImGui::TextColored(monado_teal(), "MONADO");
-        ImGui::TextWrapped("%s", T("Your world. Your setup."));
         ImGui::EndChild(); ImGui::SameLine();
         if (shown_section != section) { ImGui::SetNextWindowScroll(ImVec2(0, 0)); shown_section = section; }
         ImGui::BeginChild("content",ImVec2(0,-bottom),0,ImGuiWindowFlags_AlwaysUseWindowPadding);
         ImGui::PushItemWidth(fminf(340*scale,ImGui::GetContentRegionAvail().x*0.60f));
         switch(section) {
         case 0: tab_home(); break; case 1: tab_graphics(); break; case 2: tab_controls(); break;
-        case 3: tab_cheats(); break; case 4: tab_audio(); break; case 5: tab_mods(); break; default: tab_diagnostics(); break;
+        case 3: tab_cheats(); break; case 4: tab_qol(); break; case 5: tab_audio(); break; case 6: tab_mods(); break; default: tab_diagnostics(); break;
         }
         ImGui::PopItemWidth(); ImGui::EndChild();
         ImGui::Separator();
