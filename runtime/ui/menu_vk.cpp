@@ -1848,10 +1848,14 @@ static void overlay_build_fonts(float font_h, float scale) {
             ? ranges_ja_buf : io.Fonts->GetGlyphRangesJapanese();  // (catalog characters for the skin face, as for Chinese)
         auto merge_skin_fallbacks = [&]() {
             if (font_path) {
+                // The game font's caps/x-height fill its em far more than Segoe/Noto's (~0.89/0.74 vs ~0.69/0.53),
+                // so at the same pixel size merged Cyrillic renders ~25% smaller and slightly above the Latin
+                // baseline. Scale the merged font to the game font's metrics and drop it onto that baseline.
                 ImFontConfig m;
                 m.MergeMode = true;
                 m.GlyphRanges = ranges_latin;
-                io.Fonts->AddFontFromFileTTF(font_path, font_px, &m);
+                m.GlyphOffset.y = font_px * 0.1f;
+                io.Fonts->AddFontFromFileTTF(font_path, font_px * 1.35f, &m);
             }
             merge_cjk(ja_fonts, sizeof ja_fonts / sizeof *ja_fonts,
                       g_settings.ui_lang == XCDE_UI_JA ? ranges_ja : ranges_endonym, "ja");

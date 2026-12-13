@@ -104,12 +104,16 @@ static inline bool monado_gfx_group(GraphicsOptions *o, const int *ids, int n, i
             items[v] = xcde_ui_text(lang, gfx_display(i, value));
             if (value == current) selected = v;
         }
+        // PushID(i): a translated label is the combo's ID unless compact, and translated labels can collide
+        // (RU once rendered both "God rays" and "Light shafts" as "Лучи света"), giving two combos one ID.
+        ImGui::PushID(i);
         if (width > 0) ImGui::SetNextItemWidth(width);
         if (monado_combo(xcde_ui_text(lang, gfx_labels[i]), &selected, items, gfx_count(i))) {
             o->value[i] = order ? order[selected] : selected;
             changed = true;
         }
         if (const char *tip = monado_gfx_tooltip(i, lang)) ImGui::SetItemTooltip("%s", tip);
+        ImGui::PopID();
     }
     return changed;
 }
