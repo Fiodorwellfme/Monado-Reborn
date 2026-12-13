@@ -3146,7 +3146,7 @@ int main(int argc, char **argv) {
     llog("launcher start, root %s", g_root.c_str());
     load();
     check_game_version();  // [XCDE] GitHub #18: refuse launching on another game version's files
-    if (!shot && !force_launcher && g.skip_launcher && exists("targets/exefs/main") && have_game_exe() &&
+    if (!shot && !force_launcher && g.skip_launcher && dump_is_valid(effective_dump_dir()) && have_game_exe() &&
         !*g_mismatch_desc && gc_ready()) {
         llog("skip_launcher enabled and gamebuild ready: starting game directly");
         launch_game_process();
