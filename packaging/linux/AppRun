@@ -91,9 +91,29 @@ elif [ -n "$root" ]; then
 fi
 ln -sfn -- "$appdir/usr/bin/monado" "$data/build/linux/monado" 2>/dev/null || true
 cd -- "$data"
+ini="${XCDE_INI:-xcde.ini}"
+ini_dump=
+if [ -f "$ini" ]; then
+  ini_dump=$(awk -F= '
+    NR == 1 { sub(/^\xef\xbb\xbf/, "") }
+    /^[[:space:]]*game_dump[[:space:]]*=/ {
+      v = substr($0, index($0, "=") + 1)
+      gsub(/^[[:space:]]+|[[:space:]\r]+$/, "", v)
+      if (length(v) > 0) val = v
+    }
+    END { if (length(val) > 0) print val }
+  ' "$ini")
+fi
+# The dump may be the linked targets/ or only the game_dump remembered in xcde.ini (chosen in the launcher,
+# e.g. when the link cannot be created): either one lets skip_launcher start the game directly, with the
+# same validity rules as the direct-launch fallback below.
+have_dump=
+if [ -f targets/exefs/main ]; then have_dump=1
+elif [ -n "$ini_dump" ] && [ -f "$ini_dump/exefs/main" ] && [ -d "$ini_dump/romfs" ]; then have_dump=1
+elif [ -n "$ini_dump" ] && [ -f "$ini_dump" ] && [ "$(head -c 3 -- "$ini_dump" 2>/dev/null)" = NUP ]; then have_dump=1
+fi
 if [ -z "$direct" ] && [ -z "$force_launcher" ]; then
-  ini="${XCDE_INI:-xcde.ini}"
-  if [ -f "$ini" ] && [ -f targets/exefs/main ] && awk -F= '
+  if [ -n "$have_dump" ] && [ -f "$ini" ] && awk -F= '
     NR == 1 { sub(/^\357\273\277/, "") }
     {
       sub(/\r$/, "")
@@ -120,22 +140,11 @@ if [ -n "$game_opt" ]; then exec "$appdir/usr/bin/monado" --game "$dump" "$@"; f
 if [ -n "$dump" ]; then exec "$appdir/usr/bin/monado" "$dump" "$@"; fi
 # [XCDE] GitHub #259: when launched directly (--play, e.g. Steam Deck Game Mode) without an argument, remember the
 # dump folder/package recorded by the launcher in xcde.ini (works even without a targets/ symlink).
-if [ -f "$data/xcde.ini" ]; then
-  ini_dump=$(awk -F= '
-    NR == 1 { sub(/^\xef\xbb\xbf/, "") }
-    /^[[:space:]]*game_dump[[:space:]]*=/ {
-      v = substr($0, index($0, "=") + 1)
-      gsub(/^[[:space:]]+|[[:space:]\r]+$/, "", v)
-      if (length(v) > 0) val = v
-    }
-    END { if (length(val) > 0) print val }
-  ' "$data/xcde.ini")
-  if [ -n "$ini_dump" ]; then
-    if [ -f "$ini_dump/exefs/main" ] && [ -d "$ini_dump/romfs" ]; then
-      exec "$appdir/usr/bin/monado" "$ini_dump" "$@"
-    elif [ -f "$ini_dump" ] && [ "$(head -c 3 -- "$ini_dump" 2>/dev/null)" = NUP ]; then
-      exec "$appdir/usr/bin/monado" "$ini_dump" "$@"
-    fi
+if [ -n "$ini_dump" ]; then
+  if [ -f "$ini_dump/exefs/main" ] && [ -d "$ini_dump/romfs" ]; then
+    exec "$appdir/usr/bin/monado" "$ini_dump" "$@"
+  elif [ -f "$ini_dump" ] && [ "$(head -c 3 -- "$ini_dump" 2>/dev/null)" = NUP ]; then
+    exec "$appdir/usr/bin/monado" "$ini_dump" "$@"
   fi
 fi
 [ -f targets/exefs/main ] || { echo "No game dump: pass its directory once (it is remembered)" >&2; exit 2; }
