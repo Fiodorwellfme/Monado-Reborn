@@ -539,7 +539,7 @@ static uint64_t leader_entity(Cpu *c, uint64_t fo, uint64_t *obj_out, uint32_t *
 // Only with the player in control (not in menus, cutscenes or while an event camera runs), and only while the option is
 // on; the game overwrites the targets in its own camera modes, and the horizontal values are left as the game set them.
 static void camera_follow_jump(Cpu *c, uint64_t frame) {
-    if (!g_settings.camera_follow_jump) return;
+    if (!g_settings.cheats_enabled || !g_settings.camera_follow_jump) return;  // [XCDE] master switch off: the original camera
     g_cam_used = true;  // (starts the object scanner: only with the option on)
     Found f;
     found_get(&f);
@@ -590,6 +590,7 @@ static float run_scale(void) {
             if (end != e && x > 0.0f) { env = x; env_set = true; }  // (0 / garbage: use the setting)
         }
     }
+    if (!g_settings.cheats_enabled) return 1.0f;  // [XCDE] master switch off: original movement (the env test override is gated too)
     return env_set ? env : g_settings.run_speed;
 }
 
@@ -666,6 +667,7 @@ static float climb_scale(void) {
             if (end != e && x > 0.0f) { env = x; env_set = true; }  // (0 / garbage: use the setting)
         }
     }
+    if (!g_settings.cheats_enabled) return 1.0f;  // [XCDE] master switch off: original climbing (the env test override is gated too)
     return env_set ? env : g_settings.climb_speed;
 }
 

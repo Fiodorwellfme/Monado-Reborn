@@ -17,6 +17,12 @@ _Static_assert(XCDE_CHEAT_COUNT == 16, "list every multiplier's 1x default above
 void xcde_cheats_publish(const Settings *settings) {
     XcdeCheats next = {.percent = {100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100}};
     if (settings) {
+        // [XCDE] Quality-of-life features (GH-368/GH-379) have their own toggles on the Quality of life tab and are not gated by the cheats master switch.
+        next.auto_loot_enemy_drops = settings->auto_loot_enemy_drops;
+        next.suppress_loot_notifications = settings->suppress_loot_notifications;
+        next.overflow_inventory_stash = settings->overflow_inventory_stash;
+        if (settings->cheats_enabled) {  // [XCDE] master switch: off publishes the inert defaults above and Settings keeps the configured values
+            next.cheats_enabled = true;
 #define COPY(kind, name) next.enabled[kind] = settings->cheat_##name; \
     next.percent[kind] = xcde_cheat_percent_bound(settings->cheat_##name##_percent, xcde_cheats_minimum_percent(kind));
         COPY(XCDE_CHEAT_DAMAGE_DEALT, damage_dealt)
@@ -39,11 +45,9 @@ void xcde_cheats_publish(const Settings *settings) {
         next.no_fall_damage = settings->cheat_no_fall_damage;
         next.mine_no_delay = settings->cheat_mine_no_delay;  // [XCDE] GH-401
         next.high_jump = settings->cheat_high_jump;  // [XCDE] T276
-        next.auto_loot_enemy_drops = settings->auto_loot_enemy_drops;  // [XCDE] GH-368
-        next.suppress_loot_notifications = settings->suppress_loot_notifications;  // [XCDE] GH-368
-        next.overflow_inventory_stash = settings->overflow_inventory_stash;  // [XCDE] GH-379
         next.chest_tier = settings->cheat_chest_tier >= 0 && settings->cheat_chest_tier < XCDE_CHEST_TIER_COUNT
             ? settings->cheat_chest_tier : XCDE_CHEST_TIER_NATIVE;  // [XCDE] GH-392
+        }  // [XCDE] cheats_enabled: while it is off the cheat fields above stay at their inert defaults
     }
     // Hold only for the copy: reward callbacks can yield or re-enter guest hooks.
     pthread_mutex_lock(&request_lock);
@@ -165,7 +169,7 @@ uint32_t xcde_cheats_mine_timer(uint32_t timer, uint32_t dt) {
     float next = remaining - step;
     if (next > 0.0f) {
         const XcdeCheats options = xcde_cheats_snapshot();
-        if (options.mine_no_delay) {
+        if (options.cheats_enabled && options.mine_no_delay) {  // [XCDE] master switch off: the native cooldown stands
             next = 0.0f;
             if (getenv("XCDE_CHEAT_TRACE")) rt_logf("[cheats] crystal deposit cooldown skipped (%f s left)\n", (double)remaining);
         }
@@ -178,6 +182,7 @@ uint32_t xcde_cheats_mine_timer(uint32_t timer, uint32_t dt) {
 uint32_t xcde_cheats_chest_tier(uint32_t rank) {
     if (rank < 1 || rank > 3) return rank;  // no chest (0) stays none
     const XcdeCheats options = xcde_cheats_snapshot();
+    if (!options.cheats_enabled) return rank;  // [XCDE] master switch off: the game's roll
     const uint32_t forced = options.chest_tier == XCDE_CHEST_TIER_SILVER ? 2 : options.chest_tier == XCDE_CHEST_TIER_GOLD ? 3 : rank;
     if (forced != rank && getenv("XCDE_CHEAT_TRACE")) rt_logf("[cheats] enemy chest tier %u -> %u\n", rank, forced);
     return forced;

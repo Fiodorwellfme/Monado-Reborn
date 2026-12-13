@@ -25,10 +25,11 @@ static void set_env(const char *name, const char *value) {
 static void check_party_affinity(void) {
     xcde_cheats_publish(NULL);
     assert(xcde_cheats_party_affinity(20) == 20 && g_cheats_reported == 0);
-    Settings opts = {.cheat_party_affinity_percent = 1500};
+    // [XCDE] master switch off (the default): a configured cheat stays inert and nothing is reported.
+    Settings opts = {.cheat_party_affinity_percent = 1500, .cheat_party_affinity = true};
     xcde_cheats_publish(&opts);
     assert(xcde_cheats_party_affinity(20) == 20 && g_cheats_reported == 0);
-    opts.cheat_party_affinity = true;
+    opts.cheats_enabled = true;  // [XCDE] the master switch is what lets the individual cheats act
     xcde_cheats_publish(&opts);
     assert(xcde_cheats_party_affinity(20) == 300 && g_cheats_reported == 1);
     assert(xcde_cheats_party_affinity(0) == 0);
@@ -51,7 +52,7 @@ static void check_more_cheats(void) {
     assert(xcde_cheats_affinity_coins(2) == 2 && xcde_cheats_arts_coins(3) == 3);
     assert(xcde_cheats_collect_radius_sq(f32_bits(5.29f)) == f32_bits(5.29f));
     for (uint32_t rank = 0; rank <= 4; rank++) assert(xcde_cheats_chest_tier(rank) == rank);
-    Settings opts = {.cheat_collectibles_percent = 300, .cheat_materials_percent = 500, .cheat_collect_range_percent = 200,
+    Settings opts = {.cheats_enabled = true, .cheat_collectibles_percent = 300, .cheat_materials_percent = 500, .cheat_collect_range_percent = 200,
                      .cheat_affinity_coins_percent = 1000, .cheat_arts_coins_percent = 2000};
     xcde_cheats_publish(&opts);  // percentages without the switches change nothing
     assert(xcde_cheats_collectibles() == 1 && xcde_cheats_material_count(5) == 5 && g_cheats_reported == 0);
@@ -71,7 +72,7 @@ static void check_more_cheats(void) {
     opts.cheat_collectibles_percent = 150;  // whole items, rounded down
     xcde_cheats_publish(&opts);
     assert(xcde_cheats_collectibles() == 1);
-    Settings tier = {.cheat_chest_tier = XCDE_CHEST_TIER_SILVER};
+    Settings tier = {.cheats_enabled = true, .cheat_chest_tier = XCDE_CHEST_TIER_SILVER};  // [XCDE] master switch on
     xcde_cheats_publish(&tier);
     assert(g_cheats_reported == 1);
     assert(xcde_cheats_chest_tier(0) == 0 && xcde_cheats_chest_tier(1) == 2 && xcde_cheats_chest_tier(3) == 2);
@@ -86,7 +87,7 @@ static void check_more_cheats(void) {
     // [XCDE] GH-223/GH-401: valuables (type 12 only), Time Attack Noponstones and the crystal-deposit cooldown.
     assert(xcde_cheats_valuables_count(12, 2) == 2 && xcde_cheats_noponstones(100) == 100);
     assert(bits_f32(xcde_cheats_mine_timer(f32_bits(1.0f), f32_bits(0.25f))) == 0.75f);
-    Settings extra = {.cheat_valuables = true, .cheat_valuables_percent = 300, .cheat_noponstones = true,
+    Settings extra = {.cheats_enabled = true, .cheat_valuables = true, .cheat_valuables_percent = 300, .cheat_noponstones = true,
                       .cheat_noponstones_percent = 500, .cheat_mine_no_delay = true};
     xcde_cheats_publish(&extra);
     assert(g_cheats_reported == 1);
@@ -134,7 +135,7 @@ int main(int argc, char **argv) {
           "vulkan_api = 1.2\nfps_overlay = 0\nfps_overlay_style = simple\nupscaler = auto\n"
           "stick_deadzone = 20\neffects_off = 1\nrun_speed = 1.5\nclimb_speed = 1.5\nrun_speed_combat_default = 1\nui_scale = 30\nfps_overlay_scale = 300\nfps_overlay_position = bottom-right\n"
           "window = 1920x1080\n"
-          "cheat_damage_dealt = 1\ncheat_damage_dealt_percent = 250\ncheat_exp = 2\ncheat_exp_percent = 1o0\n"
+          "cheats_enabled = 1\ncheat_damage_dealt = 1\ncheat_damage_dealt_percent = 250\ncheat_exp = 2\ncheat_exp_percent = 1o0\n"
           "cheat_enemy_health = true\ncheat_enemy_health_percent = 5\ncheat_high_jump = true\ncamera_follow_jump = true\n"
           "cheat_party_affinity = true\ncheat_party_affinity_percent = 1500\n"
           "cheat_affinity_coins = 1\ncheat_affinity_coins_percent = 500\ncheat_materials_percent = 99\ncheat_chest_tier = 2\n"
@@ -246,6 +247,7 @@ int main(int argc, char **argv) {
     assert(fread(data, 1, sizeof data - 1, f)); fclose(f);
     assert(strstr(data, "future_plugin = preserve this"));
     // Recognized cheat settings serialize canonically, rather than passing through as unknown INI keys.
+    assert(strstr(data, "cheats_enabled = 1\n"));  // [XCDE] master switch round-trips through the file
     assert(strstr(data, "cheat_party_affinity = 1\n"));
     assert(strstr(data, "cheat_party_affinity_percent = 1500\n"));
     assert(strstr(data, "cheat_affinity_coins = 1\ncheat_affinity_coins_percent = 500\n"));  // [XCDE] GH-392
@@ -383,7 +385,7 @@ int main(int argc, char **argv) {
     // Quest drops alone must round-trip and mark unlocks Casual only at >1x.
     g_settings = (Settings){0};
     f = fopen(argv[1], "w"); assert(f);
-    fputs("cheat_quest_material_drops = 1\ncheat_quest_material_drops_percent = 500\n", f); fclose(f);
+    fputs("cheats_enabled = 1\ncheat_quest_material_drops = 1\ncheat_quest_material_drops_percent = 500\n", f); fclose(f);
     settings_load();
     assert(g_cheats_reported == 1);
     settings_save();
@@ -400,6 +402,20 @@ int main(int argc, char **argv) {
     fputs("cheat_quest_material_drops = 0\ncheat_quest_material_drops_percent = 500\n", f); fclose(f);
     settings_load();
     assert(g_cheats_reported == 0);
+    // [XCDE] Migration: a pre-switch ini (cheat on, no master key) keeps working with no re-picking.
+    g_settings = (Settings){0};
+    f = fopen(argv[1], "w"); assert(f);
+    fputs("cheat_quest_material_drops = 1\ncheat_quest_material_drops_percent = 500\n", f); fclose(f);
+    settings_load();
+    assert(g_settings.cheat_quest_material_drops && g_settings.cheats_enabled && g_cheats_reported == 1);
+    assert(xcde_cheats_snapshot().enabled[XCDE_CHEAT_QUEST_MATERIAL_DROPS]);
+    // ...but an explicit cheats_enabled = 0 stays off even with a cheat configured.
+    g_settings = (Settings){0};
+    f = fopen(argv[1], "w"); assert(f);
+    fputs("cheats_enabled = 0\ncheat_quest_material_drops = 1\ncheat_quest_material_drops_percent = 500\n", f); fclose(f);
+    settings_load();
+    assert(g_settings.cheat_quest_material_drops && !g_settings.cheats_enabled && g_cheats_reported == 0);
+    assert(xcde_cheats_snapshot().enabled[XCDE_CHEAT_QUEST_MATERIAL_DROPS] == false);
     // SSAA 1.5x and 2x round-trip through xcde.ini and parse legacy/alias tokens.
     assert(xcde_aa_parse("ssaa1.5") == AA_SSAA_1_5X && xcde_aa_parse("ssaa1.5x") == AA_SSAA_1_5X);
     assert(xcde_aa_parse("ssaa2") == AA_SSAA_2X && xcde_aa_parse("ssaa2x") == AA_SSAA_2X && xcde_aa_parse("ssaa") == AA_SSAA_2X);
@@ -425,7 +441,7 @@ int main(int argc, char **argv) {
     settings_save();
     settings_load();
     assert(g_settings.prompts == PROMPTS_AUTO);
-    // GH-368: auto-loot and loot notification suppression round-trip independently and are QoL (not Casual cheats).
+    // GH-368: auto-loot and loot notification suppression round-trip independently and are QoL (not Casual cheats, and not gated by cheats_enabled: no master key in these files).
     g_settings = (Settings){0};
     f = fopen(argv[1], "w"); assert(f);
     fputs("auto_loot_enemy_drops = 1\nsuppress_loot_notifications = 0\n", f); fclose(f);
@@ -487,7 +503,7 @@ int main(int argc, char **argv) {
     settings_load();
     assert(g_settings.dpad_left_action == XCDE_DPAD_ACTION_HEART_TO_HEARTS);
     assert(g_settings.dpad_right_action == XCDE_DPAD_ACTION_SKILL_TREES);
-    // GH-379: overflow inventory stash round-trips and is QoL (not a Casual cheat).
+    // GH-379: overflow inventory stash round-trips and is QoL (not a Casual cheat, and not gated by cheats_enabled).
     g_settings = (Settings){0};
     f = fopen(argv[1], "w"); assert(f);
     fputs("overflow_inventory_stash = 1\n", f); fclose(f);

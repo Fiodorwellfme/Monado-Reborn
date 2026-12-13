@@ -25,6 +25,7 @@ enum {
 // [XCDE] GH-392: forced enemy chest tier (xcde.ini cheat_chest_tier): the native roll, silver or gold.
 enum { XCDE_CHEST_TIER_NATIVE, XCDE_CHEST_TIER_SILVER, XCDE_CHEST_TIER_GOLD, XCDE_CHEST_TIER_COUNT };
 typedef struct {
+    bool cheats_enabled;  // [XCDE] master switch (xcde.ini cheats_enabled, off by default): while off every cheat below is inert
     bool enabled[XCDE_CHEAT_COUNT];
     int percent[XCDE_CHEAT_COUNT];
     bool no_fall_damage;
@@ -88,14 +89,14 @@ static inline int xcde_cheats_minimum_percent(int kind) {
     return kind == XCDE_CHEAT_ENEMY_HEALTH ? 10 : 0;
 }
 static inline int xcde_cheats_effective_percent(const XcdeCheats *options, int kind) {
-    if (!options || kind < 0 || kind >= XCDE_CHEAT_COUNT || !options->enabled[kind]) return 100;
+    if (!options || !options->cheats_enabled || kind < 0 || kind >= XCDE_CHEAT_COUNT || !options->enabled[kind]) return 100;  // [XCDE] master switch off: native 1x
     int percent = options->percent[kind];
     return percent >= xcde_cheats_minimum_percent(kind) && percent <= 2000 ? percent : 100;
 }
 // [XCDE] Any cheat that changes play (a multiplier off 1x, no fall damage, high jump): Recomp Achievements marks the
 // session's unlocks Casual (runtime/hle/achievements.c).
 static inline bool xcde_cheats_any_active(const XcdeCheats *options) {
-    if (!options) return false;
+    if (!options || !options->cheats_enabled) return false;  // [XCDE] master switch off: nothing counts as an active cheat
     if (options->no_fall_damage || options->high_jump || options->mine_no_delay || options->chest_tier != XCDE_CHEST_TIER_NATIVE) return true;
     for (int kind = 0; kind < XCDE_CHEAT_COUNT; kind++)
         if (xcde_cheats_effective_percent(options, kind) != 100) return true;

@@ -68,6 +68,7 @@
   "saves": ["{install}/save", "{install}/xcde.ini", "{install}/xcde_env.ini"],
   "groups": [
     { "id": "Cheats", "advanced": true },
+    { "id": "Quality of life", "advanced": false },
     { "id": "Troubleshooting", "advanced": true }
   ],
   "settings": [
@@ -1072,40 +1073,8 @@
       }
     },
     {
-      "id": "run_speed", "label": "Run speed",
-      "group": "Gameplay",
-      "help": "Speeds up the character you control, in battle too. Animations keep their pace.",
-      "choices": [
-        { "label": "Normal", "set": { "run_speed": "1.00" } },
-        { "label": "Fast (1.5x)", "set": { "run_speed": "1.50" } },
-        { "label": "Very fast (2x)", "set": { "run_speed": "2.00" } }
-      ],
-      "defaults": { "run_speed": "1.00" }
-    },
-    {
-      "id": "climb_speed", "label": "Climbing speed",
-      "group": "Gameplay",
-      "help": "Speeds up climbing ladders and vines. The run speed multiplier does not affect climbing.",
-      "choices": [
-        { "label": "Normal", "set": { "climb_speed": "1.00" } },
-        { "label": "Fast (1.5x)", "set": { "climb_speed": "1.50" } },
-        { "label": "Very fast (2x)", "set": { "climb_speed": "2.00" } }
-      ],
-      "defaults": { "climb_speed": "1.00" }
-    },
-    {
-      "id": "run_speed_combat_default", "label": "Default speed during combat",
-      "group": "Gameplay",
-      "help": "Keeps the game's normal (1x) movement speed during combat while using a faster run speed in the field.",
-      "choices": [
-        { "label": "Off", "set": { "run_speed_combat_default": "0" } },
-        { "label": "On", "set": { "run_speed_combat_default": "1" } }
-      ],
-      "defaults": { "run_speed_combat_default": "0" }
-    },
-    {
       "id": "party_switch", "label": "Switch party leader",
-      "group": "Gameplay",
+      "group": "Quality of life",
       "help": "Hold L2 and press L1 or R1 to take control of another party member, as in Xenoblade 3.",
       "choices": [
         { "label": "Off", "set": { "party_switch": "0" } },
@@ -1115,7 +1084,7 @@
     },
     {
       "id": "quickstep_slot", "label": "Quick Step gem slot",
-      "group": "Gameplay",
+      "group": "Quality of life",
       "help": "Every character gets an extra slot for a Quick Step gem, saved with each save file.",
       "choices": [
         { "label": "Off", "set": { "quickstep_slot": "0" } },
@@ -1125,7 +1094,7 @@
     },
     {
       "id": "save_slots_99", "label": "99 save slots",
-      "group": "Gameplay",
+      "group": "Quality of life",
       "help": "Up to 99 manual saves instead of 3. Saves in slots 4 to 99 stay on disk when this is off.",
       "choices": [
         { "label": "On", "set": { "save_slots_99": "1" } },
@@ -1134,19 +1103,81 @@
       "defaults": { "save_slots_99": "1" }
     },
     {
+      "id": "auto_loot_enemy_drops", "label": "Auto-loot enemy drops",
+      "group": "Quality of life",
+      "help": "Collects defeated enemies' drops automatically, with no treasure chests to open. Quality-of-life only: it does not affect achievements.",
+      "choices": [
+        { "label": "Off", "set": { "auto_loot_enemy_drops": "0" } },
+        { "label": "On", "set": { "auto_loot_enemy_drops": "1" } }
+      ],
+      "defaults": { "auto_loot_enemy_drops": "0" }
+    },
+    {
+      "id": "suppress_loot_notifications", "label": "Suppress loot notifications",
+      "group": "Quality of life",
+      "help": "Sends enemy chest loot straight to your bag without the loot window (it still opens if a category is full). Quality-of-life only: it does not affect achievements.",
+      "choices": [
+        { "label": "Off", "set": { "suppress_loot_notifications": "0" } },
+        { "label": "On", "set": { "suppress_loot_notifications": "1" } }
+      ],
+      "defaults": { "suppress_loot_notifications": "0" }
+    },
+    {
+      "id": "overflow_inventory_stash", "label": "Overflow inventory stash",
+      "group": "Quality of life",
+      "help": "Stores crystals, gems and equipment in a per-save stash when a category is full, and moves them into your bag as space frees up. Quality-of-life only: it does not affect achievements.",
+      "choices": [
+        { "label": "Off", "set": { "overflow_inventory_stash": "0" } },
+        { "label": "On", "set": { "overflow_inventory_stash": "1" } }
+      ],
+      "defaults": { "overflow_inventory_stash": "0" }
+    },
+    {
+      "id": "run_speed", "label": "Run speed",
+      "group": "Cheats",
+      "help": "Speeds up the character you control, in battle too. Animations keep their pace.",
+      "choices": [
+        { "label": "Normal", "set": { "run_speed": "1.00" } },
+        { "label": "Fast (1.5x)", "set": { "run_speed": "1.50", "cheats_enabled": "1" } },
+        { "label": "Very fast (2x)", "set": { "run_speed": "2.00", "cheats_enabled": "1" } }
+      ],
+      "defaults": { "run_speed": "1.00", "cheats_enabled": "0" }
+    },
+    {
+      "id": "climb_speed", "label": "Climbing speed",
+      "group": "Cheats",
+      "help": "Speeds up climbing ladders and vines. The run speed multiplier does not affect climbing.",
+      "choices": [
+        { "label": "Normal", "set": { "climb_speed": "1.00" } },
+        { "label": "Fast (1.5x)", "set": { "climb_speed": "1.50", "cheats_enabled": "1" } },
+        { "label": "Very fast (2x)", "set": { "climb_speed": "2.00", "cheats_enabled": "1" } }
+      ],
+      "defaults": { "climb_speed": "1.00", "cheats_enabled": "0" }
+    },
+    {
+      "id": "run_speed_combat_default", "label": "Default speed during combat",
+      "group": "Cheats",
+      "help": "Keeps the game's normal (1x) movement speed during combat while using a faster run speed in the field.",
+      "choices": [
+        { "label": "Off", "set": { "run_speed_combat_default": "0" } },
+        { "label": "On", "set": { "run_speed_combat_default": "1", "cheats_enabled": "1" } }
+      ],
+      "defaults": { "run_speed_combat_default": "0", "cheats_enabled": "0" }
+    },
+    {
       "id": "cheat_damage_dealt", "label": "Damage dealt",
       "group": "Cheats",
       "help": "Multiplies the party's damage. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_damage_dealt": "0" } },
-        { "label": "0.5x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "50" } },
-        { "label": "1.5x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "150" } },
-        { "label": "2x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "200" } },
-        { "label": "3x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "300" } },
-        { "label": "5x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "500" } },
-        { "label": "10x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "1000" } }
+        { "label": "0.5x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "50", "cheats_enabled": "1" } },
+        { "label": "1.5x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "150", "cheats_enabled": "1" } },
+        { "label": "2x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "200", "cheats_enabled": "1" } },
+        { "label": "3x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "300", "cheats_enabled": "1" } },
+        { "label": "5x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "500", "cheats_enabled": "1" } },
+        { "label": "10x", "set": { "cheat_damage_dealt": "1", "cheat_damage_dealt_percent": "1000", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_damage_dealt": "0", "cheat_damage_dealt_percent": "100" }
+      "defaults": { "cheat_damage_dealt": "0", "cheat_damage_dealt_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_damage_received", "label": "Damage received",
@@ -1154,14 +1185,14 @@
       "help": "Multiplies the damage the party takes. 0x takes none. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_damage_received": "0" } },
-        { "label": "0x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "0" } },
-        { "label": "0.25x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "25" } },
-        { "label": "0.5x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "50" } },
-        { "label": "1.5x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "150" } },
-        { "label": "2x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "200" } },
-        { "label": "3x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "300" } }
+        { "label": "0x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "0", "cheats_enabled": "1" } },
+        { "label": "0.25x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "25", "cheats_enabled": "1" } },
+        { "label": "0.5x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "50", "cheats_enabled": "1" } },
+        { "label": "1.5x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "150", "cheats_enabled": "1" } },
+        { "label": "2x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "200", "cheats_enabled": "1" } },
+        { "label": "3x", "set": { "cheat_damage_received": "1", "cheat_damage_received_percent": "300", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_damage_received": "0", "cheat_damage_received_percent": "100" }
+      "defaults": { "cheat_damage_received": "0", "cheat_damage_received_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_enemy_health", "label": "Enemy health",
@@ -1169,14 +1200,14 @@
       "help": "Multiplies enemies' health. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_enemy_health": "0" } },
-        { "label": "0.1x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "10" } },
-        { "label": "0.25x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "25" } },
-        { "label": "0.5x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "50" } },
-        { "label": "1.5x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "150" } },
-        { "label": "2x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "200" } },
-        { "label": "3x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "300" } }
+        { "label": "0.1x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "10", "cheats_enabled": "1" } },
+        { "label": "0.25x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "25", "cheats_enabled": "1" } },
+        { "label": "0.5x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "50", "cheats_enabled": "1" } },
+        { "label": "1.5x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "150", "cheats_enabled": "1" } },
+        { "label": "2x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "200", "cheats_enabled": "1" } },
+        { "label": "3x", "set": { "cheat_enemy_health": "1", "cheat_enemy_health_percent": "300", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_enemy_health": "0", "cheat_enemy_health_percent": "100" }
+      "defaults": { "cheat_enemy_health": "0", "cheat_enemy_health_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_exp", "label": "EXP gained",
@@ -1184,13 +1215,13 @@
       "help": "Multiplies the EXP the party earns. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_exp": "0" } },
-        { "label": "1.5x", "set": { "cheat_exp": "1", "cheat_exp_percent": "150" } },
-        { "label": "2x", "set": { "cheat_exp": "1", "cheat_exp_percent": "200" } },
-        { "label": "3x", "set": { "cheat_exp": "1", "cheat_exp_percent": "300" } },
-        { "label": "5x", "set": { "cheat_exp": "1", "cheat_exp_percent": "500" } },
-        { "label": "10x", "set": { "cheat_exp": "1", "cheat_exp_percent": "1000" } }
+        { "label": "1.5x", "set": { "cheat_exp": "1", "cheat_exp_percent": "150", "cheats_enabled": "1" } },
+        { "label": "2x", "set": { "cheat_exp": "1", "cheat_exp_percent": "200", "cheats_enabled": "1" } },
+        { "label": "3x", "set": { "cheat_exp": "1", "cheat_exp_percent": "300", "cheats_enabled": "1" } },
+        { "label": "5x", "set": { "cheat_exp": "1", "cheat_exp_percent": "500", "cheats_enabled": "1" } },
+        { "label": "10x", "set": { "cheat_exp": "1", "cheat_exp_percent": "1000", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_exp": "0", "cheat_exp_percent": "100" }
+      "defaults": { "cheat_exp": "0", "cheat_exp_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_ap", "label": "AP gained",
@@ -1198,13 +1229,13 @@
       "help": "Multiplies the AP the party earns. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_ap": "0" } },
-        { "label": "1.5x", "set": { "cheat_ap": "1", "cheat_ap_percent": "150" } },
-        { "label": "2x", "set": { "cheat_ap": "1", "cheat_ap_percent": "200" } },
-        { "label": "3x", "set": { "cheat_ap": "1", "cheat_ap_percent": "300" } },
-        { "label": "5x", "set": { "cheat_ap": "1", "cheat_ap_percent": "500" } },
-        { "label": "10x", "set": { "cheat_ap": "1", "cheat_ap_percent": "1000" } }
+        { "label": "1.5x", "set": { "cheat_ap": "1", "cheat_ap_percent": "150", "cheats_enabled": "1" } },
+        { "label": "2x", "set": { "cheat_ap": "1", "cheat_ap_percent": "200", "cheats_enabled": "1" } },
+        { "label": "3x", "set": { "cheat_ap": "1", "cheat_ap_percent": "300", "cheats_enabled": "1" } },
+        { "label": "5x", "set": { "cheat_ap": "1", "cheat_ap_percent": "500", "cheats_enabled": "1" } },
+        { "label": "10x", "set": { "cheat_ap": "1", "cheat_ap_percent": "1000", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_ap": "0", "cheat_ap_percent": "100" }
+      "defaults": { "cheat_ap": "0", "cheat_ap_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_sp", "label": "SP gained",
@@ -1212,13 +1243,13 @@
       "help": "Multiplies the SP the party earns. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_sp": "0" } },
-        { "label": "1.5x", "set": { "cheat_sp": "1", "cheat_sp_percent": "150" } },
-        { "label": "2x", "set": { "cheat_sp": "1", "cheat_sp_percent": "200" } },
-        { "label": "3x", "set": { "cheat_sp": "1", "cheat_sp_percent": "300" } },
-        { "label": "5x", "set": { "cheat_sp": "1", "cheat_sp_percent": "500" } },
-        { "label": "10x", "set": { "cheat_sp": "1", "cheat_sp_percent": "1000" } }
+        { "label": "1.5x", "set": { "cheat_sp": "1", "cheat_sp_percent": "150", "cheats_enabled": "1" } },
+        { "label": "2x", "set": { "cheat_sp": "1", "cheat_sp_percent": "200", "cheats_enabled": "1" } },
+        { "label": "3x", "set": { "cheat_sp": "1", "cheat_sp_percent": "300", "cheats_enabled": "1" } },
+        { "label": "5x", "set": { "cheat_sp": "1", "cheat_sp_percent": "500", "cheats_enabled": "1" } },
+        { "label": "10x", "set": { "cheat_sp": "1", "cheat_sp_percent": "1000", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_sp": "0", "cheat_sp_percent": "100" }
+      "defaults": { "cheat_sp": "0", "cheat_sp_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_gold", "label": "Gold gained",
@@ -1226,13 +1257,13 @@
       "help": "Multiplies the gold the party earns. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_gold": "0" } },
-        { "label": "1.5x", "set": { "cheat_gold": "1", "cheat_gold_percent": "150" } },
-        { "label": "2x", "set": { "cheat_gold": "1", "cheat_gold_percent": "200" } },
-        { "label": "3x", "set": { "cheat_gold": "1", "cheat_gold_percent": "300" } },
-        { "label": "5x", "set": { "cheat_gold": "1", "cheat_gold_percent": "500" } },
-        { "label": "10x", "set": { "cheat_gold": "1", "cheat_gold_percent": "1000" } }
+        { "label": "1.5x", "set": { "cheat_gold": "1", "cheat_gold_percent": "150", "cheats_enabled": "1" } },
+        { "label": "2x", "set": { "cheat_gold": "1", "cheat_gold_percent": "200", "cheats_enabled": "1" } },
+        { "label": "3x", "set": { "cheat_gold": "1", "cheat_gold_percent": "300", "cheats_enabled": "1" } },
+        { "label": "5x", "set": { "cheat_gold": "1", "cheat_gold_percent": "500", "cheats_enabled": "1" } },
+        { "label": "10x", "set": { "cheat_gold": "1", "cheat_gold_percent": "1000", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_gold": "0", "cheat_gold_percent": "100" }
+      "defaults": { "cheat_gold": "0", "cheat_gold_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_quest_material_drops", "label": "Quest material drop rate",
@@ -1240,10 +1271,10 @@
       "help": "Boosts normal enemy chest material rolls only while an active quest needs the material. Does not change chest rarity. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_quest_material_drops": "0" } },
-        { "label": "2x", "set": { "cheat_quest_material_drops": "1", "cheat_quest_material_drops_percent": "200" } },
-        { "label": "5x", "set": { "cheat_quest_material_drops": "1", "cheat_quest_material_drops_percent": "500" } }
+        { "label": "2x", "set": { "cheat_quest_material_drops": "1", "cheat_quest_material_drops_percent": "200", "cheats_enabled": "1" } },
+        { "label": "5x", "set": { "cheat_quest_material_drops": "1", "cheat_quest_material_drops_percent": "500", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_quest_material_drops": "0", "cheat_quest_material_drops_percent": "100" }
+      "defaults": { "cheat_quest_material_drops": "0", "cheat_quest_material_drops_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_party_affinity", "label": "Party affinity gained",
@@ -1251,12 +1282,12 @@
       "help": "Boosts new affinity gains between party members, not regional affinity. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_party_affinity": "0" } },
-        { "label": "2x", "set": { "cheat_party_affinity": "1", "cheat_party_affinity_percent": "200" } },
-        { "label": "5x", "set": { "cheat_party_affinity": "1", "cheat_party_affinity_percent": "500" } },
-        { "label": "10x", "set": { "cheat_party_affinity": "1", "cheat_party_affinity_percent": "1000" } },
-        { "label": "20x", "set": { "cheat_party_affinity": "1", "cheat_party_affinity_percent": "2000" } }
+        { "label": "2x", "set": { "cheat_party_affinity": "1", "cheat_party_affinity_percent": "200", "cheats_enabled": "1" } },
+        { "label": "5x", "set": { "cheat_party_affinity": "1", "cheat_party_affinity_percent": "500", "cheats_enabled": "1" } },
+        { "label": "10x", "set": { "cheat_party_affinity": "1", "cheat_party_affinity_percent": "1000", "cheats_enabled": "1" } },
+        { "label": "20x", "set": { "cheat_party_affinity": "1", "cheat_party_affinity_percent": "2000", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_party_affinity": "0", "cheat_party_affinity_percent": "100" }
+      "defaults": { "cheat_party_affinity": "0", "cheat_party_affinity_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_affinity_coins", "label": "Affinity Coins gained",
@@ -1264,11 +1295,11 @@
       "help": "Multiplies the Affinity Coins from level-ups and story rewards. The 999 cap still applies. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_affinity_coins": "0" } },
-        { "label": "2x", "set": { "cheat_affinity_coins": "1", "cheat_affinity_coins_percent": "200" } },
-        { "label": "5x", "set": { "cheat_affinity_coins": "1", "cheat_affinity_coins_percent": "500" } },
-        { "label": "10x", "set": { "cheat_affinity_coins": "1", "cheat_affinity_coins_percent": "1000" } }
+        { "label": "2x", "set": { "cheat_affinity_coins": "1", "cheat_affinity_coins_percent": "200", "cheats_enabled": "1" } },
+        { "label": "5x", "set": { "cheat_affinity_coins": "1", "cheat_affinity_coins_percent": "500", "cheats_enabled": "1" } },
+        { "label": "10x", "set": { "cheat_affinity_coins": "1", "cheat_affinity_coins_percent": "1000", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_affinity_coins": "0", "cheat_affinity_coins_percent": "100" }
+      "defaults": { "cheat_affinity_coins": "0", "cheat_affinity_coins_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_arts_coins", "label": "Arts Coins gained (Future Connected)",
@@ -1276,11 +1307,11 @@
       "help": "Multiplies the Arts Coins earned in Future Connected. The 99 cap still applies. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_arts_coins": "0" } },
-        { "label": "2x", "set": { "cheat_arts_coins": "1", "cheat_arts_coins_percent": "200" } },
-        { "label": "5x", "set": { "cheat_arts_coins": "1", "cheat_arts_coins_percent": "500" } },
-        { "label": "10x", "set": { "cheat_arts_coins": "1", "cheat_arts_coins_percent": "1000" } }
+        { "label": "2x", "set": { "cheat_arts_coins": "1", "cheat_arts_coins_percent": "200", "cheats_enabled": "1" } },
+        { "label": "5x", "set": { "cheat_arts_coins": "1", "cheat_arts_coins_percent": "500", "cheats_enabled": "1" } },
+        { "label": "10x", "set": { "cheat_arts_coins": "1", "cheat_arts_coins_percent": "1000", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_arts_coins": "0", "cheat_arts_coins_percent": "100" }
+      "defaults": { "cheat_arts_coins": "0", "cheat_arts_coins_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_collectibles", "label": "Collectibles per pickup",
@@ -1288,12 +1319,12 @@
       "help": "Items received from each collection point (the blue orbs). Stacks still stop at 99. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_collectibles": "0" } },
-        { "label": "2x", "set": { "cheat_collectibles": "1", "cheat_collectibles_percent": "200" } },
-        { "label": "3x", "set": { "cheat_collectibles": "1", "cheat_collectibles_percent": "300" } },
-        { "label": "5x", "set": { "cheat_collectibles": "1", "cheat_collectibles_percent": "500" } },
-        { "label": "10x", "set": { "cheat_collectibles": "1", "cheat_collectibles_percent": "1000" } }
+        { "label": "2x", "set": { "cheat_collectibles": "1", "cheat_collectibles_percent": "200", "cheats_enabled": "1" } },
+        { "label": "3x", "set": { "cheat_collectibles": "1", "cheat_collectibles_percent": "300", "cheats_enabled": "1" } },
+        { "label": "5x", "set": { "cheat_collectibles": "1", "cheat_collectibles_percent": "500", "cheats_enabled": "1" } },
+        { "label": "10x", "set": { "cheat_collectibles": "1", "cheat_collectibles_percent": "1000", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_collectibles": "0", "cheat_collectibles_percent": "100" }
+      "defaults": { "cheat_collectibles": "0", "cheat_collectibles_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_materials", "label": "Enemy chest materials",
@@ -1301,12 +1332,12 @@
       "help": "Materials from each enemy chest material roll. Drop chances are unchanged; stacks still stop at 99. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_materials": "0" } },
-        { "label": "2x", "set": { "cheat_materials": "1", "cheat_materials_percent": "200" } },
-        { "label": "3x", "set": { "cheat_materials": "1", "cheat_materials_percent": "300" } },
-        { "label": "5x", "set": { "cheat_materials": "1", "cheat_materials_percent": "500" } },
-        { "label": "10x", "set": { "cheat_materials": "1", "cheat_materials_percent": "1000" } }
+        { "label": "2x", "set": { "cheat_materials": "1", "cheat_materials_percent": "200", "cheats_enabled": "1" } },
+        { "label": "3x", "set": { "cheat_materials": "1", "cheat_materials_percent": "300", "cheats_enabled": "1" } },
+        { "label": "5x", "set": { "cheat_materials": "1", "cheat_materials_percent": "500", "cheats_enabled": "1" } },
+        { "label": "10x", "set": { "cheat_materials": "1", "cheat_materials_percent": "1000", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_materials": "0", "cheat_materials_percent": "100" }
+      "defaults": { "cheat_materials": "0", "cheat_materials_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_valuables", "label": "Valuables gained",
@@ -1314,12 +1345,12 @@
       "help": "Multiplies valuables received (quest items, ether cylinders, trade goods). Stacks still stop at 99. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_valuables": "0" } },
-        { "label": "2x", "set": { "cheat_valuables": "1", "cheat_valuables_percent": "200" } },
-        { "label": "3x", "set": { "cheat_valuables": "1", "cheat_valuables_percent": "300" } },
-        { "label": "5x", "set": { "cheat_valuables": "1", "cheat_valuables_percent": "500" } },
-        { "label": "10x", "set": { "cheat_valuables": "1", "cheat_valuables_percent": "1000" } }
+        { "label": "2x", "set": { "cheat_valuables": "1", "cheat_valuables_percent": "200", "cheats_enabled": "1" } },
+        { "label": "3x", "set": { "cheat_valuables": "1", "cheat_valuables_percent": "300", "cheats_enabled": "1" } },
+        { "label": "5x", "set": { "cheat_valuables": "1", "cheat_valuables_percent": "500", "cheats_enabled": "1" } },
+        { "label": "10x", "set": { "cheat_valuables": "1", "cheat_valuables_percent": "1000", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_valuables": "0", "cheat_valuables_percent": "100" }
+      "defaults": { "cheat_valuables": "0", "cheat_valuables_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_noponstones", "label": "Time Attack Noponstones gained",
@@ -1327,11 +1358,11 @@
       "help": "Multiplies the Noponstones earned for clearing a Time Attack stage, including its rank bonus. The game's balance cap still applies. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_noponstones": "0" } },
-        { "label": "2x", "set": { "cheat_noponstones": "1", "cheat_noponstones_percent": "200" } },
-        { "label": "5x", "set": { "cheat_noponstones": "1", "cheat_noponstones_percent": "500" } },
-        { "label": "10x", "set": { "cheat_noponstones": "1", "cheat_noponstones_percent": "1000" } }
+        { "label": "2x", "set": { "cheat_noponstones": "1", "cheat_noponstones_percent": "200", "cheats_enabled": "1" } },
+        { "label": "5x", "set": { "cheat_noponstones": "1", "cheat_noponstones_percent": "500", "cheats_enabled": "1" } },
+        { "label": "10x", "set": { "cheat_noponstones": "1", "cheat_noponstones_percent": "1000", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_noponstones": "0", "cheat_noponstones_percent": "100" }
+      "defaults": { "cheat_noponstones": "0", "cheat_noponstones_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_collect_range", "label": "Collectible pickup range",
@@ -1339,12 +1370,12 @@
       "help": "Multiplies the distance from which a collection point is picked up. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_collect_range": "0" } },
-        { "label": "2x", "set": { "cheat_collect_range": "1", "cheat_collect_range_percent": "200" } },
-        { "label": "3x", "set": { "cheat_collect_range": "1", "cheat_collect_range_percent": "300" } },
-        { "label": "5x", "set": { "cheat_collect_range": "1", "cheat_collect_range_percent": "500" } },
-        { "label": "10x", "set": { "cheat_collect_range": "1", "cheat_collect_range_percent": "1000" } }
+        { "label": "2x", "set": { "cheat_collect_range": "1", "cheat_collect_range_percent": "200", "cheats_enabled": "1" } },
+        { "label": "3x", "set": { "cheat_collect_range": "1", "cheat_collect_range_percent": "300", "cheats_enabled": "1" } },
+        { "label": "5x", "set": { "cheat_collect_range": "1", "cheat_collect_range_percent": "500", "cheats_enabled": "1" } },
+        { "label": "10x", "set": { "cheat_collect_range": "1", "cheat_collect_range_percent": "1000", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_collect_range": "0", "cheat_collect_range_percent": "100" }
+      "defaults": { "cheat_collect_range": "0", "cheat_collect_range_percent": "100", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_chest_tier", "label": "Enemy chests",
@@ -1352,10 +1383,10 @@
       "help": "Makes every chest a defeated enemy drops silver or gold. Enemies that drop no chest still drop none. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Game's roll", "set": { "cheat_chest_tier": "0" } },
-        { "label": "Always silver", "set": { "cheat_chest_tier": "1" } },
-        { "label": "Always gold", "set": { "cheat_chest_tier": "2" } }
+        { "label": "Always silver", "set": { "cheat_chest_tier": "1", "cheats_enabled": "1" } },
+        { "label": "Always gold", "set": { "cheat_chest_tier": "2", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_chest_tier": "0" }
+      "defaults": { "cheat_chest_tier": "0", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_no_fall_damage", "label": "No fall damage",
@@ -1363,9 +1394,9 @@
       "help": "Falls from any height do no damage. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_no_fall_damage": "0" } },
-        { "label": "On", "set": { "cheat_no_fall_damage": "1" } }
+        { "label": "On", "set": { "cheat_no_fall_damage": "1", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_no_fall_damage": "0" }
+      "defaults": { "cheat_no_fall_damage": "0", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_high_jump", "label": "High jump",
@@ -1373,9 +1404,9 @@
       "help": "Jumps go 8 times as high. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_high_jump": "0" } },
-        { "label": "On", "set": { "cheat_high_jump": "1" } }
+        { "label": "On", "set": { "cheat_high_jump": "1", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_high_jump": "0" }
+      "defaults": { "cheat_high_jump": "0", "cheats_enabled": "0" }
     },
     {
       "id": "cheat_mine_no_delay", "label": "No crystal mining delay",
@@ -1383,9 +1414,9 @@
       "help": "Crystal deposits can be mined again as soon as the mining action ends, with no cooldown pause between attempts. Respawning after depletion is unchanged. Achievements earned with it on count as Casual.",
       "choices": [
         { "label": "Off", "set": { "cheat_mine_no_delay": "0" } },
-        { "label": "On", "set": { "cheat_mine_no_delay": "1" } }
+        { "label": "On", "set": { "cheat_mine_no_delay": "1", "cheats_enabled": "1" } }
       ],
-      "defaults": { "cheat_mine_no_delay": "0" }
+      "defaults": { "cheat_mine_no_delay": "0", "cheats_enabled": "0" }
     },
     {
       "id": "camera_follow_jump", "label": "Camera follows jumps",
@@ -1393,9 +1424,9 @@
       "help": "The camera rises with your jumps, so a high jump stays in view.",
       "choices": [
         { "label": "Off", "set": { "camera_follow_jump": "0" } },
-        { "label": "On", "set": { "camera_follow_jump": "1" } }
+        { "label": "On", "set": { "camera_follow_jump": "1", "cheats_enabled": "1" } }
       ],
-      "defaults": { "camera_follow_jump": "0" }
+      "defaults": { "camera_follow_jump": "0", "cheats_enabled": "0" }
     },
     {
       "id": "occlusion", "label": "Occlusion culling",

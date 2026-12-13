@@ -251,6 +251,7 @@ void settings_load(void) {
     FILE *f = xcde_utf8_fopen(ini_path(), "r");
     if (!f) { g_settings.ui_lang = xcde_ui_lang_detect(); xcde_cheats_publish(&g_settings); return; }  // (first run: OS language)
     bool saw_launcher_lang = false;
+    bool saw_cheats_enabled = false;  // [XCDE] master switch key present? (absent + cheats configured = pre-switch ini: see below)
     char line[1200];
     while (fgets(line, sizeof line, f)) {
         char *s = line;
@@ -336,6 +337,7 @@ void settings_load(void) {
             float x = (float)atof(v);
             g_settings.climb_speed = x < 1.0f ? 1.0f : x > 2.0f ? 2.0f : x;
         }
+        else if (!strcmp(k, "cheats_enabled")) { saw_cheats_enabled = true; g_settings.cheats_enabled = xcde_cheat_enabled(v); }  // [XCDE] master switch: off (the default) keeps every cheat inert
 #define LOAD_CHEAT(name, minimum) \
         else if (!strcmp(k, "cheat_" #name)) g_settings.cheat_##name = xcde_cheat_enabled(v); \
         else if (!strcmp(k, "cheat_" #name "_percent")) g_settings.cheat_##name##_percent = xcde_cheat_percent(v, minimum);
@@ -394,6 +396,17 @@ void settings_load(void) {
     gfx_fold_effects_off(&g_settings.graphics, &g_settings.effects_off);  // [XCDE] old checkboxes -> the Off choices
     xcde_foliage_configure(g_settings.grass_lod);  // [XCDE] the saved grass preset
     xcde_graphics_publish(&g_settings.graphics);
+    if (!saw_cheats_enabled && !g_settings.cheats_enabled) {
+        // [XCDE] Migration: an ini from before the master switch that already has cheats turned on behaves exactly as
+        // it did (nothing to re-pick, in our launcher or RecompLauncher's). With none configured the switch stays off.
+        // Quality-of-life toggles are not cheats and never imply the switch.
+#define CHEAT_CONFIGURED(name, minimum) || g_settings.cheat_##name
+        g_settings.cheats_enabled = false XCDE_CHEAT_MULTIPLIERS(CHEAT_CONFIGURED)
+            || g_settings.cheat_no_fall_damage || g_settings.cheat_high_jump || g_settings.cheat_mine_no_delay
+            || g_settings.cheat_chest_tier != XCDE_CHEST_TIER_NATIVE || g_settings.camera_follow_jump
+            || g_settings.run_speed > 1.0f || g_settings.climb_speed > 1.0f;
+#undef CHEAT_CONFIGURED
+    }
     xcde_cheats_publish(&g_settings);  // [XCDE] before any guest event reads them
     if (g_window_w < 320) g_window_w = 320;
     if (g_window_h < 180) g_window_h = 180;
@@ -465,6 +478,7 @@ void settings_save(void) {
     fprintf(f, "run_speed = %.2f\n", g_settings.run_speed);
     fprintf(f, "run_speed_combat_default = %d\n", g_settings.run_speed_combat_default);  // [XCDE] GitHub #365
     fprintf(f, "climb_speed = %.2f\n", g_settings.climb_speed);  // [XCDE] GitHub #402
+    fprintf(f, "cheats_enabled = %d\n", g_settings.cheats_enabled);  // [XCDE] master switch (off = original game, no active cheats)
 #define SAVE_CHEAT(name, minimum) fprintf(f, "cheat_" #name " = %d\ncheat_" #name "_percent = %d\n", \
         g_settings.cheat_##name, xcde_cheat_percent_bound(g_settings.cheat_##name##_percent, minimum));
     XCDE_CHEAT_MULTIPLIERS(SAVE_CHEAT)

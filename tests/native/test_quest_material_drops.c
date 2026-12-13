@@ -99,6 +99,7 @@ int main(void) {
     needed = true;
     options.percent[XCDE_CHEAT_QUEST_MATERIAL_DROPS] = 200;
     check(1, 30, 25, false, false, 0); // disabled
+    options.cheats_enabled = true;  // [XCDE] master switch: the individual cheat only acts with it on
     options.enabled[XCDE_CHEAT_QUEST_MATERIAL_DROPS] = true;
     check(1, 24, 25, false, true, 0); // native success
     check(1, 30, 25, false, true, 2);
@@ -124,5 +125,7 @@ int main(void) {
     ST64(SAVE + 0x1b2448, QUESTS);
     ST64(SP + 72, 0x70000c98b0ull);
     check(1, 30, 25, false, false, 0); // non-chest call site
+    options.cheats_enabled = false;  // [XCDE] master switch off: native roll even at 500% with the cheat on
+    check(1, 30, 25, false, false, 0);
     return 0;
 }

@@ -45,7 +45,7 @@ static bool range(uint64_t address, uint64_t bytes) {
 // autosave + three manual records. Read at every native reset, so a launcher change applies
 // the next time the game starts.
 bool xcde_expanded_saves_enabled(void) {
-    return g_settings.save_slots_99;
+    return g_settings.save_slots_99;  // [XCDE] a Quality of life feature (its own tab and toggle), not gated by the cheats master switch
 }
 
 static uint64_t native_call(Cpu *c, uint64_t function, uint64_t x0, uint64_t x1) {
