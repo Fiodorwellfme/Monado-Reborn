@@ -20,6 +20,7 @@ GEN = ROOT / "tools/build/gen_ui_strings.py"
 # UI sources whose string literals feed (or are fed by) the catalog.
 SOURCES = [
     "tools/launcher/launcher.cpp",
+    "tools/saveeditor/save_editor.cpp",
     "runtime/ui/menu_vk.cpp",
     "runtime/ui/perf_overlay.h",
     "runtime/ui/quality_controls.h",

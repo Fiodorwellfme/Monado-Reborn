@@ -315,6 +315,7 @@ if(WIN32)
 
   # tools/launcher/build.sh
   set(LAUNCHER_NAME xcde_launcher)
+  set(SAVE_EDITOR_NAME xcde_save_editor)
   list(APPEND LAUNCHER_SOURCES "${WIN_ICON_OBJ}")
   set(LAUNCHER_FLAGS -O2 ${MARCH} -std=c++17 "SHELL:-idirafter \"${MSYS2_PREFIX}/include\"")
   set(LAUNCHER_LIBS "${MSYS2_PREFIX}/lib/libSDL3.dll.a" "${MSYS2_PREFIX}/lib/libvulkan-1.dll.a")
@@ -362,6 +363,7 @@ else()
 
   # tools/launcher/build_linux.sh
   set(LAUNCHER_NAME monado-launcher)
+  set(SAVE_EDITOR_NAME monado-save-editor)
   set(LAUNCHER_FLAGS -O2 ${MARCH} -std=c++17 -D_GNU_SOURCE)
   set(LAUNCHER_LIBS PkgConfig::LAUNCHER_DEPS ${CMAKE_DL_LIBS})
   set(LAUNCHER_LINK_OPTIONS)
@@ -447,3 +449,21 @@ if(WIN32)
     VERBATIM)
 endif()
 target_compile_definitions(monado_launcher PRIVATE MONADO_VERSION="${MONADO_VERSION}")
+
+# ---- the save editor (standalone tool, tools/saveeditor/save_editor.cpp) ----
+set(SAVE_EDITOR_SOURCES ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp ${IMGUI}/imgui_tables.cpp ${IMGUI}/imgui_widgets.cpp
+    ${IMGUI}/backends/imgui_impl_sdl3.cpp ${IMGUI}/backends/imgui_impl_sdlrenderer3.cpp tools/saveeditor/save_editor.cpp)
+if(WIN32)
+  list(APPEND SAVE_EDITOR_SOURCES "${WIN_ICON_OBJ}")
+endif()
+add_executable(monado_save_editor EXCLUDE_FROM_ALL ${SAVE_EDITOR_SOURCES})  # (debug/dev only for now: build explicitly with --target monado_save_editor; not in release builds/packages)
+set_target_properties(monado_save_editor PROPERTIES OUTPUT_NAME ${SAVE_EDITOR_NAME} RUNTIME_OUTPUT_DIRECTORY "${OUT}")
+target_compile_options(monado_save_editor PRIVATE ${LAUNCHER_FLAGS})
+target_include_directories(monado_save_editor PRIVATE ${IMGUI} ${IMGUI}/backends)
+target_link_libraries(monado_save_editor PRIVATE ${LAUNCHER_LIBS})
+target_link_options(monado_save_editor PRIVATE ${LAUNCHER_LINK_OPTIONS})
+if(WIN32)
+  add_custom_command(TARGET monado_save_editor POST_BUILD
+    COMMAND "${Python3_EXECUTABLE}" "${ROOT}/tools/launcher/copy_runtime_dlls.py" "${OUT}/${SAVE_EDITOR_NAME}.exe" "${MSYS2_PREFIX}/bin" "${OUT}"
+    VERBATIM)
+endif()
