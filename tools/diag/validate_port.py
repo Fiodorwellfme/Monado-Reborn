@@ -72,15 +72,6 @@ def main():
             print((output / f'{name}.log').read_text(encoding='utf-8', errors='replace')[-3000:])
         return code == 0
 
-    # [XCDE] embedded UI catalog header (translations/ui/README.md): the direct validation compiles below include
-    # runtime/ui/i18n.h, so generate ui_strings.h into build/inc first (as the CMake and shell builds do).
-    (ROOT / 'build/inc').mkdir(parents=True, exist_ok=True)
-    gen = subprocess.run([sys.executable, '-X', 'utf8', str(ROOT / 'tools/build/gen_ui_strings.py'),
-                          str(ROOT / 'translations/ui/strings.tsv'), str(ROOT / 'build/inc/ui_strings.h')],
-                         capture_output=True, text=True, encoding='utf-8')
-    if gen.returncode:
-        print((gen.stdout + gen.stderr)[-3000:], flush=True)
-        return True
     sources = ['host/settings_ini.c', 'hle/framepace.c', 'hle/party.c', 'hle/bindings.c', 'hle/collision_bvh.c', 'services/fs.c', 'diag/diag.c', 'log.c', 'nvn/objects.c', 'services/romfs_virtual.c', 'services/game_files.c', 'nvn/output_scale.c',
                'nvn/vulkan/device.c', 'nvn/vulkan/exec.c', 'nvn/vulkan/post.c', 'nvn/vulkan/shaders.c',
                'nvn/vulkan/textures.c', 'nvn/vulkan/precompile.c', 'nvn/vulkan/precompile_sig.c', 'nvn/vulkan/temporal.c', 'nvn/vulkan/vkq.c', 'nvn/vulkan/fsr4.c',

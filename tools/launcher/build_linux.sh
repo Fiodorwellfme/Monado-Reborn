@@ -8,7 +8,7 @@ CXX=${CXX:-clang++}
 I=third_party/imgui
 read -r -a sdl <<< "$(pkg-config --cflags --libs sdl3 vulkan)"
 mkdir -p build/linux/launcher build/inc
-python3 tools/build/gen_ui_strings.py translations/ui/strings.tsv build/inc/ui_strings.h  # [XCDE] embedded UI catalog
+python3 tools/build/gen_ui_strings.py translations/ui/strings.tsv --split-dir build/translations/ui  # [XCDE] runtime UI locale files
 objs=()
 for f in $I/imgui.cpp $I/imgui_draw.cpp $I/imgui_tables.cpp $I/imgui_widgets.cpp $I/backends/imgui_impl_sdl3.cpp \
          $I/backends/imgui_impl_sdlrenderer3.cpp tools/launcher/launcher.cpp; do

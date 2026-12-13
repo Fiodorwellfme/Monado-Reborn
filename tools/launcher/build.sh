@@ -5,7 +5,7 @@ Z=".venv/Scripts/python -m ziglang c++"
 I=third_party/imgui
 M=/c/msys64/ucrt64
 mkdir -p build/launcher build/inc
-.venv/Scripts/python tools/build/gen_ui_strings.py translations/ui/strings.tsv build/inc/ui_strings.h || exit 1  # [XCDE] embedded UI catalog
+.venv/Scripts/python tools/build/gen_ui_strings.py translations/ui/strings.tsv --split-dir build/translations/ui || exit 1  # [XCDE] runtime UI locale files
 for f in $I/imgui.cpp $I/imgui_draw.cpp $I/imgui_tables.cpp $I/imgui_widgets.cpp $I/backends/imgui_impl_sdl3.cpp \
          $I/backends/imgui_impl_sdlrenderer3.cpp tools/launcher/launcher.cpp; do
   o=build/launcher/$(basename ${f%.cpp}).o

@@ -42,7 +42,7 @@ mkdir -p "$rtdir" build/linux/game build/inc
 python3 tools/build/gen_smaa_inc.py third_party/smaa/SMAA.hlsl build/inc/smaa_hlsl.inc
 python3 tools/build/gen_smaa_inc.py tools/hdr/72c28b6200_fs.glsl build/inc/hdr_lut.inc
 python3 tools/build/shader_sig.py --out build/inc/shader_sig.h  # [XCDE] T282: the precompiled shaders' fingerprint
-python3 tools/build/gen_ui_strings.py translations/ui/strings.tsv build/inc/ui_strings.h  # [XCDE] embedded UI catalog
+python3 tools/build/gen_ui_strings.py translations/ui/strings.tsv --split-dir build/translations/ui  # [XCDE] runtime UI locale files
 objects=()
 # The units of scripts/build_rt_gfx.sh, with the Linux platform layer.
 rt=(loader dispatch kernel ipc fnprof log platform/linux services/fs services/romfs_virtual services/game_files services/am services/acc services/time

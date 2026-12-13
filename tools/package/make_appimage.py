@@ -14,6 +14,7 @@ Needs appimagetool (https://github.com/AppImage/appimagetool) on PATH or given w
 """
 import argparse
 from bundle_subtitles import bundle_subtitles
+from bundle_ui_locales import bundle_ui_locales
 import os
 from pathlib import Path
 import re
@@ -147,6 +148,7 @@ def main():
         shutil.copy2(ROOT / 'recomplauncher.json', appdir / 'recomplauncher.json')
         shutil.copy2(ROOT / 'data/variants_seed.bin', share / 'variants_seed.bin')
         bundle_subtitles(ROOT / "translations", bin_)
+        bundle_ui_locales(bin_ / "translations" / "ui")  # (runtime-loaded UI locales, beside the executables)
         if a.release:  # the first-start builder and its resources (AppRun exports XCDE_GAMEBUILD_DIR)
             shutil.copytree(a.gamebuild.resolve(), share / 'gamebuild', symlinks=False,
                             ignore=shutil.ignore_patterns('obj', 'generated', 'progress.txt', '*.log'))
