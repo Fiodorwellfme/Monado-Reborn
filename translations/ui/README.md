@@ -3,9 +3,15 @@
 `strings.tsv` is the single catalog for every user-facing string of the
 launcher (`tools/launcher/launcher.cpp`), the in-game F1 menu and
 performance overlay (`runtime/ui/`), and the shared controls both use
-(graphics options, cheats, GPU picker). It is embedded into both binaries
-at build time by `tools/build/gen_ui_strings.py` (CMake `ui_strings.h`,
-like the other generated headers); there are no loose locale files to ship.
+(graphics options, cheats, GPU picker). Nothing is embedded: at build
+time `tools/build/gen_ui_strings.py` splits the catalog into one runtime
+file per locale (`<code>.tsv`), and both binaries load those files at
+startup - `$XCDE_UI_LOCALE_DIR`, then `translations/ui` in the working
+directory, then beside the executable (`build/translations/ui` in a dev
+build, `translations/ui` at a portable package root) - so a community
+translation ships as a file copy, with no new binary release. Missing
+rows (and English itself) fall back to the English msgid; rows whose
+placeholders do not match the msgid are skipped.
 
 ## Format
 
@@ -42,6 +48,10 @@ needs separate msgids per branch (as the time-left strings already do).
 1. Fill the new column (or start one): every row needs a cell; shipped
    locales are kept at 100% by `test_ui_i18n.py` (add the locale to
    `PARTIAL_LOCALES` there only if it intentionally ships incomplete).
+   The build then splits the column into `<code>.tsv`; an updated
+   translation can also be hotfixed player-side by editing that file in
+   the install's `translations/ui` folder and restarting - the loader
+   re-reads it at every start.
 2. Register the locale in `runtime/ui_locale.h`: enum entry, code
    (`launcher_lang` value in `xcde.ini`) and endonym for the selector.
    The TSV column order must match the enum order (the test checks).

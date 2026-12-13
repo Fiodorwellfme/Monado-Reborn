@@ -155,13 +155,13 @@ class UiCatalog(unittest.TestCase):
                                  f"placeholder mismatch for {msgid!r}")
 
     def test_lookup_resolves_every_entry(self):
-        # The runtime lookup (runtime/ui/i18n.h) binary-searches the generated keys with strcmp, which stops
+        # The runtime lookup (runtime/ui/i18n.h) binary-searches the loaded entries with strcmp, which stops
         # at the first embedded NUL. A NUL-joined list msgid whose first item is also a bare msgid therefore
         # collides with it ("Quality" vs "Quality\0Balanced\0...") unless ctx distinguishes the entries:
         # the preset combo resolved to the bare entry and walked into adjacent literals. Simulate the C
-        # search over the generated (msgid, ctx) order and require every entry to resolve to itself.
+        # search over the runtime (msgid, ctx) order and require every entry to resolve to itself.
         _header, raw = read_catalog()
-        entries = sorted((e[0], e[1]) for e in raw)
+        entries = sorted(((e[0], e[1]) for e in raw), key=lambda e: (e[0].split("\0")[0], e[1], e[0]))
 
         def ccmp(a, b):
             ba, bb = a.encode() + b"\0", b.encode() + b"\0"
@@ -246,11 +246,11 @@ class UiCatalog(unittest.TestCase):
             self.assertIn("xcde_ui_glyph_ranges_for_locale(XCDE_UI_ZH_CN", source)
             self.assertIn("msjh", source)
             self.assertIn("0x0400", source)  # (Cyrillic in the primary ranges, so the Russian endonym renders in every language)
-        # (the direct-compile validation entry point must generate the header and put build/inc on its include path,
-        # or its compiles of the i18n.h consumers fail with ui_strings.h not found - the Windows CI job)
+        # (no embedded catalog: runtime/ui/i18n.h reads the locale files, so the direct-compile validation
+        # needs no generated ui_strings.h - the Windows CI job - and must not grow one back)
         validate_port = (ROOT / "tools/diag/validate_port.py").read_text(encoding="utf-8")
-        self.assertIn("gen_ui_strings.py", validate_port)
-        self.assertIn("-Ibuild/inc", validate_port)
+        self.assertNotIn("ui_strings.h", (ROOT / "runtime/ui/i18n.h").read_text(encoding="utf-8"))
+        self.assertNotIn("gen_ui_strings.py", validate_port)
 
     def test_language_pick_applies_with_the_font_rebuild(self):
         # The launcher rebuilds the font atlas at the top of the frame after g.ui_lang changes. Writing the combo

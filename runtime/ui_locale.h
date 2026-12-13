@@ -1,7 +1,7 @@
 // [XCDE] UI locale registry: the launcher/F1-menu/performance-overlay languages. Pure C and header-only so the
 // settings loader (runtime/host/settings_ini.c), the launcher (tools/launcher/launcher.cpp) and native tests can all
-// share it without ImGui or SDL. The translated strings live in translations/ui/strings.tsv and are embedded by
-// tools/build/gen_ui_strings.py (runtime/ui/i18n.h resolves them); this header only knows the locale list and codes.
+// share it without ImGui or SDL. The translated strings live in translations/ui/strings.tsv, split into per-locale
+// runtime files at build time (runtime/ui/i18n.h loads them); this header only knows the locale list and codes.
 //
 // Adding a language: (1) add its enum/code/endonym here, (2) add a column to translations/ui/strings.tsv (in enum
 // order), (3) make sure both font loaders cover its script (glyph ranges + fallback font), (4) translate the column.

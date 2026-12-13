@@ -230,15 +230,17 @@ add_custom_command(OUTPUT "${GEN_INC}/shader_sig.h"
 set_source_files_properties(runtime/nvn/vulkan/precompile_sig.c PROPERTIES
   OBJECT_DEPENDS "${GEN_INC}/shader_sig.h" INCLUDE_DIRECTORIES "${GEN_INC}")
 
-# [XCDE] UI strings: translations/ui/strings.tsv (English msgids + es/ja columns) embedded in the launcher and the
-# game (runtime/ui/i18n.h). Regenerated when the catalog or the generator changes.
-add_custom_command(OUTPUT "${GEN_INC}/ui_strings.h"
-  COMMAND "${CMAKE_COMMAND}" -E make_directory "${GEN_INC}"
-  COMMAND "${Python3_EXECUTABLE}" tools/build/gen_ui_strings.py translations/ui/strings.tsv "${GEN_INC}/ui_strings.h"
+# [XCDE] UI strings: translations/ui/strings.tsv (English msgids + one column per locale) is split into per-locale
+# runtime files under build/translations/ui/ (tools/build/gen_ui_strings.py); the binaries load those at runtime
+# (runtime/ui/i18n.h) and the packagers ship them, so a translation update is a file copy, not a rebuild.
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/ui_locales.stamp"
+  COMMAND "${Python3_EXECUTABLE}" tools/build/gen_ui_strings.py translations/ui/strings.tsv --split-dir "${ROOT}/build/translations/ui"
+  COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_BINARY_DIR}/ui_locales.stamp"
   DEPENDS tools/build/gen_ui_strings.py translations/ui/strings.tsv WORKING_DIRECTORY "${ROOT}" VERBATIM)
+add_custom_target(ui_locales ALL DEPENDS "${CMAKE_BINARY_DIR}/ui_locales.stamp")
 set_source_files_properties(tools/launcher/launcher.cpp runtime/ui/menu_vk.cpp runtime/nvn/vulkan/device.c
   runtime/nvn/vulkan/dlss.cpp runtime/hle/input.c PROPERTIES
-  OBJECT_DEPENDS "${GEN_INC}/ui_strings.h" INCLUDE_DIRECTORIES "${GEN_INC}")
+  INCLUDE_DIRECTORIES "${GEN_INC}")
 
 if(NOT MONADO_RUNTIME_ONLY AND NOT MONADO_RELEASE)
   # (another folder of tools/build/gen_all.py output, for A/B builds of a lifter change)

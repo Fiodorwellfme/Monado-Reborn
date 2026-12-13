@@ -22,7 +22,7 @@ fail=0
 # (`scripts/build_rt_gfx.sh nvn/maxwell/translate` + relink). A stale precompile_sig.o would claim the shader cache is
 # current after a translator edit; the old exe-size stamp caught that.
 .venv/Scripts/python tools/build/shader_sig.py --out build/inc/shader_sig.h || fail=1
-.venv/Scripts/python tools/build/gen_ui_strings.py translations/ui/strings.tsv build/inc/ui_strings.h || fail=1  # [XCDE] embedded UI catalog
+.venv/Scripts/python tools/build/gen_ui_strings.py translations/ui/strings.tsv --split-dir build/translations/ui || fail=1  # [XCDE] runtime UI locale files
 for f in $RT; do
   pick "$f" || continue
   o=build/rt/$(echo $f | tr / _).o; extra=""
