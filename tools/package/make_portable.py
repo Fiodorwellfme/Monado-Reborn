@@ -297,6 +297,8 @@ def main():
     if os.path.realpath(out) == os.path.realpath(REPO) or os.path.realpath(out).startswith(os.path.realpath(REPO) + os.sep):
         sys.exit('The destination must be outside the repository folder.')
     exes = [p for p in ('build/xcde.exe', 'build/xcde_launcher.exe')]
+    if not a.release and os.path.isfile('build/xcde_save_editor.exe'):
+        exes.append('build/xcde_save_editor.exe')  # (the standalone save editor: dev builds only, never in a release package)
     for e in exes:
         if not os.path.isfile(e):
             sys.exit(f'{e} not found. Build first ("Build Monado.bat").')
@@ -414,6 +416,8 @@ def main():
     build_programs = [os.path.join(out, 'build', 'xcde.exe')]
     if not a.release:
         build_programs.append(os.path.join(out, 'build', 'xcde_launcher.exe'))
+    if not a.release and os.path.isfile(os.path.join(out, 'build', 'xcde_save_editor.exe')):
+        build_programs.append(os.path.join(out, 'build', 'xcde_save_editor.exe'))
     got, still = collect_dlls(build_programs + [os.path.join(out, 'build', os.path.basename(d)) for d in build_dlls],
                               [os.path.join(out, 'build')], skip)
     _, still_root = collect_dlls([os.path.join(out, 'Monado.exe')], [out], skip)
