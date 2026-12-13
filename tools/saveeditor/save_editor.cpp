@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -34,7 +35,7 @@
 #include <windows.h>
 #endif
 
-static int g_lang = XCDE_UI_EN;
+static int g_lang = XCDE_UI_EN;  // (English only: no language picker in this tool)
 static const char *T(const char *en) { return xcde_ui_text(g_lang, en); }
 static float g_scale = 1.0f;
 static std::string g_exe_dir, g_root, g_status;
@@ -416,9 +417,16 @@ struct ItemNames {
     bool ok = false;
     std::map<int, int> local_of, type_of;
     std::map<int, std::string> wpn, equip, collect, material, valuable, arts, gem_by_buff, crystal_by_nameid;
-    std::string resolve(const SaveBox &b, int save_id, const unsigned char *entry, int local_override = -1) const {
+    // (a view into the name maps, so resolving a name allocates nothing; the "#id" fallback lives in a
+    // thread_local and is only borrowed until the next fallback -- callers use it immediately)
+    std::string_view resolve(const SaveBox &b, int save_id, const unsigned char *entry, int local_override = -1) const {
         char buf[32];
-        auto fallback = [&]() { snprintf(buf, sizeof buf, "#%d", save_id); return std::string(buf); };
+        auto fallback = [&]() -> std::string_view {
+            static thread_local std::string fb;
+            snprintf(buf, sizeof buf, "#%d", save_id);
+            fb = buf;
+            return fb;
+        };
         if (!ok) return fallback();
         if (b.kind == SIK_CRYSTAL) {
             int id = entry ? save_u16(entry, 0x14) : save_id;
@@ -452,6 +460,7 @@ struct ItemNames {
 };
 static ItemNames g_names;
 static std::string g_romfs_dir;
+static std::string g_dump_lang_folder;  // (bdat language folder of the loaded dump, "" when no names)
 static void names_build_table(const Bdat &common, const Bdat &ms, const char *table, const char *ms_table,
                               std::map<int, std::string> &out) {
     std::map<int, Bdat::Row> rows, msrows;
@@ -471,8 +480,10 @@ static bool names_try_load(const std::string &romfs) {
     std::string folder = (g_lang >= 0 && g_lang < XCDE_UI_LANG_COUNT) ? k_lang_folder[g_lang] : "gb";
     Bdat common, ms;
     if (!common.load(romfs + "/bdat/bdat_common.bdat")) return false;
-    if (!ms.load(romfs + "/bdat/" + folder + "/bdat_common_ms.bdat") && folder[0] != 'g')
+    if (!ms.load(romfs + "/bdat/" + folder + "/bdat_common_ms.bdat") && folder[0] != 'g') {
         if (!ms.load(romfs + "/bdat/gb/bdat_common_ms.bdat")) return false;
+        folder = "gb";
+    }
     if (ms.f.empty()) return false;
     g_names = ItemNames();
     std::map<int, Bdat::Row> items;
@@ -511,6 +522,7 @@ static bool names_try_load(const std::string &romfs) {
     }
     g_names.ok = true;
     g_romfs_dir = romfs;
+    g_dump_lang_folder = folder;
     return true;
 }
 static bool names_load_auto() {
@@ -529,10 +541,12 @@ static bool names_load_auto() {
         if (file_exists(r + "/bdat/bdat_common.bdat") && names_try_load(r)) return true;
     g_names.ok = false;
     g_romfs_dir.clear();
+    g_dump_lang_folder.clear();
     return false;
 }
 struct Cand { int id; std::string label; };
 static std::map<int, std::vector<Cand>> g_cands;
+static int g_cand_gen = 0;  // (bumped wherever g_cands is cleared; keys the picker's filtered-list cache)
 static const std::vector<Cand> &candidates_for(int box) {
     auto it = g_cands.find(box);
     if (it != g_cands.end()) return it->second;
@@ -549,8 +563,8 @@ static const std::vector<Cand> &candidates_for(int box) {
             for (const auto &kv : g_names.type_of) {
                 if (kv.second != b.type) continue;
                 int local = g_names.local_of.count(kv.first) ? g_names.local_of.at(kv.first) : -1;
-                std::string nm = g_names.resolve(b, kv.first, nullptr, local);
-                snprintf(buf, sizeof buf, "%s (%d)", nm.c_str(), kv.first);
+                const std::string_view nm = g_names.resolve(b, kv.first, nullptr, local);
+                snprintf(buf, sizeof buf, "%s (%d)", nm.data(), kv.first);
                 out.push_back({kv.first, buf});
             }
         }
@@ -561,12 +575,12 @@ static const std::vector<Cand> &candidates_for(int box) {
     }
     return g_cands.emplace(box, std::move(out)).first->second;
 }
-static std::string lower_ascii(const std::string &s) {
-    std::string r = s;
+static std::string lower_ascii(std::string_view s) {
+    std::string r(s);
     for (char &c : r) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
     return r;
 }
-static bool contains_ci(const std::string &hay, const std::string &needle_lower) {
+static bool contains_ci(std::string_view hay, const std::string &needle_lower) {
     return lower_ascii(hay).find(needle_lower) != std::string::npos;
 }
 // ------------------------------------------------------------------ fonts (condensed from the launcher's)
@@ -602,13 +616,19 @@ static void tool_fonts(ImGuiIO &io, float scale, float density) {
         d.SizePixels = 13.0f * scale * density;
         io.Fonts->AddFontDefault(&d);
     }
+    // (English UI: merge a full CJK set only when the dump's item names are in that language -- merging
+    // both always bloats the atlas to ~128 MB of glyphs nobody sees; otherwise just the selector endonyms)
+    static ImWchar ranges_endonym[129] = {};
+    (void)xcde_ui_endonym_glyph_ranges(ranges_endonym, (int)(sizeof ranges_endonym / sizeof *ranges_endonym));
+    const bool need_ja = g_dump_lang_folder == "jp";
+    const bool need_zh = g_dump_lang_folder == "cn" || g_dump_lang_folder == "tw";
     ImFontConfig ja = cfg;
     ja.MergeMode = true;
-    ja.GlyphRanges = io.Fonts->GetGlyphRangesJapanese();
+    ja.GlyphRanges = need_ja ? io.Fonts->GetGlyphRangesJapanese() : ranges_endonym;
     add(ja_files, sizeof ja_files / sizeof *ja_files, ja);
     ImFontConfig zh = cfg;
     zh.MergeMode = true;
-    zh.GlyphRanges = io.Fonts->GetGlyphRangesChineseSimplifiedCommon();
+    zh.GlyphRanges = need_zh ? io.Fonts->GetGlyphRangesChineseSimplifiedCommon() : ranges_endonym;
     add(zh_files, sizeof zh_files / sizeof *zh_files, zh);
     io.FontGlobalScale = 1.0f / density;
 }
@@ -626,7 +646,7 @@ static void romfs_selected(void *, const char *const *filelist, int) {
     if (file_exists(picked) && names_try_load(romfs)) {
         g_ini_romfs = romfs;
         save_ini_write();
-        g_cands.clear();
+        g_cands.clear(); g_cand_gen++;
         g_status = T("Item names: from your game files.");
     }
 }
@@ -650,19 +670,6 @@ static void draw_editor() {
         ImGui::PushStyleColor(ImGuiCol_Text, monado_teal());
         ImGui::TextUnformatted("MONADO SAVE EDITOR");
         ImGui::PopStyleColor();
-        ImGui::SameLine();
-        float remaining = ImGui::GetContentRegionAvail().x;
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + remaining - 190 * g_scale);
-        int order[XCDE_UI_LANG_COUNT];
-        const char *names_sorted[XCDE_UI_LANG_COUNT];
-        xcde_ui_display_order(order);
-        int pick = 0;
-        for (int i = 0; i < XCDE_UI_LANG_COUNT; i++) {
-            names_sorted[i] = xcde_ui_names[order[i]];
-            if (order[i] == g_lang) pick = i;
-        }
-        ImGui::SetNextItemWidth(170 * g_scale);
-        if (ImGui::Combo(T("Launcher language"), &pick, names_sorted, XCDE_UI_LANG_COUNT)) g_lang = order[pick];
     }
     ImGui::Separator();
     if (ImGui::Button(T("Open save file"))) {
@@ -854,7 +861,7 @@ static void draw_editor() {
                 size_t o = save_item_off(b, s);
                 if (!d[o + 0x10]) continue;
                 const int sid = save_u16(d, o + 4);
-                const std::string nm = g_names.resolve(b, sid, d + o);
+                const std::string_view nm = g_names.resolve(b, sid, d + o);
                 if (!query.empty() && !contains_ci(nm, query) && std::to_string(sid).find(query) == std::string::npos &&
                     std::to_string(s).find(query) == std::string::npos)
                     continue;
@@ -864,7 +871,7 @@ static void draw_editor() {
                     ImGui::TableSetColumnIndex((int)ci);
                     switch (cols[ci].field) {
                     case INV_SLOT: ImGui::Text("%d", s); break;
-                    case INV_NAME: ImGui::TextUnformatted(nm.c_str()); break;
+                    case INV_NAME: ImGui::TextUnformatted(nm.data()); break;  // (backed by a std::string: NUL-terminated)
                     case INV_ID: input_int_u16("##id", d, o + 4, 0, 65535); break;
                     case INV_NAMEID: input_int_u16("##nameid", d, o + 0x14, 0, 65535); break;
                     case INV_RANK: {
@@ -893,9 +900,18 @@ static void draw_editor() {
             ImGui::SetNextItemWidth(420 * g_scale);
             ImGui::InputTextWithHint("##picksearch", T("Search"), g_pick_search, sizeof g_pick_search);
             const std::string pq = lower_ascii(g_pick_search);
-            std::vector<int> shown;
-            for (size_t i = 0; i < cands.size(); i++)
-                if (pq.empty() || contains_ci(cands[i].label, pq)) shown.push_back((int)i);
+            static std::vector<int> shown;
+            static std::string shown_for;
+            static int shown_gen = -1, shown_box = -1;
+            if (shown_gen != g_cand_gen || shown_box != g_save_box || shown_for != pq) {
+                shown.clear();
+                shown.reserve(cands.size());
+                for (size_t i = 0; i < cands.size(); i++)
+                    if (pq.empty() || contains_ci(cands[i].label, pq)) shown.push_back((int)i);
+                shown_for = pq;
+                shown_box = g_save_box;
+                shown_gen = g_cand_gen;
+            }
             ImGui::BeginChild("pick", ImVec2(0, 170 * g_scale), ImGuiChildFlags_Borders);
             ImGuiListClipper clipper;
             clipper.Begin((int)shown.size());
@@ -947,18 +963,7 @@ int main(int argc, char **argv) {
         g_root.resize(g_root.size() - 6);
     read_ini_key(g_exe_dir + "/save_editor.ini", "last_save", g_ini_last_save);
     read_ini_key(g_exe_dir + "/save_editor.ini", "romfs", g_ini_romfs);
-    {
-        std::string code;
-        const std::string ini_files[] = {g_root + "/xcde.ini", g_exe_dir + "/xcde.ini", std::string("xcde.ini")};
-        for (const std::string &ini : ini_files)
-            if (read_ini_key(ini, "launcher_lang", code) && !code.empty()) break;
-        g_lang = !code.empty() ? xcde_ui_lang_parse(code.c_str()) : xcde_ui_lang_detect();
-    }
-    const char *shot = argc > 2 && !strcmp(argv[1], "--shot") ? argv[2] : NULL;
-    if (shot && argc > 3) {
-        int sl = xcde_ui_lang_find(argv[3]);
-        if (sl >= 0) g_lang = sl;
-    }
+    const char *shot = argc > 2 && !strcmp(argv[1], "--shot") ? argv[2] : NULL;  // (argv[3] kept for position compatibility; the tool is English-only now)
     if (!SDL_Init(SDL_INIT_VIDEO)) return 1;
     SDL_Window *win = SDL_CreateWindow("Monado Save Editor", 1280, 860, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!win) return 1;
@@ -983,43 +988,38 @@ int main(int argc, char **argv) {
     }
     SDL_SetWindowMinimumSize(win, 900, 620);
     SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
-    tool_fonts(io, scale, density);
-    int fonts_lang = g_lang;
+    scan_save_slots();
+    names_load_auto();
+    g_cands.clear(); g_cand_gen++;
+    if (!g_ini_last_save.empty() && file_exists(g_ini_last_save)) save_load_path(g_ini_last_save);
+    else if (g_save_sel >= 0) save_load_selected();
+    tool_fonts(io, scale, density);  // (after names_load_auto: it knows the dump's language for the CJK merges)
     monado_launcher_theme(scale);
     ImGui_ImplSDL3_InitForSDLRenderer(win, ren);
     ImGui_ImplSDLRenderer3_Init(ren);
-    scan_save_slots();
-    names_load_auto();
-    g_cands.clear();
-    if (!g_ini_last_save.empty() && file_exists(g_ini_last_save)) save_load_path(g_ini_last_save);
-    else if (g_save_sel >= 0) save_load_selected();
     if (!shot) SDL_ShowWindow(win);
     int frame_no = 0;
     bool run = true;
-    while (run) {
-        SDL_Event e;
-        while (SDL_PollEvent(&e)) {
-            if (e.type == SDL_EVENT_QUIT) run = false;
-            else if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
-                save_load_path(e.drop.data);
-                SDL_free((void *)e.drop.data);
-                continue;
-            }
+    auto handle_event = [&](const SDL_Event &e) {
+        if (e.type == SDL_EVENT_QUIT) run = false;
+        else if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
+            save_load_path(e.drop.data);
+            SDL_free((void *)e.drop.data);
+        } else {
             ImGui_ImplSDL3_ProcessEvent(&e);
         }
-        if (!shot && g_lang != fonts_lang) {
-            fonts_lang = g_lang;
-            ImGui_ImplSDLRenderer3_DestroyFontsTexture();
-            float nd = SDL_GetWindowPixelDensity(win);
-            if (nd <= 0) nd = 1;
-            float ns = SDL_GetWindowDisplayScale(win) / nd;
-            if (ns <= 0) ns = 1;
-            tool_fonts(io, ns, nd);
-            ImGui::GetStyle().ScaleAllSizes(ns / scale);
-            scale = ns;
-            density = nd;
-            g_scale = scale;
-            g_cands.clear();
+    };
+    // (the editor is static between interactions: sleep in SDL_WaitEventTimeout instead of rendering at
+    // the display refresh; redraw on any event, and continuously while dragging or typing)
+    bool need_redraw = true;
+    while (run) {
+        SDL_Event e;
+        if (!need_redraw && !shot) {
+            if (!SDL_WaitEventTimeout(&e, 250)) continue;
+            handle_event(e);
+            while (SDL_PollEvent(&e)) handle_event(e);
+        } else {
+            while (SDL_PollEvent(&e)) handle_event(e);
         }
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
@@ -1036,6 +1036,7 @@ int main(int argc, char **argv) {
         }
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), ren);
         SDL_RenderPresent(ren);
+        need_redraw = io.WantCaptureKeyboard || (io.WantCaptureMouse && io.MouseDown[0]);
     }
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
