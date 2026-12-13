@@ -1013,6 +1013,18 @@ int main(int argc, char **argv) {
     // the display refresh; redraw on any event, and continuously while dragging or typing)
     bool need_redraw = true;
     while (run) {
+        // (minimized: nothing to present to, and presenting to an occluded swapchain does not block on
+        // VSync -- with the expose events each present provokes, that is a full-speed feedback loop)
+        {
+            int win_w = 0, win_h = 0;
+            SDL_GetWindowSize(win, &win_w, &win_h);
+            if (!shot && ((SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED) || win_w <= 0 || win_h <= 0)) {
+                SDL_Event e;
+                SDL_Delay(50);
+                while (SDL_PollEvent(&e)) handle_event(e);
+                continue;
+            }
+        }
         SDL_Event e;
         if (!need_redraw && !shot) {
             if (!SDL_WaitEventTimeout(&e, 250)) continue;
