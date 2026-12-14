@@ -534,7 +534,10 @@ static bool mv_bind_vset(VkCommandBuffer cb, const MvDrawRec *d, VkPipelineLayou
         nw++;
     }
     if (pr->push_set == 0 && g_vk.cmd_push_descriptor_set) {
-        if (nw) g_vk.cmd_push_descriptor_set(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, nw, wr);
+        // Keep pushes ordered with the queued draws. Calling the driver here races the
+        // recording worker on the same command buffer. The wrapper copies wr and bi.
+        if (nw) q_vkCmdPushDescriptorSetKHR(g_vk.cmd_push_descriptor_set, cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                           layout, 0, nw, wr);
         return true;
     }
     VkDescriptorSet ds = vk_alloc_set(pr->set_layout[0]);
