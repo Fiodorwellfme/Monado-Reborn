@@ -132,3 +132,5 @@ Ultrawide stacked Achievement and Tutorial 60% frame 2486	Draw	Tutorial Added ba
 Ultrawide Quest Updated 100% frame 3110	Draw	Quest Updated exclamation	54371	240		variant-verify-100/build/quest-reputation.png	1720x720	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	224x64/44 @7289532000
 Ultrawide stacked Achievement and Affinity Chart 100% frame 2508	Draw	Affinity Chart Updated handshake	56222	244		variant-affinity-stack-100/build/stack.png	1720x720	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	224x64/44 @7289532000
 Ultrawide stacked Achievement and Reputation 100% frame 2508	Draw	Reputation Change area emblem	56215	244		variant-reputation-stack-100/build/stack.png	1720x720	72d7c02800	72d7c02a00	8035ea9b9af67e59	b46dac89bce794ea		yes	7	4	1	280x56/4d @7289512000
+Change Time December 14	Image	Change Time clock sky grade	2257	164		build/pass_164.png	280x280
+Change Time December 14	Image	Change Time clock HUD	2707	168		build/pass_168.png	2256x1272
