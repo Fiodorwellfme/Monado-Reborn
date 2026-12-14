@@ -712,6 +712,12 @@ PATCHES[0x70000c0830] = Patch(0xd10143ff, _prefix('xcde_overflow_stash_add_gem',
                               'sub sp, sp, #0x50 - stash overflow gems in f_70000c0830')
 PATCHES[0x70000c1ef0] = Patch(0xf81c0ff7, _prefix('xcde_overflow_stash_add_cylinder', returns=True), 'GH-379',
                               'str x23, [sp, #-0x40]! - stash overflow crafted cylinders in f_70000c1ef0')
+PATCHES[0x70000c20b0] = Patch(0xf81e0ff3, _prefix('xcde_overflow_stash_add_crafted_gem', returns=True), 'GH-428',
+                              'str x19, [sp, #-0x20]! - stash overflow crafted gems in f_70000c20b0')
+PATCHES[0x7000173c30] = Patch(0xd10143ff, _prefix('xcde_overflow_stash_is_category_full', returns=True), 'GH-428',
+                              'sub sp, sp, #0x50 - allow enemy chest loot UI pickup into overflow stash')
+PATCHES[0x70000be184] = Patch(0xa9447bfd, _prefix('xcde_overflow_stash_on_consume_handle_done'), 'GH-428',
+                              'ldp x29, x30, [sp, #0x40] - refill freed slot before inventory/shop UI rebuilds')
 
 # GH-303: party-pair affinity delta (w3), after the game validates both character IDs and the pair.
 # Replace mov w24, w3; the native add, 0..5000 clamp, save update and skill-link events all remain.
@@ -1550,8 +1556,10 @@ QUICKSTEP_PATCHES = {
 for _site, (_word, _emit, _note) in QUICKSTEP_PATCHES.items():
     PATCHES[_site] = Patch(_word, _emit, 'LINUX-040', _note)
 
-# GitHub #379: compose overflow-stash auto-refill trigger onto item destruction (0x700009bbd0).
+# GitHub #379 / #428: compose overflow-stash auto-refill triggers onto item destruction
+# (0x700009bbd0) and pointer-based item consume/discard (0x70000bdf40).
 _STASH_DESTROY_BASE = PATCHES[0x700009bbd0].emit
+_STASH_CONSUME_BASE = PATCHES[0x70000bdf40].emit
 
 
 def _stash_destroy(gen, addr):
@@ -1559,8 +1567,15 @@ def _stash_destroy(gen, addr):
             'xcde_overflow_stash_on_destroy(c); } ' + _STASH_DESTROY_BASE(gen, addr))
 
 
+def _stash_consume(gen, addr):
+    return ('{ extern void xcde_overflow_stash_on_consume_ptr(Cpu *c); '
+            'xcde_overflow_stash_on_consume_ptr(c); } ' + _STASH_CONSUME_BASE(gen, addr))
+
+
 PATCHES[0x700009bbd0] = Patch(0xb40001e1, _stash_destroy, 'GH-379',
                               'cbz x1, +0x3c - trigger overflow stash auto-refill on item destroy')
+PATCHES[0x70000bdf40] = Patch(0xd100c3ff, _stash_consume, 'GH-428',
+                              'sub sp, sp, #0x30 - trigger overflow stash auto-refill on item consume/discard')
 
 
 # [XCDE] LINUX-039: native payloads remain unchanged; optional character-slot

@@ -320,8 +320,9 @@ bool xcde_overflow_stash_add_item(Cpu *c) {
     const uint64_t bag = resolve_bag_from_root(c, root);
     if (!bag) return false;
 
-    // If native f_70000bf350 / f_700009a480 has room in the 500-slot array, let it run untouched.
-    if (bag_find_free_slot(bag, item_type, XCDE_STASH_SLOT_COUNT) >= 0) return false;
+    // If native f_70000bf350 / f_700009a480 has room under the category's native cap, let it run untouched.
+    const uint32_t cap = xcde_stash_type_native_cap(item_type);
+    if (bag_find_free_slot(bag, item_type, cap) >= 0) return false;
 
     const uint32_t stride = xcde_stash_type_stride(item_type);
     uint8_t raw[XCDE_STASH_RAW_MAX] = {0};
@@ -432,13 +433,75 @@ bool xcde_overflow_stash_add_cylinder(Cpu *c) {
     return true;
 }
 
+bool xcde_overflow_stash_add_crafted_gem(Cpu *c) {
+    if (!xcde_overflow_stash_enabled()) return false;
+    const uint64_t root = c->x[0];
+    const uint64_t gem_ptr = c->x[1];
+    if (!gem_ptr || !range(gem_ptr, 0x2cu)) return false;
+
+    const uint64_t bag = resolve_bag_from_root(c, root);
+    if (!bag) return false;
+    if (bag_count_occupied(bag, 3) < XCDE_STASH_GEM_NATIVE_CAP) return false;
+
+    uint8_t raw[0x2c];
+    memcpy(raw, (const void *)(uintptr_t)gem_ptr, sizeof raw);
+    if (!xcde_overflow_stash_push_raw(3, raw, (uint8_t)sizeof raw)) return false;
+    if (ENV("XCDE_CHEAT_TRACE"))
+        LOG("[stash] stashed overflow crafted gem id=%u (total=%zu)\n",
+            rd16(raw + 4), xcde_overflow_stash_total_count());
+    return true;
+}
+
+bool xcde_overflow_stash_is_category_full(Cpu *c) {
+    if (!xcde_overflow_stash_enabled()) return false;
+    const uint16_t item_type = (uint16_t)(c->x[1] & 0xffffu);
+    if (!xcde_stash_type_supported(item_type)) return false;
+    if (xcde_overflow_stash_total_count() >= XCDE_STASH_MAX_ITEMS) return false;
+    c->x[0] = 0;
+    return true;
+}
+
 void xcde_overflow_stash_on_destroy(Cpu *c) {
     const uint64_t item_ptr = c->x[1];
     if (!item_ptr || !range(item_ptr, 0x14)) return;
     const uint16_t item_type = LD16(item_ptr + 0x6ull);
     if (!xcde_stash_type_supported(item_type)) return;
-    if (xcde_overflow_stash_total_count() > 0)
+    pthread_mutex_lock(&g_stash_lock);
+    if (!g_active_bag && range(c->x[0], XCDE_STASH_BAG_BYTES))
+        g_active_bag = c->x[0];
+    const bool have_items = g_count > 0;
+    pthread_mutex_unlock(&g_stash_lock);
+    if (have_items)
         atomic_store_explicit(&g_pending_auto_refill, true, memory_order_release);
+}
+
+void xcde_overflow_stash_on_consume_ptr(Cpu *c) {
+    const uint64_t item_ptr = c->x[1];
+    if (!item_ptr || !range(item_ptr, 0x14)) return;
+    const uint16_t item_type = LD16(item_ptr + 0x6ull);
+    if (!xcde_stash_type_supported(item_type)) return;
+    const uint16_t cur_qty = LD16(item_ptr + 0x8ull);
+    const uint16_t take_qty = (uint16_t)c->x[2];
+    if (cur_qty > take_qty) return;
+    if (xcde_overflow_stash_total_count() == 0) return;
+
+    pthread_mutex_lock(&g_stash_lock);
+    const uint64_t bag = g_active_bag;
+    pthread_mutex_unlock(&g_stash_lock);
+    if (!bag) (void)resolve_bag_from_root(c, c->x[0]);
+    atomic_store_explicit(&g_pending_auto_refill, true, memory_order_release);
+}
+
+void xcde_overflow_stash_on_consume_handle_done(Cpu *c) {
+    if (!xcde_overflow_stash_enabled()) return;
+    pthread_mutex_lock(&g_stash_lock);
+    uint64_t bag = g_active_bag;
+    const bool have_items = g_count > 0;
+    pthread_mutex_unlock(&g_stash_lock);
+    if (!have_items) return;
+
+    if (!bag) bag = resolve_bag_from_root(c, c->x[20]);
+    if (bag) (void)xcde_overflow_stash_refill_bag(bag, 0);
 }
 
 void xcde_overflow_stash_frame_tick(void) {
