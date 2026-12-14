@@ -604,3 +604,11 @@ Review follow-ups on the two commits above (the Windows runtime is still not exe
   for this change (separate commit): the emitted CFG is unchanged — only the callee name at the memcpy
   PLT expansions — so the profile's per-function control-flow hashes still match and its counts still
   apply; a full retrain on Linux remains advisable at the next training round.
+
+## 2026-12-14 — T-VOICE-LOCALES — Battle and overworld subtitles
+
+The launcher game language selects a pair of catalogs. Audio fingerprints select
+the performance, so a Japanese line and its English counterpart can have different
+wording and timing even when they share a media ID. Each track falls back to
+English independently. Local packet checks covered 383 clips per dub in nine
+languages. The new captions are machine-assisted drafts pending language review.

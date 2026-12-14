@@ -357,9 +357,9 @@ and `audren:u` always downmixed to a 2-channel SDL stream.
 - Build lists: `CMakeLists.txt`, `scripts/build_linux.sh`, `build_rt_gfx.sh`, `link_gfx.sh`, `build_boot.sh`,
   `link_boot.sh`. Docs: `docs/guides/RECOMPLAUNCHER.md`.
 
-### Japanese gameplay subtitles
+### Gameplay subtitles
 
-- `runtime/services/hwopus.c` matches localized voice packets against the local subtitle catalog.
+- T-VOICE-LOCALES — `runtime/services/hwopus.c` matches voice packets to the selected game language and falls back to English separately for each dub.
 - `runtime/hle/party.c` and `runtime/nvn/vulkan/exec.c` own and render separate subtitle panes.
 - `runtime/ui/menu_vk.cpp`, `runtime/ui/overlay_romfs.h` and `runtime/ui/overlay_skin.h` provide portrait resources and fallback captions.
 
