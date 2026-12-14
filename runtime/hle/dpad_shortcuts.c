@@ -37,6 +37,11 @@ enum {
 #define FN_FIELD_ROOT        0x7000549f20ull  // (field_ctrl) -> root
 #define FN_ROOT_TO_FLAGS     0x7000592a30ull  // (&root) -> flags
 #define FN_ROOT_TO_MENU_MGR  0x7000592a90ull  // (&root) -> menu_mgr
+#define FN_ROOT_TO_HUD_MGR   0x7000592c10ull  // (&root) -> hud_mgr (f_7000535f90 req4 guard)
+#define FN_HUD_GET           0x7000542880ull  // (hud_mgr) -> hud (*(hud_mgr + 0x60))
+#define FN_ROOT_TO_APP_SYS   0x70005931b0ull  // (&root) -> app_sys
+#define FN_APP_UI_INPUT      0x700058ed30ull  // (app_sys) -> ui_input (*(app_sys + 0x40))
+#define FN_MC_IS_VISIBLE     0x70001b4500ull  // (mc_ref) -> bool (MovieClip visible/active)
 #define FN_FLAGS_LOCKED      0x70000e7ff0ull  // (flags, mask) -> bool
 #define FN_MENU_AREA_LOCKED  0x70000eca70ull  // (menu_mgr) -> bool: req3 queue guard (f_7000539520)
 #define FN_AREA_UNLOCKED     0x70000b4660ull  // (root) -> bool: req3 queue guard (f_7000539520)
@@ -44,6 +49,7 @@ enum {
 #define FN_ALLOC             0x7000029660ull  // (size, alloc, align, tag, line) -> ptr
 #define FN_SEQ_PUSH          0x70001cb7e0ull  // (seq_mgr, seq, flag)
 #define MENU_ALLOC_TAG       0x70009bda22ull
+#define GOT_NAVI_LISTENER_VT 0x7000b8d2c8ull  // GOT slot for Navi_mc input listener vtable (+0x10)
 
 typedef struct {
     int action;
@@ -109,9 +115,62 @@ static uint64_t call_guest5(Cpu *c, uint64_t fn, uint64_t x0, uint64_t x1,
     return r;
 }
 
-static bool submenu_unlocked(Cpu *c, uint64_t field_ctrl, const DpadSubmenuSpec *spec) {
+// [XCDE] GitHub #432: Pre-combat enemy targeting / Battle Palette open.
+// Mirrors f_7000535f90's req=4 guard: while initiating combat, flags+0x152 bit 1 (in combat)
+// is still 0, but hud+0x133e0 bit 0 is set and D-pad Left/Right selects the opening Art.
+static bool combat_init_open(Cpu *c, uint64_t root) {
+    if (!range_ok(root, 8) || !range_ok(c->sp, 1) || c->sp < GUEST_LO + 0x100) return false;
+    uint64_t scratch = (c->sp - 0x80) & ~15ull;
+    ST64(scratch, root);
+    uint64_t hud_mgr = call_guest5(c, FN_ROOT_TO_HUD_MGR, scratch, 0, 0, 0, 0);
+    if (!range_ok(hud_mgr, 0x68)) return false;
+    uint64_t hud = call_guest5(c, FN_HUD_GET, hud_mgr, 0, 0, 0, 0);
+    if (!range_ok(hud, 0x133e4)) return false;
+    return (LD8(hud + 0x133e0ull) & 1) != 0;
+}
+
+// [XCDE] GitHub #432: Field Quest Helper / Navigation tracker (Navi_mc, toggled with ZR).
+// Navi_mc registers its input listener (navi + 0x68) on ui_input + 0x40 (priority 0) and
+// consumes D-pad Left (0x207) / Right (0x208) whenever its Open_mc controller (navi + 0x218)
+// is active and open (f_700034f1b0).
+static bool quest_tracker_open(Cpu *c, uint64_t root) {
+    if (!range_ok(root, 8) || !range_ok(c->sp, 1) || c->sp < GUEST_LO + 0x100) return false;
+    if (!range_ok(GOT_NAVI_LISTENER_VT, 8)) return false;
+    uint64_t vt_sym = LD64(GOT_NAVI_LISTENER_VT);
+    if (!vt_sym) return false;
+    uint64_t navi_vt = vt_sym + 0x10ull;
+
+    uint64_t scratch = (c->sp - 0x80) & ~15ull;
+    ST64(scratch, root);
+    uint64_t app_sys = call_guest5(c, FN_ROOT_TO_APP_SYS, scratch, 0, 0, 0, 0);
+    if (!range_ok(app_sys, 0x48)) return false;
+    uint64_t ui_input = call_guest5(c, FN_APP_UI_INPUT, app_sys, 0, 0, 0, 0);
+    if (!range_ok(ui_input, 0x60)) return false;
+
+    uint64_t list0 = ui_input + 0x40ull;
+    uint64_t cur = LD64(list0 + 8ull);
+    for (int steps = 0; steps < 64 && cur != list0; steps++) {
+        if (cur < GUEST_LO + 8 || !range_ok(cur - 8ull, 0x20)) break;
+        uint64_t listener = cur - 8ull;
+        if (LD64(listener) == navi_vt) {
+            uint64_t navi = LD64(listener + 0x18ull);
+            if (!range_ok(navi, 0x220)) return false;
+            uint64_t open_mc = LD64(navi + 0x218ull);
+            if (!range_ok(open_mc, 0x20)) return false;
+            bool active = (LD8(open_mc + 0x1bull) != 0) || (LD8(open_mc + 0x19ull) != 0);
+            if (!active && LD64(open_mc + 8ull) != 0)
+                active = (call_guest5(c, FN_MC_IS_VISIBLE, open_mc + 8ull, 0, 0, 0, 0) & 1) != 0;
+            return active && LD8(open_mc + 0x18ull) != 0;
+        }
+        uint64_t next = LD64(cur + 8ull);
+        if (next == cur) break;
+        cur = next;
+    }
+    return false;
+}
+
+static bool submenu_unlocked(Cpu *c, uint64_t root, const DpadSubmenuSpec *spec) {
     if (!spec->lock_fn && !spec->main_game_only) return true;
-    uint64_t root = call_guest5(c, FN_FIELD_ROOT, field_ctrl, 0, 0, 0, 0);
     if (!range_ok(root, 8)) return false;
     if (spec->main_game_only) {
         if (!range_ok(c->sp, 1) || c->sp < GUEST_LO + 0x100) return false;
@@ -157,6 +216,10 @@ void xcde_dpad_field_tick(Cpu *c) {
     if (!range_ok(field_ctrl, 0x530)) return;
     if (LD32(field_ctrl + 0x52cull) != 0) return;  // a native menu shortcut is already pending this frame
 
+    uint64_t root = call_guest5(c, FN_FIELD_ROOT, field_ctrl, 0, 0, 0, 0);
+    if (!range_ok(root, 8)) return;
+    if (combat_init_open(c, root) || quest_tracker_open(c, root)) return;  // [XCDE] GitHub #432
+
     switch (action) {
     case XCDE_DPAD_ACTION_SYSTEM_MENU:
         ST32(field_ctrl + 0x52cull, 1u);
@@ -171,8 +234,7 @@ void xcde_dpad_field_tick(Cpu *c) {
     case XCDE_DPAD_ACTION_AREA_MAPS: {
         // req = 3 is the current-area map (vanilla Y shortcut), not the Quest Log (GH-407).
         // Mirror f_7000539520's queue guards, which the validator does not re-check for req 3.
-        uint64_t root = call_guest5(c, FN_FIELD_ROOT, field_ctrl, 0, 0, 0, 0);
-        if (!range_ok(root, 8) || !range_ok(c->sp, 1) || c->sp < GUEST_LO + 0x100) break;
+        if (!range_ok(c->sp, 1) || c->sp < GUEST_LO + 0x100) break;
         uint64_t scratch = (c->sp - 0x80) & ~15ull;
         ST64(scratch, root);
         uint64_t menu_mgr = call_guest5(c, FN_ROOT_TO_MENU_MGR, scratch, 0, 0, 0, 0);
@@ -185,8 +247,7 @@ void xcde_dpad_field_tick(Cpu *c) {
     case XCDE_DPAD_ACTION_PARTY_PREV:
     case XCDE_DPAD_ACTION_PARTY_NEXT: {
         // Only switch during field exploration (not in combat, where D-pad Left/Right moves the Arts cursor).
-        uint64_t root = call_guest5(c, FN_FIELD_ROOT, field_ctrl, 0, 0, 0, 0);
-        if (!range_ok(root, 8) || !range_ok(c->sp, 1) || c->sp < GUEST_LO + 0x100) break;
+        if (!range_ok(c->sp, 1) || c->sp < GUEST_LO + 0x100) break;
         uint64_t scratch = (c->sp - 0x80) & ~15ull;
         ST64(scratch, root);
         uint64_t flags = call_guest5(c, FN_ROOT_TO_FLAGS, scratch, 0, 0, 0, 0);
@@ -199,7 +260,7 @@ void xcde_dpad_field_tick(Cpu *c) {
     }
     default: {
         const DpadSubmenuSpec *spec = find_submenu_spec(action);
-        if (!spec || !submenu_unlocked(c, field_ctrl, spec)) break;
+        if (!spec || !submenu_unlocked(c, root, spec)) break;
         g_armed_redirect = action;
         ST32(field_ctrl + 0x52cull, 2u);
         break;
