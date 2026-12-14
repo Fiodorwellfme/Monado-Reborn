@@ -199,6 +199,13 @@ static void system_clone_sync(Cpu *c, const SystemExitBinding *b) {
                 uint32_t idx = (uint32_t)call(c, 0x70007499d0ull, scratch, 0, 0, 0, 0);
                 uint32_t time_bits = 0;
                 call_x8(c, 0x7000749a10ull, scratch, 0, 0, NULL, &time_bits);
+                // Lag the clone by two 30fps frames: the cloned rect_bar_07 otherwise inherits Monado
+                // Options' entry timing and fades in before Title Screen, instead of last like Exit.
+                float lagged;
+                memcpy(&lagged, &time_bits, 4);
+                lagged -= 2.0f / 30.0f;
+                if (lagged < 0.f) lagged = 0.f;
+                memcpy(&time_bits, &lagged, 4);
                 if (idx != UINT32_MAX) {
                     ST64(scratch, dst);
                     call(c, 0x7000749c00ull, scratch, idx, 0, 0, 0);
