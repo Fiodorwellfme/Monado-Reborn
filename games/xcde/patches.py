@@ -2030,3 +2030,31 @@ def _bdat_pool_size(gen, addr):
 
 PATCHES[0x700014de28] = LocalOpPatch(0x320a07e1, _bdat_pool_size, 'GH-391',
                                      'GM_MEM_BDAT pool size 12 MiB -> 16 MiB (localization mods)')
+
+# Live text-language swap (runtime/hle/textswap.c): the layout text setter is
+# called with direct BLs by menu/dialogue code, which recompilation turns into
+# direct C calls that hle_override's dispatch interception never sees, so sync-
+# hook its entry instead. The helper records the label and, with the swap latch
+# on, points x2 at the paired string from the second language's BDAT tables.
+PATCHES[0x70001b4570] = SyncedOpPatch(0xf81d0ff5, 'textswap_setter_enter', 'T-TEXTSWAP',
+                                      'f_70001b4570 entry: live text swap capture/substitute')
+PATCHES[0x70001b45e0] = SyncedOpPatch(0xf81d0ff5, 'textswap_setter2_enter', 'T-TEXTSWAP',
+                                      'f_70001b45e0 entry: live text swap capture (overload)')
+# Final sinks: paths that bypass both wrappers (e.g. the system menu's list
+# widgets) still converge here, keyed by the text part object.
+# f_700057baa0 is not hooked: its x1 is a BDAT table pointer on the c160 path
+# (only a char* on the c2a0 path), and bb60 below covers every path.
+PATCHES[0x700057c210] = SyncedOpPatch(0xf81d0ff5, 'textswap_final_plain_enter', 'T-TEXTSWAP',
+                                      'f_700057c210 entry: live text swap final capture/substitute')
+PATCHES[0x700057bb60] = SyncedOpPatch(0xd10243ff, 'textswap_bb60_enter', 'T-TEXTSWAP',
+                                      'f_700057bb60 entry: live text swap final sink (dialogue path)')
+PATCHES[0x700057be50] = SyncedOpPatch(0xa9bc5ff8, 'textswap_final_struct_enter', 'T-TEXTSWAP',
+                                      'f_700057be50 entry: live text swap final capture/substitute')
+PATCHES[0x700057d000] = SyncedOpPatch(0xf81b0ff9, 'textswap_final_struct_enter', 'T-TEXTSWAP',
+                                      'f_700057d000 entry: live text swap final capture/substitute')
+PATCHES[0x700057bf20] = SyncedOpPatch(0xd10203ff, 'textswap_bf20_enter', 'T-TEXTSWAP',
+                                      'f_700057bf20 entry: live text swap final sink (dialogue)')
+PATCHES[0x70005108e0] = SyncedOpPatch(0x2a0103e2, 'textswap_resolve_enter', 'T-TEXTSWAP',
+                                      'f_70005108e0 entry: live text swap BDAT resolution substitution')
+PATCHES[0x7000295740] = SyncedOpPatch(0xd10303ff, 'textswap_ctrl_enter', 'T-TEXTSWAP',
+                                      'f_7000295740 entry: live text swap dialogue controller capture')

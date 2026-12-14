@@ -1,0 +1,1273 @@
+// Live game-text language swap: read the dialogue/menus in one language,
+// toggle, and every label already on screen repaints in the other language.
+//
+// The guest snapshots its system language once at boot and loads BDAT text
+// tables from romfs/bdat/<folder>/, so changing the served language cannot
+// repaint labels that already copied their string. Instead, lifter entry
+// hooks (games/xcde/patches.py) capture every label set at the MonoLib text
+// setters and final sinks in registries keyed by (layout, group, part) and
+// by part object, always storing the boot-language string:
+//   - with the latch on, sets are substituted in place: at the final sinks
+//     via the host-side pair map (built with the xbdat parser in
+//     services/bdat_patch.h; language tables are row-aligned), and at BDAT
+//     resolution (f_70005108e0) by pointing the resolver at a descrambled
+//     guest copy of the target-language table, so measuring code sees the
+//     target text too,
+//   - toggling replays the original setters for every live label on the
+//     guest thread (party_game_tick): plain and BDAT-struct setters for
+//     menus, the dialogue controller for message pages, so current
+//     menus/dialogue repaint in place with correct styles and sizing.
+// The second language is g_settings.language2 (auto: ja <-> en-US). Pairs
+// that need a different boot font (ko/zh) still show boxes for glyphs the
+// boot font lacks; those swaps remain restart territory.
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../cpu.h"
+#include "../diag/diag.h"
+#include "../hle.h"
+#include "../rt.h"
+#include "../services/bdat_patch.h"
+#include "../services/game_files.h"
+#include "../settings.h"
+#include "textswap.h"
+
+#define TS_SETTER 0x70001b4570ull   // Layout::SetText(handle, partPath, text)
+#define TS_SETTER2 0x70001b45e0ull  // sibling overload ({table*, row} struct)
+#define TS_MAX_TEXT 8192
+#define TS_MAX_PART 256
+#define TS_REGISTRY 1024
+
+// Every *_ms.bdat in romfs/bdat/<lang>/ on the 2.0.0 dump, sorted.
+static const char *const ts_files[] = {
+    "bdat_common_ms.bdat", "bdat_ma0101_ms.bdat", "bdat_ma0201_ms.bdat", "bdat_ma0301_ms.bdat",
+    "bdat_ma0401_ms.bdat", "bdat_ma0402_ms.bdat", "bdat_ma0501_ms.bdat", "bdat_ma0601_ms.bdat",
+    "bdat_ma0701_ms.bdat", "bdat_ma0901_ms.bdat", "bdat_ma1001_ms.bdat", "bdat_ma1101_ms.bdat",
+    "bdat_ma1201_ms.bdat", "bdat_ma1202_ms.bdat", "bdat_ma1301_ms.bdat", "bdat_ma1401_ms.bdat",
+    "bdat_ma1501_ms.bdat", "bdat_ma1601_ms.bdat", "bdat_ma1701_ms.bdat", "bdat_ma1901_ms.bdat",
+    "bdat_ma2001_ms.bdat", "bdat_ma2501_ms.bdat", "bdat_ma2601_ms.bdat", "bdat_ma5001_ms.bdat",
+    "bdat_menu_arts_ms.bdat", "bdat_menu_award_ms.bdat", "bdat_menu_item_ms.bdat", "bdat_menu_kzn_ms.bdat",
+    "bdat_menu_mes_ms.bdat", "bdat_menu_psv_ms.bdat", "bdat_menu_slog_ms.bdat", "bdat_menu_ttrl_ms.bdat",
+    "bdat_qt0101_ms.bdat", "bdat_qt0201_ms.bdat", "bdat_qt0301_ms.bdat", "bdat_qt0401_ms.bdat",
+    "bdat_qt0501_ms.bdat", "bdat_qt0601_ms.bdat", "bdat_qt0701_ms.bdat", "bdat_qt0901_ms.bdat",
+    "bdat_qt1001_ms.bdat", "bdat_qt1101_ms.bdat", "bdat_qt1201_ms.bdat", "bdat_qt1202_ms.bdat",
+    "bdat_qt1301_ms.bdat", "bdat_qt1401_ms.bdat", "bdat_qt1501_ms.bdat", "bdat_qt1601_ms.bdat",
+    "bdat_qt1701_ms.bdat", "bdat_qt1901_ms.bdat", "bdat_qt2001_ms.bdat", "bdat_qt2101_ms.bdat",
+    "bdat_qt2201_ms.bdat", "bdat_qt2301_ms.bdat", "bdat_qt2401_ms.bdat", "bdat_qt2501_ms.bdat",
+    "bdat_qt2601_ms.bdat", "bdat_trial_ms.bdat", "caption_ms.bdat", "code_ms.bdat", "script_msg_ms.bdat",
+};
+
+// ---- language -> romfs bdat folder -------------------------------------------------
+
+static const char *ts_folder_for_code(const char *code) {
+    if (!strcmp(code, "ja")) return "jp";
+    if (!strcmp(code, "fr")) return "fr";
+    if (!strcmp(code, "de")) return "ge";
+    if (!strcmp(code, "it")) return "it";
+    if (!strcmp(code, "es")) return "sp";
+    if (!strcmp(code, "ko")) return "kr";
+    if (!strcmp(code, "zh-Hant")) return "tw";
+    if (!strcmp(code, "zh-CN") || !strcmp(code, "zh-Hans")) return "cn";
+    return "gb";  // en-US / en-GB / nl / pt / ru / auto: the folders this copy has
+}
+
+static const char *ts_boot_folder(void) {
+    static const char *folder;
+    if (!folder) folder = ts_folder_for_code(settings_language());
+    return folder;
+}
+
+// The swap target as a g_language_codes index: the explicit second language
+// when its folder differs from the boot folder, else ja <-> en-US.
+static int ts_target_index(void) {
+    int want = g_settings.language2;
+    if (want > 0 && want < N_LANGUAGES &&
+        strcmp(ts_folder_for_code(g_language_codes[want]), ts_boot_folder()))
+        return want;
+    return !strcmp(ts_boot_folder(), "jp") ? 2 : 1;  // en-US : ja
+}
+
+// ---- boot-language string -> target-language string map ---------------------------
+
+typedef struct {
+    char *key, *val;
+    uint32_t klen, vlen;
+    uint64_t hash;
+} TsEntry;
+
+static TsEntry *ts_map;
+static size_t ts_map_cap, ts_map_count;
+static int ts_map_target = -1;  // g_language_codes index the map was built for
+static pthread_mutex_t ts_map_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint64_t ts_hash(const char *s, size_t n) {
+    uint64_t h = 14695981039346656037ull;
+    for (size_t i = 0; i < n; i++) {
+        h ^= (unsigned char)s[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static TsEntry *ts_map_find(const char *s, size_t n, uint64_t h) {
+    if (!ts_map_cap) return NULL;
+    size_t at = (size_t)h & (ts_map_cap - 1);
+    while (ts_map[at].key) {
+        if (ts_map[at].hash == h && ts_map[at].klen == n && !memcmp(ts_map[at].key, s, n)) return &ts_map[at];
+        at = (at + 1) & (ts_map_cap - 1);
+    }
+    return NULL;
+}
+
+static void ts_map_grow(void) {
+    size_t ncap = ts_map_cap ? ts_map_cap * 2 : 1u << 16;
+    TsEntry *fresh = calloc(ncap, sizeof *fresh);
+    if (!fresh) return;
+    for (size_t i = 0; i < ts_map_cap; i++) {
+        if (!ts_map[i].key) continue;
+        size_t at = (size_t)ts_map[i].hash & (ncap - 1);
+        while (fresh[at].key) at = (at + 1) & (ncap - 1);
+        fresh[at] = ts_map[i];
+    }
+    free(ts_map);
+    ts_map = fresh;
+    ts_map_cap = ncap;
+}
+
+static void ts_map_insert(const char *k, size_t kn, const char *v, size_t vn) {
+    if (!kn || !*k) return;
+    uint64_t h = ts_hash(k, kn);
+    if (ts_map_find(k, kn, h)) return;
+    if (!ts_map_cap || (ts_map_count + 1) * 10 > ts_map_cap * 7) ts_map_grow();
+    if (!ts_map_cap) return;
+    size_t at = (size_t)h & (ts_map_cap - 1);
+    while (ts_map[at].key) at = (at + 1) & (ts_map_cap - 1);
+    ts_map[at].key = malloc(kn + 1);
+    ts_map[at].val = malloc(vn + 1);
+    if (!ts_map[at].key || !ts_map[at].val) {
+        free(ts_map[at].key), free(ts_map[at].val);
+        ts_map[at].key = ts_map[at].val = NULL;
+        return;
+    }
+    memcpy(ts_map[at].key, k, kn + 1);
+    memcpy(ts_map[at].val, v, vn + 1);
+    ts_map[at].klen = (uint32_t)kn;
+    ts_map[at].vlen = (uint32_t)vn;
+    ts_map[at].hash = h;
+    ts_map_count++;
+}
+
+static const char *ts_lookup(const char *s, size_t n, uint32_t *out_len) {
+    TsEntry *e = ts_map_find(s, n, ts_hash(s, n));
+    if (!e) return NULL;
+    *out_len = e->vlen;
+    return e->val;
+}
+
+
+// The pair for s, malloc-copied under the lock (a target change rebuilds and
+// frees the map; callers must not hold its strings across that).
+static char *ts_translate_copy(const char *s, size_t n, uint32_t *out_len) {
+    pthread_mutex_lock(&ts_map_lock);
+    uint32_t olen = 0;
+    const char *other = ts_lookup(s, n, &olen);
+    char *copy = NULL;
+    if (other) {
+        copy = malloc((size_t)olen + 1);
+        if (copy) {
+            memcpy(copy, other, (size_t)olen + 1);
+            *out_len = olen;
+        }
+    }
+    pthread_mutex_unlock(&ts_map_lock);
+    return copy;
+}
+
+static bool ts_map_has(const char *s, size_t n) {
+    pthread_mutex_lock(&ts_map_lock);
+    bool hit = ts_map_find(s, n, ts_hash(s, n)) != NULL;
+    pthread_mutex_unlock(&ts_map_lock);
+    return hit;
+}
+
+// Length in UTF-16 code units (the unit of f_700057bb60's x4 length argument).
+static uint32_t ts_utf16_len(const char *s, size_t n) {
+    uint32_t units = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        if (ch < 0x80) {
+            units++;
+            continue;
+        }
+        uint32_t cp;
+        size_t adv;
+        if ((ch & 0xe0) == 0xc0 && i + 1 < n) {
+            cp = ch & 0x1f;
+            adv = 1;
+        } else if ((ch & 0xf0) == 0xe0 && i + 2 < n) {
+            cp = ch & 0x0f;
+            adv = 2;
+        } else if ((ch & 0xf8) == 0xf0 && i + 3 < n) {
+            cp = ch & 7;
+            adv = 3;
+        } else {
+            units++;
+            continue;
+        }
+        for (size_t k = 0; k < adv; k++)
+            cp = (cp << 6) | ((unsigned char)s[i + 1 + k] & 0x3f);
+        units += cp > 0xFFFF ? 2 : 1;
+        i += adv;
+    }
+    return units;
+}
+
+static char *ts_string_block(const XBdatTable *t, uint32_t *len_out) {
+    uint32_t off = xbdat_u32(t->raw + 24), len = xbdat_u32(t->raw + 28);
+    char *blk = malloc(len ? len : 1);
+    if (!blk) {
+        *len_out = 0;
+        return NULL;
+    }
+    memcpy(blk, t->raw + off, len);
+    if (xbdat_u16(t->raw + 4) & 2) xbdat_descramble((uint8_t *)blk, 0, len, xbdat_u16(t->raw + 22));
+    *len_out = len;
+    return blk;
+}
+
+// BDAT strings are UTF-8 (as the setter receives them), so pairs are stored raw.
+// Target-language tables by name, for struct-setter substitution: the guest
+// copy of a table is made on first use and never freed (hle_alloc).
+typedef struct {
+    char *name;
+    int file_idx;
+    uint32_t off, len;
+    uint64_t guest_va;
+} TsTableInfo;
+static TsTableInfo *ts_tables;
+static size_t ts_tables_n, ts_tables_cap;
+static uint8_t *ts_gb_bufs[sizeof ts_files / sizeof *ts_files];
+
+// Pairs every string cell of one file pair, by aligned (table, row, column),
+// and records the target file's tables for struct-setter substitution.
+static void ts_add_file(const char *boot_folder, const char *target_folder, const char *name, int file_idx) {
+    char path[1200];
+    size_t la = 0, lb = 0;
+    snprintf(path, sizeof path, "%sromfs/bdat/%s/%s", gf_root_prefix(), boot_folder, name);
+    uint8_t *fa = gf_read(path, &la);
+    if (!fa) return;
+    snprintf(path, sizeof path, "%sromfs/bdat/%s/%s", gf_root_prefix(), target_folder, name);
+    uint8_t *fb = gf_read(path, &lb);
+    if (!fb) {
+        free(fa);
+        return;
+    }
+    ts_gb_bufs[file_idx] = fb;  // retained for table copies (freed on rebuild)
+    int na = xbdat_table_count(fa, la), nb = xbdat_table_count(fb, lb);
+    for (int gi = 0; gi < nb; gi++) {
+        XBdatTable tb;
+        if (!xbdat_table_open(fb, lb, gi, &tb)) {
+            xbdat_table_free(&tb);
+            continue;
+        }
+        const char *nm = xbdat_name(&tb, tb.names_off);
+        if (nm) {
+            if (ts_tables_n == ts_tables_cap) {
+                size_t ncap = ts_tables_cap ? ts_tables_cap * 2 : 1024;
+                TsTableInfo *fresh = realloc(ts_tables, ncap * sizeof *fresh);
+                if (!fresh) {
+                    xbdat_table_free(&tb);
+                    break;
+                }
+                ts_tables = fresh;
+                ts_tables_cap = ncap;
+            }
+            char *copy = strdup(nm);
+            if (copy) {
+                uint32_t next = gi + 1 < nb ? xbdat_u32(fb + 8 + 4 * (size_t)(gi + 1)) : (uint32_t)lb;
+                ts_tables[ts_tables_n++] =
+                    (TsTableInfo){copy, file_idx, (uint32_t)tb.off, next - (uint32_t)tb.off, 0};
+            }
+        }
+        xbdat_table_free(&tb);
+    }
+    int nt = na < nb ? na : nb;
+    for (int i = 0; i < nt; i++) {
+        XBdatTable ta, tb;
+        if (!xbdat_table_open(fa, la, i, &ta) || !xbdat_table_open(fb, lb, i, &tb)) {
+            xbdat_table_free(&ta);
+            xbdat_table_free(&tb);
+            continue;
+        }
+        if (ta.nrows == tb.nrows && ta.row_size == tb.row_size && ta.nmem == tb.nmem) {
+            uint32_t sla = 0, slb = 0;
+            char *ba = ts_string_block(&ta, &sla), *bb = ts_string_block(&tb, &slb);
+            uint32_t offa = xbdat_u32(ta.raw + 24), offb = xbdat_u32(tb.raw + 24);
+            if (ba && bb) {
+                for (int m = 0; m < ta.nmem; m++) {
+                    size_t mo = (size_t)ta.mem_off + 6u * (size_t)m;
+                    if (mo + 6 > ta.meta_len || mo + 6 > tb.meta_len) break;
+                    uint16_t ia = xbdat_u16(ta.meta + mo), ib = xbdat_u16(tb.meta + mo);
+                    if (ia + 6 > ta.meta_len || ib + 6 > tb.meta_len) continue;
+                    int kind = ta.meta[ia], vt = ta.meta[ia + 1];
+                    if (vt != XBDAT_VT_STR || (kind != 1 && kind != 2)) continue;
+                    if (tb.meta[ib] != kind || tb.meta[ib + 1] != vt) continue;
+                    int off = xbdat_u16(ta.meta + ia + 2);
+                    int count = kind == 2 ? xbdat_u16(ta.meta + ia + 4) : 1;
+                    if (off != xbdat_u16(tb.meta + ib + 2)) continue;
+                    for (int r = 0; r < ta.nrows; r++) {
+                        for (int k = 0; k < count; k++) {
+                            size_t ca = (size_t)ta.rows_off + (size_t)r * ta.row_size + (size_t)off + 4u * (size_t)k;
+                            size_t cb = (size_t)tb.rows_off + (size_t)r * tb.row_size + (size_t)off + 4u * (size_t)k;
+                            if (ca + 4 > ta.limit || cb + 4 > tb.limit) continue;
+                            uint32_t va = xbdat_u32(ta.raw + ca), vb = xbdat_u32(tb.raw + cb);
+                            if (va < offa || vb < offb) continue;
+                            uint32_t ra = va - offa, rb = vb - offb;
+                            if (ra >= sla || rb >= slb) continue;
+                            const char *sa = ba + ra, *sb = bb + rb;
+                            if (!*sa || !memchr(sa, 0, sla - ra) || !memchr(sb, 0, slb - rb)) continue;
+                            if (!strcmp(sa, sb)) continue;
+                            ts_map_insert(sa, strlen(sa), sb, strlen(sb));
+                        }
+                    }
+                }
+            }
+            free(ba), free(bb);
+        }
+        xbdat_table_free(&ta);
+        xbdat_table_free(&tb);
+    }
+    free(fa);
+}
+
+// Resolution-hook caches (guarded by ts_map_lock): table VA -> guest copy VA,
+// and (table VA, row) -> resolved (boot, target) string pair. The resolve hook
+// runs on every BDAT string lookup; without these it would descramble table
+// metadata and copy whole string blocks per call. Cleared on map rebuild
+// (guest copy VAs change with the target language) and on reset.
+typedef struct { uint64_t va, gb; char name[128]; } TsVaCache;
+static TsVaCache ts_va_cache[256];
+static unsigned ts_va_next;
+typedef struct { uint64_t va; uint32_t row; char *boot, *target; } TsPairCache;
+static TsPairCache ts_pair_cache[1024];
+static unsigned ts_pair_next;
+
+static void ts_rescache_clear(void) {  // caller holds ts_map_lock
+    memset(ts_va_cache, 0, sizeof ts_va_cache);
+    ts_va_next = 0;
+    for (unsigned i = 0; i < 1024; i++) free(ts_pair_cache[i].boot), free(ts_pair_cache[i].target);
+    memset(ts_pair_cache, 0, sizeof ts_pair_cache);
+    ts_pair_next = 0;
+}
+
+static void ts_ensure_map(int target) {
+    pthread_mutex_lock(&ts_map_lock);
+    if (ts_map_target == target) {
+        pthread_mutex_unlock(&ts_map_lock);
+        return;
+    }
+    for (size_t i = 0; i < ts_map_cap; i++) free(ts_map[i].key), free(ts_map[i].val);
+    free(ts_map);
+    ts_map = NULL, ts_map_cap = ts_map_count = 0;
+    for (size_t i = 0; i < ts_tables_n; i++) free(ts_tables[i].name);
+    ts_tables_n = 0;
+    for (size_t i = 0; i < sizeof ts_gb_bufs / sizeof *ts_gb_bufs; i++) {
+        free(ts_gb_bufs[i]);
+        ts_gb_bufs[i] = NULL;
+    }
+    ts_rescache_clear();  // guest copy VAs change with the target language
+    const char *bf = ts_boot_folder(), *tf = ts_folder_for_code(g_language_codes[target]);
+    for (size_t i = 0; i < sizeof ts_files / sizeof *ts_files; i++)
+        ts_add_file(bf, tf, ts_files[i], (int)i);
+    ts_map_target = target;
+    pthread_mutex_unlock(&ts_map_lock);
+    LOG("[textswap] %s->%s map: %zu strings\n", bf, tf, ts_map_count);
+}
+
+// ---- live label registry ------------------------------------------------------------
+
+typedef struct {
+    uint64_t layout, vtable, part_va;
+    uint32_t group;
+    char *part;   // part path (ASCII), as set
+    char *text;   // boot-language string, as set (canonical; never the substituted one)
+    uint32_t text_len;
+    bool from_struct;  // set through the {table*, row} overload, not the plain setter
+    uint64_t table_va;  // struct overload only: BDAT table (for style-correct replay)
+    uint32_t row;       // struct overload only: row id in table_va
+} TsReg;
+
+static TsReg ts_reg[TS_REGISTRY];
+static unsigned ts_reg_count, ts_reg_next;
+static pthread_mutex_t ts_reg_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void ts_capture(uint64_t layout, uint64_t vtable, uint32_t group, uint64_t part_va,
+                       const char *part, const char *text, size_t tlen, bool from_struct,
+                       uint64_t table_va, uint32_t row) {
+    pthread_mutex_lock(&ts_reg_lock);
+    TsReg *slot = NULL;
+    for (unsigned i = 0; i < ts_reg_count; i++)
+        if (ts_reg[i].layout == layout && ts_reg[i].group == group && !strcmp(ts_reg[i].part, part)) {
+            slot = &ts_reg[i];
+            break;
+        }
+    if (!slot) {
+        if (ts_reg_count < TS_REGISTRY)
+            slot = &ts_reg[ts_reg_count++];
+        else {
+            slot = &ts_reg[ts_reg_next];
+            ts_reg_next = (ts_reg_next + 1) % TS_REGISTRY;
+            free(slot->part), free(slot->text);
+            slot->part = slot->text = NULL;
+        }
+        slot->layout = layout;
+        slot->group = group;
+        slot->part = strdup(part);
+        if (!slot->part) {
+            pthread_mutex_unlock(&ts_reg_lock);
+            return;
+        }
+    }
+    char *copy = malloc(tlen + 1);
+    if (copy) {
+        memcpy(copy, text, tlen + 1);
+        free(slot->text);
+        slot->text = copy;
+        slot->text_len = (uint32_t)tlen;
+        slot->vtable = vtable;
+        slot->part_va = part_va;
+        slot->from_struct = from_struct;
+        slot->table_va = table_va;
+        slot->row = row;
+    }
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+// ---- guest memory helpers -----------------------------------------------------------
+
+static size_t ts_read_guest_str(uint64_t va, char *buf, size_t cap) {
+    if (!va || !cap) return 0;
+    size_t n = 0;
+    while (n + 1 < cap) {
+        uint8_t ch = LD8(va + n);
+        buf[n++] = (char)ch;
+        if (!ch) break;
+    }
+    buf[n] = 0;
+    return n ? n - 1 : 0;
+}
+
+// UTF-8 BDAT text: no control bytes (markup is plain ASCII).
+// Rejects raw pointer bytes if an overload's text argument is not a char*.
+static bool ts_plausible_text(const char *s, size_t n) {
+    if (n < 2) return false;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') return false;
+    }
+    return true;
+}
+
+// Guest-formatted numeric label text (digits and number punctuation):
+// identical in every language, never BDAT-resolved, never substituted.
+static bool ts_is_numeric(const char *s, size_t n) {
+    if (!n) return false;
+    for (size_t i = 0; i < n; i++) {
+        char ch = s[i];
+        if (!((ch >= '0' && ch <= '9') || ch == ' ' || ch == '/' || ch == '%' || ch == '.' || ch == '-')) return false;
+    }
+    return true;
+}
+
+
+
+static uint64_t ts_guest_copy(uint64_t *slot, size_t *cap, const char *s, size_t n) {
+    if (n + 1 > *cap) {
+        *cap = (n + 1 + 255) & ~(size_t)255;
+        *slot = (uintptr_t)hle_alloc(*cap);
+    }
+    memset((void *)(uintptr_t)*slot, 0, *cap);  // no stale remnants past the NUL (drawers may read a captured length past the terminator)
+    memcpy((void *)(uintptr_t)*slot, s, n + 1);
+    return *slot;
+}
+
+static uint64_t ts_scratch_text, ts_scratch_part, ts_scratch_handle;
+static size_t ts_scratch_text_cap, ts_scratch_part_cap;
+
+// ---- the setter hooks -----------------------------------------------------------------
+
+static _Atomic bool ts_on;
+static _Atomic bool ts_replaying;
+
+static uint64_t ts_scratch_struct;
+
+// Final-sink captures: every label path ends at the plain text setter
+// (f_700057c210) or the struct setter's target (f_700057baa0), keyed by the
+// text part object itself. The wrapper hooks miss paths that call these
+// directly (e.g. the system menu's list widgets).
+typedef struct {
+    uint64_t partobj, vtable;
+    char *text;
+    uint32_t text_len;
+    uint64_t x2, x3;   // style args captured at the final sink (bb60/bf20)
+    uint32_t x4, x5;   // x4 captured verbatim (length on baa0 paths, style parameter on direct bb60 labels); x5 = substring/page start
+    uint64_t x6;       // bf20's extra argument
+    uint64_t sink;     // replay target: 0x700057bb60 or 0x700057bf20
+    bool have_args;    // true only when captured at a final-sink entry
+} TsPartReg;
+
+static TsPartReg ts_part_reg[TS_REGISTRY];
+static unsigned ts_part_count, ts_part_next;
+
+static void ts_part_capture(uint64_t partobj, uint64_t vtable, const char *text, size_t tlen,
+                            uint64_t x2, uint64_t x3, uint32_t x4, uint32_t x5, uint64_t x6,
+                            bool have_args, uint64_t sink) {
+    pthread_mutex_lock(&ts_reg_lock);
+    TsPartReg *slot = NULL;
+    for (unsigned i = 0; i < ts_part_count; i++)
+        if (ts_part_reg[i].partobj == partobj) {
+            slot = &ts_part_reg[i];
+            break;
+        }
+    if (!slot) {
+        if (ts_part_count < TS_REGISTRY)
+            slot = &ts_part_reg[ts_part_count++];
+        else {
+            slot = &ts_part_reg[ts_part_next];
+            ts_part_next = (ts_part_next + 1) % TS_REGISTRY;
+            free(slot->text);
+            slot->text = NULL;
+        }
+        slot->partobj = partobj;
+    }
+    char *copy = malloc(tlen + 1);
+    if (copy) {
+        memcpy(copy, text, tlen + 1);
+        free(slot->text);
+        slot->text = copy;
+        slot->text_len = (uint32_t)tlen;
+        slot->vtable = vtable;
+        if (have_args) {  // keep earlier style args when a wrapper-level capture has none
+            slot->x2 = x2, slot->x3 = x3, slot->x4 = x4, slot->x5 = x5;
+            slot->x6 = x6, slot->sink = sink;
+            slot->have_args = true;
+        }
+    }
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+// Final-sink captures key labels by part object (see ts_sink_common below).
+
+// Dialogue controller captures: f_7000295740(widget, text, len, seg) performs
+// the full set + measure + resize sequence; replaying through it gives
+// correct font size and bubble sizing for the current page.
+typedef struct {
+    uint64_t widget, vtable;
+    char *text;   // full boot-language string (markup included), char* form only
+    uint32_t seg;
+    uint64_t table;   // BDAT table guest VA (table form only)
+    uint32_t row;
+    bool is_table;
+} TsCtrlReg;
+
+static TsCtrlReg ts_ctrl_reg[64];
+static unsigned ts_ctrl_count, ts_ctrl_next;
+
+static char *ts_rev_lookup(const char *en);
+
+void textswap_ctrl_enter(Cpu *c) {
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t widget = c->x[0];
+    if (!widget) return;
+    uint32_t seg = (uint32_t)c->x[3];
+    uint64_t table = 0;
+    uint32_t row = 0;
+    bool is_table = false;
+    char *canon_owned = NULL;
+    const char *canon = NULL;
+    char text[TS_MAX_TEXT];
+    if (c->x[1] && !memcmp((const void *)(uintptr_t)c->x[1], "BDAT", 4)) {
+        // (table*, row) form: replay re-resolves through the controller, so
+        // no text canonicalization is needed here.
+        is_table = true;
+        table = c->x[1];
+        row = (uint32_t)c->x[2] & 0xffff;
+    } else {
+        if (!c->x[1]) return;
+        size_t len = ts_read_guest_str(c->x[1], text, sizeof text);  // x2 is a UTF-16 length, not bytes
+        if (!ts_plausible_text(text, len)) return;
+        canon = text;
+        if (atomic_load(&ts_on)) {
+            ts_ensure_map(ts_target_index());
+            if (!ts_map_has(text, len)) {
+                canon_owned = ts_rev_lookup(text);
+                if (!canon_owned) canon = NULL;  // unknown pair: invalidate the stale slot below (NULL text)
+                else canon = canon_owned;
+            }
+        }
+    }
+    pthread_mutex_lock(&ts_reg_lock);
+    TsCtrlReg *slot = NULL;
+    for (unsigned i = 0; i < ts_ctrl_count; i++)
+        if (ts_ctrl_reg[i].widget == widget) {
+            slot = &ts_ctrl_reg[i];
+            break;
+        }
+    if (!slot) {
+        if (ts_ctrl_count < 64)
+            slot = &ts_ctrl_reg[ts_ctrl_count++];
+        else {
+            slot = &ts_ctrl_reg[ts_ctrl_next];
+            ts_ctrl_next = (ts_ctrl_next + 1) % 64;
+            free(slot->text);
+            slot->text = NULL;
+        }
+        slot->widget = widget;
+        slot->vtable = LD64(widget);
+    }
+    free(slot->text);
+    slot->text = canon ? strdup(canon) : NULL;
+    slot->seg = seg;
+    slot->table = table;
+    slot->row = row;
+    slot->is_table = is_table;
+    pthread_mutex_unlock(&ts_reg_lock);
+    free(canon_owned);
+}
+
+static void ts_final_substitute(const char *text, size_t tlen, uint64_t *arg_slot, uint64_t *len_slot) {
+    if (!atomic_load(&ts_on)) return;
+    ts_ensure_map(ts_target_index());
+    uint32_t olen = 0;
+    char *other = ts_translate_copy(text, tlen, &olen);
+    if (!other || olen > 0xFFF0) {
+        free(other);
+        return;
+    }
+    *arg_slot = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, other, olen);
+    if (len_slot) *len_slot = olen;
+    free(other);
+}
+
+void textswap_final_plain_enter(Cpu *c) {  // f_700057c210: (part, char*)
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t part = c->x[0], text_va = c->x[1];
+    if (!part || !text_va) return;
+    char text[TS_MAX_TEXT];
+    size_t tlen = ts_read_guest_str(text_va, text, sizeof text);
+    if (!ts_plausible_text(text, tlen)) return;
+    ts_part_capture(part, LD64(part), text, tlen, 0, 0, 0, 0, 0, false, 0);
+    ts_final_substitute(text, tlen, &c->x[1], NULL);
+}
+
+void textswap_final_struct_enter(Cpu *c) {  // f_700057be50/f_700057d000 entries: (part, char* text, len in bytes)
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t part = c->x[0], text_va = c->x[1];
+    uint32_t len = (uint32_t)c->x[2];
+    if (!part || !text_va || !len || len >= TS_MAX_TEXT) return;
+    char text[TS_MAX_TEXT];
+    for (uint32_t i = 0; i < len; i++) text[i] = (char)LD8(text_va + i);
+    text[len] = 0;
+    if (!ts_plausible_text(text, len)) return;
+    ts_part_capture(part, LD64(part), text, len, 0, 0, 0, 0, 0, false, 0);
+    ts_final_substitute(text, len, &c->x[1], &c->x[2]);
+}
+
+
+
+// The boot-language string at (guest table, row id), plus the table's name.
+// NULL when the handle does not resolve to a string cell.
+static char *ts_resolve_guest_table(uint64_t table_va, uint32_t id, char *name_out, size_t name_cap) {
+    if (!table_va || memcmp((const void *)(uintptr_t)table_va, "BDAT", 4)) return NULL;
+    uint16_t flags = LD16(table_va + 4), names_off = LD16(table_va + 6), hash_off = LD16(table_va + 10);
+    uint16_t rows_off = LD16(table_va + 14), nrows = LD16(table_va + 16);
+    uint16_t row_size = LD16(table_va + 8), key = LD16(table_va + 22);
+    uint16_t mem_off = LD16(table_va + 32), nmem = LD16(table_va + 34);
+    uint32_t str_off = LD32(table_va + 24), str_len = LD32(table_va + 28);
+    if (id >= nrows) return NULL;
+    size_t meta_end = hash_off > rows_off ? hash_off : rows_off;
+    uint8_t *meta = malloc(meta_end ? meta_end : 1);
+    char *blk = malloc(str_len ? str_len : 1);
+    if (!meta || !blk) {
+        free(meta), free(blk);
+        return NULL;
+    }
+    memcpy(meta, (const void *)(uintptr_t)table_va, meta_end);
+    memcpy(blk, (const void *)(uintptr_t)(table_va + str_off), str_len);
+    if (flags & 2) {
+        xbdat_descramble(meta, names_off, hash_off < meta_end ? hash_off : meta_end, key);
+        xbdat_descramble((uint8_t *)blk, 0, str_len, key);
+    }
+    if (name_out && name_cap) {
+        if (names_off < meta_end && memchr(meta + names_off, 0, meta_end - names_off))
+            snprintf(name_out, name_cap, "%s", (const char *)meta + names_off);
+        else
+            name_out[0] = 0;
+    }
+    char *result = NULL;
+    for (int m = 0; m < nmem && !result; m++) {
+        size_t mo = (size_t)mem_off + 6u * (size_t)m;
+        if (mo + 6 > meta_end) break;
+        uint16_t info = xbdat_u16(meta + mo);
+        if (info + 6 > meta_end) continue;
+        int kind = meta[info], vt = meta[info + 1];
+        if (vt != XBDAT_VT_STR || (kind != 1 && kind != 2)) continue;
+        int off = xbdat_u16(meta + info + 2);
+        size_t ca = (size_t)rows_off + (size_t)id * row_size + (size_t)off;
+        uint32_t so = xbdat_u32((const uint8_t *)(uintptr_t)(table_va + ca));
+        if (so < str_off || so - str_off >= str_len) continue;
+        const char *str = blk + (so - str_off);
+        if (!memchr(str, 0, str_len - (so - str_off))) continue;
+        result = strdup(str);
+    }
+    free(meta), free(blk);
+    return result;
+}
+
+// A guest copy of the named target-language table (made once, never freed:
+// hle_alloc is a bump allocator), or 0 when the name is unknown.
+static uint64_t ts_gb_table_guest_va(const char *name) {
+    if (!name || !*name) return 0;
+    pthread_mutex_lock(&ts_map_lock);
+    uint64_t result = 0;
+    for (size_t i = 0; i < ts_tables_n; i++) {
+        TsTableInfo *t = &ts_tables[i];
+        if (strcmp(t->name, name)) continue;
+        if (!t->guest_va) {
+            const uint8_t *src = ts_gb_bufs[t->file_idx];
+            if (!src) break;
+            t->guest_va = (uintptr_t)hle_alloc(t->len);
+            memcpy((void *)(uintptr_t)t->guest_va, src + t->off, t->len);
+            {  // the guest resolver expects a loaded (descrambled) table
+                uint8_t *copy = (uint8_t *)(uintptr_t)t->guest_va;
+                uint16_t flags = xbdat_u16(copy + 4), names_off = xbdat_u16(copy + 6);
+                uint16_t hash_off = xbdat_u16(copy + 10), rows_off = xbdat_u16(copy + 14);
+                uint16_t key = xbdat_u16(copy + 22);
+                uint32_t str_off = xbdat_u32(copy + 24), str_len = xbdat_u32(copy + 28);
+                if (flags & 2) {
+                    size_t meta_end = hash_off > rows_off ? hash_off : rows_off;
+                    xbdat_descramble(copy, names_off, hash_off < meta_end ? hash_off : meta_end, key);
+                    if ((size_t)str_off + str_len <= t->len)
+                        xbdat_descramble(copy + str_off, 0, str_len, key);
+                }
+            }
+            LOG("[textswap] guest copy of table %s (%s, %u bytes)\n", name, ts_files[t->file_idx], t->len);
+        }
+        result = t->guest_va;
+        break;
+    }
+    pthread_mutex_unlock(&ts_map_lock);
+    return result;
+}
+
+
+// Reverse resolution cache: target string -> boot string, filled by the
+// 5108e0 table-swap hook so final-sink captures stay canonical even when
+// the text was already substituted at resolution time.
+typedef struct { char *en, *jp; } TsRev;
+static TsRev ts_rev[1024];
+static unsigned ts_rev_count, ts_rev_next;
+
+static void ts_rev_insert(const char *en, const char *jp) {
+    pthread_mutex_lock(&ts_reg_lock);
+    for (unsigned i = 0; i < ts_rev_count; i++)
+        if (!strcmp(ts_rev[i].en, en)) {
+            pthread_mutex_unlock(&ts_reg_lock);
+            return;
+        }
+    TsRev *slot;
+    if (ts_rev_count < 1024)
+        slot = &ts_rev[ts_rev_count++];
+    else {
+        slot = &ts_rev[ts_rev_next];
+        ts_rev_next = (ts_rev_next + 1) % 1024;
+        free(slot->en), free(slot->jp);
+        slot->en = slot->jp = NULL;
+    }
+    slot->en = strdup(en);
+    slot->jp = strdup(jp);
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+static char *ts_rev_lookup(const char *en) {
+    pthread_mutex_lock(&ts_reg_lock);
+    char *hit = NULL;
+    for (unsigned i = 0; i < ts_rev_count && !hit; i++)
+        if (!strcmp(ts_rev[i].en, en)) hit = strdup(ts_rev[i].jp);
+    pthread_mutex_unlock(&ts_reg_lock);
+    return hit;
+}
+
+static bool ts_table_name(uint64_t table_va, char *name_out, size_t name_cap) {
+    if (!table_va || memcmp((const void *)(uintptr_t)table_va, "BDAT", 4)) return false;
+    uint16_t flags = LD16(table_va + 4), names_off = LD16(table_va + 6);
+    uint16_t hash_off = LD16(table_va + 10), rows_off = LD16(table_va + 14);
+    uint16_t key = LD16(table_va + 22);
+    size_t meta_end = hash_off > rows_off ? hash_off : rows_off;
+    if (names_off >= meta_end) return false;
+    uint8_t *meta = malloc(meta_end ? meta_end : 1);
+    if (!meta) return false;
+    memcpy(meta, (const void *)(uintptr_t)table_va, meta_end);
+    if (flags & 2) xbdat_descramble(meta, names_off, hash_off < meta_end ? hash_off : meta_end, key);
+    bool ok = memchr(meta + names_off, 0, meta_end - names_off) != NULL;
+    if (ok) snprintf(name_out, name_cap, "%s", (const char *)meta + names_off);
+    free(meta);
+    return ok;
+}
+
+// String-resolution substitution: (table*, row) -> char* via f_70005108e0.
+// With the latch on, point the resolver at our guest copy of the target
+// language's table so every downstream consumer (including the dialogue
+// controller's bubble measuring) sees the target string. The (text, len)
+// form of the overload is untouched (first arg is not a BDAT table).
+void textswap_resolve_enter(Cpu *c) {
+    if (!atomic_load(&ts_on)) return;  // (also during replay: controller replays re-resolve)
+    uint64_t va = c->x[0];
+    if (!va || memcmp((const void *)(uintptr_t)va, "BDAT", 4)) return;
+    uint32_t row = (uint32_t)c->x[1] & 0xffff;
+    ts_ensure_map(ts_target_index());
+    uint64_t gb = 0;
+    pthread_mutex_lock(&ts_map_lock);
+    for (unsigned i = 0; i < 256; i++)
+        if (ts_va_cache[i].va == va) { gb = ts_va_cache[i].gb; break; }
+    pthread_mutex_unlock(&ts_map_lock);
+    if (!gb) {
+        char name[128];
+        if (!ts_table_name(va, name, sizeof name) || !*name) return;
+        gb = ts_gb_table_guest_va(name);
+        if (!gb) return;
+        pthread_mutex_lock(&ts_map_lock);
+        uint64_t raced = 0;
+        for (unsigned i = 0; i < 256; i++)
+            if (ts_va_cache[i].va == va) { raced = ts_va_cache[i].gb; break; }
+        if (raced) gb = raced;
+        else {
+            TsVaCache *slot = &ts_va_cache[ts_va_next];
+            ts_va_next = (ts_va_next + 1) & 255;
+            slot->va = va;
+            slot->gb = gb;
+            snprintf(slot->name, sizeof slot->name, "%s", name);
+        }
+        pthread_mutex_unlock(&ts_map_lock);
+    }
+    c->x[0] = gb;
+    char *jp = NULL, *en = NULL;
+    pthread_mutex_lock(&ts_map_lock);
+    for (unsigned i = 0; i < 1024; i++) {
+        TsPairCache *p = &ts_pair_cache[i];
+        if (p->va == va && p->row == row) { jp = strdup(p->boot); en = strdup(p->target); break; }
+    }
+    pthread_mutex_unlock(&ts_map_lock);
+    if (!jp && !en) {
+        jp = ts_resolve_guest_table(va, row, NULL, 0);
+        en = ts_resolve_guest_table(gb, row, NULL, 0);
+        if (jp && en) {
+            ts_rev_insert(en, jp);
+            pthread_mutex_lock(&ts_map_lock);
+            TsPairCache *slot = &ts_pair_cache[ts_pair_next];
+            ts_pair_next = (ts_pair_next + 1) & 1023;
+            free(slot->boot), free(slot->target);
+            slot->boot = strdup(jp);
+            slot->target = strdup(en);
+            slot->va = va;
+            slot->row = row;
+            pthread_mutex_unlock(&ts_map_lock);
+        }
+    }
+    free(jp), free(en);
+}
+
+// Drop a part's registry entry (stale text must never survive to replay):
+// called when a set arrives whose target text has no known boot pair, so the
+// entry's old text no longer describes what the part displays.
+static void ts_part_invalidate(uint64_t partobj) {
+    pthread_mutex_lock(&ts_reg_lock);
+    for (unsigned i = 0; i < ts_part_count; i++)
+        if (ts_part_reg[i].partobj == partobj) {
+            free(ts_part_reg[i].text);
+            ts_part_reg[i].text = NULL;
+            ts_part_reg[i].have_args = false;
+            break;
+        }
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+static void ts_reg_invalidate(uint64_t layout, uint32_t group, const char *part) {
+    pthread_mutex_lock(&ts_reg_lock);
+    for (unsigned i = 0; i < ts_reg_count; i++)
+        if (ts_reg[i].layout == layout && ts_reg[i].group == group && ts_reg[i].part && !strcmp(ts_reg[i].part, part)) {
+            free(ts_reg[i].text);
+            ts_reg[i].text = NULL;
+            break;
+        }
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+// Final-sink entry (bb60 and its sibling bf20, the dialogue setter):
+// (part, char* text, styleA, styleB, textLen16, startIdx[, extra]).
+// baa0/c210/be50/d000 all tail-call one of these after computing the length
+// argument from the text, and the dialogue path reaches bf20 with the full
+// BDAT string (markup included: bf20 pages it itself). Capture the boot
+// string and the style args (for replay), then substitute, adjusting x4 by
+// the UTF-16 length delta. (Direct bb60 menu labels pass a style parameter
+// in x4 instead of a length; those arrive already substituted via the
+// resolution hook above and take the canonicalize-and-return path, so the
+// adjustment does not distort them, and capx4 is always stored verbatim.)
+static void ts_sink_common(Cpu *c, uint64_t sink) {
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t part = c->x[0], text_va = c->x[1];
+    if (!part || !text_va) return;
+    char text[TS_MAX_TEXT];
+    size_t tlen = ts_read_guest_str(text_va, text, sizeof text);
+    if (!ts_plausible_text(text, tlen)) return;
+    bool on = atomic_load(&ts_on);
+    if (on) ts_ensure_map(ts_target_index());
+    // With the latch on, resolution may already have substituted this text
+    // (5108e0 table swap): canonicalize it back through the reverse cache
+    // so the registry always holds the boot string.
+    const char *canon = text;
+    char *canon_owned = NULL;
+    uint32_t capx4 = (uint32_t)c->x[4];
+    if (on && !ts_map_has(text, tlen)) {
+        canon_owned = ts_rev_lookup(text);
+        if (!canon_owned) { ts_part_invalidate(part); return; }  // unknown pair: drop the stale entry so replay cannot resurrect old text on this part
+        canon = canon_owned;
+        // capx4 kept verbatim: it is a style parameter for direct bb60 labels
+    }
+    ts_part_capture(part, LD64(part), canon, strlen(canon), c->x[2], c->x[3],
+                    capx4, (uint32_t)c->x[5], c->x[6], true, sink);
+    free(canon_owned);
+    if (!on || canon_owned) return;  // already target text via resolution swap
+    uint32_t olen = 0;
+    char *other = ts_translate_copy(text, tlen, &olen);
+    if (!other || olen > 0xFFF0) {
+        free(other);
+        return;
+    }
+    c->x[1] = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, other, olen);
+    int64_t d = (int64_t)ts_utf16_len(other, olen) - (int64_t)ts_utf16_len(text, tlen);
+    int64_t nx4 = (int64_t)(uint32_t)c->x[4] + d;
+    c->x[4] = (uint64_t)(uint32_t)(nx4 < 0 ? 0 : nx4);
+    free(other);
+}
+
+void textswap_bb60_enter(Cpu *c) { ts_sink_common(c, 0x700057bb60ull); }
+void textswap_bf20_enter(Cpu *c) { ts_sink_common(c, 0x700057bf20ull); }
+
+static void ts_setter_common(Cpu *c, bool struct_text) {
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t handle = c->x[0], part_va = c->x[1], text_va = c->x[2];
+    if (!handle || !part_va || !text_va) return;
+    uint64_t layout = LD64(handle);
+    uint32_t group = LD32(handle + 8);
+    if (!layout || group == 0xFFFFFFFFu) return;
+    char part[TS_MAX_PART], text[TS_MAX_TEXT];
+    size_t plen = ts_read_guest_str(part_va, part, sizeof part);
+    if (!plen) return;
+    size_t tlen;
+    char table_name[128] = "";
+    uint32_t sid = 0;
+    uint64_t table_va = 0;
+    if (struct_text) {
+        // The overload passes a MonoLib BDAT string handle {table*, row id}
+        // (f_70001b45e0 -> f_700057c160): resolve the boot-language string
+        // from the guest table for the registry.
+        table_va = LD64(text_va);
+        sid = LD16(text_va + 8);
+        char *resolved = ts_resolve_guest_table(table_va, sid, table_name, sizeof table_name);
+        if (!resolved) return;
+        tlen = strlen(resolved);
+        if (tlen >= TS_MAX_TEXT) {
+            free(resolved);
+            return;
+        }
+        memcpy(text, resolved, tlen + 1);
+        free(resolved);
+    } else {
+        tlen = ts_read_guest_str(text_va, text, sizeof text);
+        if (atomic_load(&ts_on) && ts_plausible_text(text, tlen)) {
+            ts_ensure_map(ts_target_index());
+            if (!ts_map_has(text, tlen)) {  // already-substituted text: canonicalize, or drop the stale entry
+                char *rv = ts_rev_lookup(text);
+                if (!rv || strlen(rv) >= TS_MAX_TEXT) { free(rv); ts_reg_invalidate(layout, group, part); return; }
+                memcpy(text, rv, strlen(rv) + 1);
+                tlen = strlen(rv);
+                free(rv);
+            }
+        }
+    }
+    if (!ts_plausible_text(text, tlen)) return;
+    static _Atomic bool captured_once;
+    if (!atomic_exchange(&captured_once, true))
+        LOG("[textswap] setter hook live: part=%s text=%s\n", part, text);
+    ts_capture(layout, LD64(layout), group, part_va, part, text, tlen, struct_text, table_va, sid);
+}
+
+// Entry hooks for the lifter patches on both setters (games/xcde/patches.py):
+// menu/dialogue code calls them with direct BLs, which recompilation turns
+// into direct C calls that hle_override's dispatch interception never sees,
+// so the patches sync-hook their entries instead. The original instruction
+// and body run after these return; x2 may be redirected to the paired string.
+void textswap_setter_enter(Cpu *c) { ts_setter_common(c, false); }
+void textswap_setter2_enter(Cpu *c) { ts_setter_common(c, true); }
+
+RT_ON_RESET(textswap_reset) {
+    pthread_mutex_lock(&ts_reg_lock);
+    for (unsigned i = 0; i < ts_reg_count; i++) {
+        free(ts_reg[i].part), free(ts_reg[i].text);
+        memset(&ts_reg[i], 0, sizeof ts_reg[i]);
+    }
+    ts_reg_count = ts_reg_next = 0;
+    for (unsigned i = 0; i < ts_part_count; i++) {
+        free(ts_part_reg[i].text);
+        memset(&ts_part_reg[i], 0, sizeof ts_part_reg[i]);
+    }
+    ts_part_count = ts_part_next = 0;
+    for (unsigned i = 0; i < ts_rev_count; i++) {
+        free(ts_rev[i].en), free(ts_rev[i].jp);
+        memset(&ts_rev[i], 0, sizeof ts_rev[i]);
+    }
+    ts_rev_count = ts_rev_next = 0;
+    for (unsigned i = 0; i < ts_ctrl_count; i++) {
+        free(ts_ctrl_reg[i].text);
+        memset(&ts_ctrl_reg[i], 0, sizeof ts_ctrl_reg[i]);
+    }
+    ts_ctrl_count = ts_ctrl_next = 0;
+    pthread_mutex_unlock(&ts_reg_lock);
+    pthread_mutex_lock(&ts_map_lock);
+    ts_rescache_clear();
+    pthread_mutex_unlock(&ts_map_lock);
+    atomic_store(&ts_on, false);
+}
+
+// ---- replay on the guest thread -------------------------------------------------------
+
+typedef struct {
+    uint64_t layout, vtable, part_va;
+    uint32_t group;
+    char *part, *text;
+    uint32_t text_len;
+    bool from_struct;
+    uint64_t table_va;
+    uint32_t row;
+} TsSnap;
+
+static void ts_replay(Cpu *game, bool on) {
+    pthread_mutex_lock(&ts_reg_lock);
+    unsigned n = ts_reg_count;
+    TsSnap *snap = malloc((n ? n : 1) * sizeof *snap);
+    if (!snap) {
+        pthread_mutex_unlock(&ts_reg_lock);
+        return;
+    }
+    for (unsigned i = 0; i < n; i++) {
+        snap[i] = (TsSnap){ts_reg[i].layout, ts_reg[i].vtable, ts_reg[i].part_va, ts_reg[i].group,
+                           ts_reg[i].part ? strdup(ts_reg[i].part) : NULL,
+                           ts_reg[i].text ? strdup(ts_reg[i].text) : NULL, ts_reg[i].text_len,
+                           ts_reg[i].from_struct, ts_reg[i].table_va, ts_reg[i].row};
+    }
+    pthread_mutex_unlock(&ts_reg_lock);
+
+    Cpu cpu = *game;
+    cpu.sp = (cpu.sp - 0x400) & ~15ull;
+    if (!ts_scratch_handle) ts_scratch_handle = (uintptr_t)hle_alloc(16);
+    if (!ts_scratch_struct) ts_scratch_struct = (uintptr_t)hle_alloc(16);
+    unsigned replayed = 0;
+    atomic_store(&ts_replaying, true);
+    for (unsigned i = 0; i < n; i++) {
+        TsSnap *e = &snap[i];
+        if (!e->layout || !e->part || !e->text) continue;
+        if (!LD32(e->layout + 0x18) || LD64(e->layout) != e->vtable) continue;  // layout gone
+        if (e->from_struct && e->table_va &&
+            !memcmp((const void *)(uintptr_t)e->table_va, "BDAT", 4)) {
+            // Struct-setter labels carry their style in the BDAT row (applied
+            // via baa0); replaying through the plain setter loses it (huge
+            // font). Re-set through the struct overload instead: resolution
+            // substitution swaps the table, giving correct text + style.
+            uint64_t part_va = e->part_va;
+            char check[TS_MAX_PART];
+            if (!part_va || ts_read_guest_str(part_va, check, sizeof check) != strlen(e->part) ||
+                strcmp(check, e->part))
+                part_va = ts_guest_copy(&ts_scratch_part, &ts_scratch_part_cap, e->part, strlen(e->part));
+            ST64(ts_scratch_handle, e->layout);
+            ST32(ts_scratch_handle + 8, e->group);
+            ST64(ts_scratch_struct, e->table_va);
+            ST32(ts_scratch_struct + 8, e->row);
+            cpu.x[0] = ts_scratch_handle;
+            cpu.x[1] = part_va;
+            cpu.x[2] = ts_scratch_struct;
+            guest_call(&cpu, TS_SETTER2);
+            replayed++;
+            continue;
+        }
+        if (!on && ts_is_numeric(e->text, e->text_len) && !ts_map_has(e->text, e->text_len)) continue;  // formatted number: never substituted, replay only risks scratch over-reads
+        char *owned = NULL;
+        const char *txt = e->text;
+        uint32_t tlen = e->text_len;
+        if (on) {
+            owned = ts_translate_copy(e->text, e->text_len, &tlen);
+            if (!owned) continue;  // no pair: the label stays in the boot language
+            txt = owned;
+        }
+        uint64_t text_va = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, txt, tlen);
+        free(owned);
+        uint64_t part_va = e->part_va;
+        char check[TS_MAX_PART];
+        if (!part_va || ts_read_guest_str(part_va, check, sizeof check) != strlen(e->part) ||
+            strcmp(check, e->part))
+            part_va = ts_guest_copy(&ts_scratch_part, &ts_scratch_part_cap, e->part, strlen(e->part));
+        ST64(ts_scratch_handle, e->layout);
+        ST32(ts_scratch_handle + 8, e->group);
+        cpu.x[0] = ts_scratch_handle;
+        cpu.x[1] = part_va;
+        cpu.x[2] = text_va;
+        guest_call(&cpu, TS_SETTER);
+        replayed++;
+    }
+    {  // final-sink labels with bb60 style args (dialogue via f_700057c2a0,
+       // menus): replay through bb60 exactly as the guest set them.
+        pthread_mutex_lock(&ts_reg_lock);
+        unsigned pn = ts_part_count;
+        TsPartReg *psnap = malloc((pn ? pn : 1) * sizeof *psnap);
+        if (psnap) {
+            for (unsigned i = 0; i < pn; i++) {
+                psnap[i] = ts_part_reg[i];
+                psnap[i].text = ts_part_reg[i].text ? strdup(ts_part_reg[i].text) : NULL;
+            }
+        }
+        pthread_mutex_unlock(&ts_reg_lock);
+        if (psnap) {
+            for (unsigned i = 0; i < pn; i++) {
+                TsPartReg *e = &psnap[i];
+                if (!e->text || !e->have_args) continue;
+                if (LD64(e->partobj) != e->vtable) continue;  // part gone or reused
+                if (!on && !ts_map_has(e->text, e->text_len)) { char *rv = ts_rev_lookup(e->text); if (!rv) continue; free(rv); }  // no pair in either cache: never substituted; replaying it only poisons the shared descriptor (shop digit garbage)
+                char *owned = NULL;
+                const char *txt = e->text;
+                uint32_t tlen = e->text_len;
+                if (on) {
+                    owned = ts_translate_copy(e->text, e->text_len, &tlen);
+                    if (!owned) continue;  // no pair: stays in the boot language
+                    txt = owned;
+                }
+                uint64_t text_va = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, txt, tlen);
+                free(owned);
+                if (e->sink == 0x700057bf20ull) continue;  // dialogue: controller replay below
+                cpu.x[0] = e->partobj;
+                cpu.x[1] = text_va;
+                cpu.x[2] = e->x2;
+                cpu.x[3] = e->x3;
+                cpu.x[4] = e->x4;  // captured verbatim: for direct bb60 labels x4 is a style parameter, not a text length (adjusting it by the length delta produced oversized fonts)
+                cpu.x[5] = e->x5;
+                cpu.x[6] = e->x6;
+                guest_call(&cpu, 0x700057bb60ull);
+                replayed++;
+            }
+            for (unsigned i = 0; i < pn; i++) free(psnap[i].text);
+            free(psnap);
+        }
+    }
+    {  // dialogue: replay through the controller (set + measure + resize)
+        pthread_mutex_lock(&ts_reg_lock);
+        unsigned wn = ts_ctrl_count;
+        TsCtrlReg *wsnap = malloc((wn ? wn : 1) * sizeof *wsnap);
+        if (wsnap) {
+            for (unsigned i = 0; i < wn; i++) {
+                wsnap[i] = ts_ctrl_reg[i];
+                wsnap[i].text = ts_ctrl_reg[i].text ? strdup(ts_ctrl_reg[i].text) : NULL;
+            }
+        }
+        pthread_mutex_unlock(&ts_reg_lock);
+        if (wsnap) {
+            for (unsigned i = 0; i < wn; i++) {
+                TsCtrlReg *e = &wsnap[i];
+                if (LD64(e->widget) != e->vtable) continue;
+                if (!LD64(e->widget + 8)) continue;  // window layout gone
+                if (e->is_table) {
+                    if (!e->table || memcmp((const void *)(uintptr_t)e->table, "BDAT", 4)) continue;
+                    cpu.x[0] = e->widget;
+                    cpu.x[1] = e->table;
+                    cpu.x[2] = e->row;
+                    cpu.x[3] = e->seg;
+                    guest_call(&cpu, 0x7000295740ull);
+                    replayed++;
+                    continue;
+                }
+                if (!e->text) continue;
+                char *owned = NULL;
+                const char *txt = e->text;
+                uint32_t tlen = (uint32_t)strlen(e->text);
+                if (on) {
+                    uint32_t olen = 0;
+                    owned = ts_translate_copy(e->text, strlen(e->text), &olen);
+                    if (!owned) continue;
+                    txt = owned;
+                    tlen = olen;
+                }
+                uint32_t len16 = ts_utf16_len(txt, tlen);  // controller length arg is in UTF-16 units
+                uint64_t text_va = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, txt, tlen);
+                free(owned);
+                cpu.x[0] = e->widget;
+                cpu.x[1] = text_va;
+                cpu.x[2] = len16;
+                cpu.x[3] = e->seg;
+                guest_call(&cpu, 0x7000295740ull);
+                replayed++;
+            }
+            for (unsigned i = 0; i < wn; i++) free(wsnap[i].text);
+            free(wsnap);
+        }
+    }
+    atomic_store(&ts_replaying, false);
+    for (unsigned i = 0; i < n; i++) free(snap[i].part), free(snap[i].text);
+    free(snap);
+    LOG("[textswap] replayed %u labels (%s)\n", replayed, on ? "swapped" : "restored");
+}
+
+// ---- public API -------------------------------------------------------------------------
+
+void textswap_set_enabled(bool enabled) {
+    enabled &= g_settings.textswap;  // [XCDE] master off: the latch can never turn on (turning it off still restores boot text)
+    atomic_store(&ts_on, enabled);
+    g_settings.text_swap = enabled;
+}
+
+bool textswap_enabled(void) { return atomic_load(&ts_on); }
+
+bool textswap_toggle(void) {
+    if (!g_settings.textswap) return false;  // [XCDE] feature disabled: the toggle/hotkey is inert and the latch stays off
+    bool on = !atomic_load(&ts_on);
+    textswap_set_enabled(on);
+    return on;
+}
+
+const char *textswap_target_name(void) {
+    int target = ts_target_index();
+    return target > 0 && target < N_LANGUAGES ? g_language_names[target] : settings_language_name();
+}
+
+void textswap_tick(Cpu *c, uint64_t frame) {
+    (void)frame;
+    static bool init_done, applied_on;
+    static int applied_target = -1;
+    if (!init_done) {
+        init_done = true;  // the swap latch is session-only: a restart shows the boot language
+        if (g_settings.textswap)
+            LOG("[textswap] active: %s -> %s\n", ts_boot_folder(),
+                ts_folder_for_code(g_language_codes[ts_target_index()]));
+        else
+            LOG("[textswap] disabled by settings (textswap = 0)\n");
+    }
+    if (!g_settings.textswap && atomic_load(&ts_on))
+        textswap_set_enabled(false);  // [XCDE] turned off mid-swap: restore the boot language (replay below)
+    bool on = atomic_load(&ts_on);
+    int target = ts_target_index();
+    if (on) ts_ensure_map(target);
+    if (on == applied_on && target == applied_target) return;
+    applied_on = on;
+    applied_target = target;
+    ts_replay(c, on);
+}

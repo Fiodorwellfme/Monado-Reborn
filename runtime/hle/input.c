@@ -17,6 +17,7 @@
 #include "../settings.h"
 #include "../ui/i18n.h"  // [XCDE] HUD toasts in the player's UI language
 #include "../input_bind.h"
+#include "textswap.h"  // [XCDE] live text-language swap toggle
 
 enum {
     BTN_A = 0, BTN_B, BTN_X, BTN_Y, BTN_LSTICK, BTN_RSTICK, BTN_L, BTN_R, BTN_ZL, BTN_ZR, BTN_PLUS, BTN_MINUS,
@@ -558,6 +559,18 @@ void input_handle_event(const SDL_Event *e) {
                 ? (xcde_ui_text(g_settings.ui_lang, "HUD hidden (%s to restore)"))
                 : (xcde_ui_text(g_settings.ui_lang, "HUD visible")), k);
             menu_toast(msg);
+        }
+        if (e->type == SDL_EVENT_KEY_DOWN && g_settings.textswap && g_settings.hotkey_textswap != XCDE_KEY_NONE &&
+            (int)e->key.scancode == g_settings.hotkey_textswap && !e->key.repeat) {  // [XCDE] live text-language swap
+            extern void menu_toast(const char *msg);  // (ui/menu.h; local extern, as in device.c)
+            const bool swapped = textswap_toggle();
+            if (g_settings.textswap_notify) {  // [XCDE] swap toast is opt-out (textswap_notify = 0)
+                char msg[128];
+                const char *name = swapped ? textswap_target_name() : settings_language_name();
+                snprintf(msg, sizeof msg, xcde_ui_text(g_settings.ui_lang,
+                    swapped ? "Text language swapped to %s" : "Text language restored (%s)"), name);
+                menu_toast(msg);
+            }
         }
         if (e->key.scancode < SDL_SCANCODE_COUNT) keys_down[e->key.scancode] = e->type == SDL_EVENT_KEY_DOWN;
         recompute_keyboard();

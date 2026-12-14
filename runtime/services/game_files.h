@@ -18,6 +18,7 @@ typedef struct {
 // Calling it again with the same root does nothing.
 bool gf_init(const char *root, char *why, size_t why_size);
 bool gf_is_package(void);
+const char *gf_root_prefix(void);  // "<root>/", for building game paths in either mode
 
 // Where a game path's bytes are. A path outside a package (a mod, a folder dump) is the host file. false: missing.
 bool gf_source(const char *path, GfSource *out);

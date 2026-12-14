@@ -83,6 +83,7 @@ typedef struct {
     int hotkey_screenshot; // [XCDE] screenshot key (default XCDE_KEY_F12)
     int hotkey_hud_config; // [XCDE] HUD Scaling menu key (default XCDE_KEY_F3)
     int hotkey_hud;      // [XCDE] toggle field HUD visibility key (default XCDE_KEY_F4)
+    int hotkey_textswap; // [XCDE] live text-language swap key (default XCDE_KEY_F6; runtime/hle/textswap.c)
     int dpad_left_action;  // [XCDE] GitHub #375: XCDE_DPAD_ACTION_* for D-pad Left during exploration
     int dpad_right_action; // [XCDE] GitHub #375: XCDE_DPAD_ACTION_* for D-pad Right during exploration
     bool hide_hud;       // [XCDE] live runtime toggle (not saved): hide field/battle HUD for screenshots
@@ -105,6 +106,10 @@ typedef struct {
     bool hud_screen_edges; // Move side HUD groups to the screen edges on ultrawide (default: centered).
     int ui_scale;        // [XCDE] GitHub #121: HUD size in % of the game's (50..100; xcde.ini ui_scale): runtime/ui_scale.h
     int language;        // LANG_AUTO or an index into g_language_codes: the game's text language
+    int language2;       // LANG_AUTO or an index into g_language_codes: live-swap target (runtime/hle/textswap.c)
+    bool text_swap;      // [XCDE] live text-language swap latch (F1 checkbox / hotkey; applied by textswap tick)
+    bool textswap;       // [XCDE] master enable for live text-language swap (xcde.ini textswap, default off/opt-in; latch/hotkey inert while off)
+    bool textswap_notify; // [XCDE] toast shown on text-swap toggle (xcde.ini textswap_notify, default on)
     int prompts;         // PROMPTS_*: button glyphs (auto = dynamic by active input device): runtime/nvn/vulkan/prompt_swap.c
     bool dof_off;        // [XCDE] T183: skip the game's depth of field (xcde.ini depth_of_field = 0)
     bool vsync;          // [XCDE] FIFO presentation at 30 / 60 fps (xcde.ini vsync = 0/1, default 1)

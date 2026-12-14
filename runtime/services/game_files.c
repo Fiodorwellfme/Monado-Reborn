@@ -225,6 +225,13 @@ bool gf_init(const char *root, char *why, size_t why_size) {
 
 bool gf_is_package(void) { return g_package; }
 
+const char *gf_root_prefix(void) {
+    static char buf[1200];
+    if (g_prefix[0]) return g_prefix;
+    snprintf(buf, sizeof buf, "%s/", g_root);
+    return buf;
+}
+
 // The node of a path inside the package ("exefs/main", "romfs/menu"), or -1.
 static int find(const char *rel) {
     char part[512];

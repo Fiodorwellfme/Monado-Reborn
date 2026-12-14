@@ -322,6 +322,9 @@ struct Cfg {
     bool movie_audio = true;
     bool battle_overworld_subtitles = true;
     int lang = 0;           // index into k_langs
+    int lang2 = 0;          // index into k_langs (live text-swap target)
+    bool textswap = false;  // [XCDE] master enable for live text-language swap (xcde.ini textswap; opt-in, default off)
+    bool textswap_notify = true;  // [XCDE] toast on text-swap toggle (xcde.ini textswap_notify)
     int pad[NPAD];
     int key[NACT], key2[NACT];  // SDL_Scancode or mouse (MOUSE_BASE + ...)
     int mouse_look = 1;         // the mouse moves the camera: 0 no, 1 with the right button held, 2 always
@@ -670,6 +673,9 @@ static void load() {
         else if (!strcmp(k, "movie_audio")) g.movie_audio = atoi(v) != 0;
         else if (!strcmp(k, "battle_overworld_subtitles")) g.battle_overworld_subtitles = atoi(v) != 0;
         else if (!strcmp(k, "language") && (i = find(k_lang_ini, 10, v)) >= 0) g.lang = i;
+        else if (!strcmp(k, "language2") && (i = find(k_lang_ini, 10, v)) >= 0) g.lang2 = i;
+        else if (!strcmp(k, "textswap")) g.textswap = atoi(v) != 0;
+        else if (!strcmp(k, "textswap_notify")) g.textswap_notify = atoi(v) != 0;
         else if (!strcmp(k, "mod_order")) {
             g_mod_order.clear();
             const char *p = v;
@@ -791,6 +797,8 @@ static bool save() {
     fprintf(f, "overflow_inventory_stash = %d\n", g.cheats.overflow_inventory_stash);  // [XCDE] GH-379
     fprintf(f, "volume = %d\naudio_channels = %s\naudio_device = %s\nmute_unfocused = %d\nbg_fps = %d\nmovie_audio = %d\nbattle_overworld_subtitles = %d\nlanguage = %s\n",
             g.volume, audio_out_ini[audio_out_valid(g.audio_channels)], g.audio_device, g.mute_unfocused, g.bg_fps, g.movie_audio, g.battle_overworld_subtitles, k_lang_ini[g.lang]);
+    fprintf(f, "language2 = %s\n", k_lang_ini[g.lang2 >= 0 && g.lang2 < 10 ? g.lang2 : 0]);
+    fprintf(f, "textswap = %d\ntextswap_notify = %d\n", g.textswap ? 1 : 0, g.textswap_notify ? 1 : 0);
     fprintf(f, "hotkey_menu = %s\nmenu_pad_combo = %d\nhotkey_party = %s\nhotkey_screenshot = %s\nhotkey_hud_config = %s\nhotkey_hud = %s\n",
             xcde_hotkey_ini(g.hotkey_menu, XCDE_KEY_F1), g.menu_pad_combo,
             xcde_hotkey_ini(g.hotkey_party, XCDE_KEY_F2),
@@ -2924,6 +2932,11 @@ static void tab_audio() {
     ImGui::SeparatorText(T("Game language"));
     ImGui::SetNextItemWidth(260 * g_scale);
     monado_combo(T("Language"), &g.lang, TL(k_lang_ui, 10).p, 10);
+    monado_combo(T("Second language"), &g.lang2, TL(k_lang_ui, 10).p, 10);
+    ImGui::Checkbox(T("Enable text language swap"), &g.textswap);
+    ImGui::BeginDisabled(!g.textswap);
+    ImGui::Checkbox(T("Show text swap notification"), &g.textswap_notify);
+    ImGui::EndDisabled();
     ImGui::TextDisabled("%s", T("The game's text. Only the languages your copy includes; if one fails, it goes back to English."));
 }
 
