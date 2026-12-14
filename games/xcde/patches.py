@@ -1161,6 +1161,14 @@ def _system_options_sound(gen, addr):
             'else { ' + native + '} }')
 
 
+def _system_lifecycle_sync(gen, addr, target):
+    # After the native open/close timeline play (resume/suspend of the System sequence), mirror it onto the
+    # cloned Exit row in the same call: the parent System update is suspended while a child (Load, ...) is
+    # on top, so the cloned row would otherwise never hide behind the child's panel.
+    return ('{ ' + _native_call(gen, addr, target) +
+            'extern void xcde_system_exit_lifecycle_sync(Cpu *c); xcde_system_exit_lifecycle_sync(c); }')
+
+
 def _system_dialog(gen, addr):
     return ('{ extern void xcde_system_exit_dialog(Cpu *c); '
             'xcde_system_exit_dialog(c); ' + _native_call(gen, addr, 0x7000331840) + '}')
@@ -1173,6 +1181,8 @@ SYSTEM_EXIT_PATCHES = {
     0x7000294070: (0xd10103ff, _prefix('xcde_system_exit_help', True), 'native help setter; authored Exit help only on the seventh row'),
     0x7000294680: (0xb9402808, _prefix('xcde_system_exit_selected', True), 'native selected row getter; accept verified seventh row'),
     0x70003b59cc: (0x97fb7abd, _system_move, 'native System cursor move; sync physical rows when ListCursor scrolls'),
+    0x70003b5308: (0x97fb7c0a, lambda gen, addr: _system_lifecycle_sync(gen, addr, 0x7000294330), 'native System suspend close; mirror cloned Exit row so it hides with the original rows behind a child panel'),
+    0x70003b5290: (0x97fb7bfc, lambda gen, addr: _system_lifecycle_sync(gen, addr, 0x7000294280), 'native System resume open; mirror cloned Exit row so it re-enters with the original rows'),
     0x70003b5a18: (0x97fb7b1a, _system_action, 'confirmed System selection; route Exit through native Title Screen confirmation'),
     0x70003b5a48: (0x97fb7b0e, _system_action, 'native System action validation; temporary Exit action alias'),
     0x70003b5aac: (0x97fb7af5, _system_action, 'native System dispatch; retain original Title Screen enabled check'),

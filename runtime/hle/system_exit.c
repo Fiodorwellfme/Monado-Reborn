@@ -525,6 +525,17 @@ void xcde_system_exit_destroy(Cpu *c) {
     if (context) xcde_exit_caption_end(context);
 }
 
+// After the native System sequence plays its open/close timeline on the original
+// containers (resume 7000294280 / suspend 7000294330, patched in patches.py), mirror
+// that timeline onto the cloned Exit row immediately: while a child sequence (Load,
+// Save, ...) is on top the parent System update does not run, so the per-frame
+// clone_sync in xcde_system_exit_update would otherwise never see the close, and
+// the cloned row would stay on screen behind the child's panel.
+void xcde_system_exit_lifecycle_sync(Cpu *c) {
+    SystemExitBinding *b = find_sequence(c->x[19]);
+    if (b) system_clone_sync(c, b);
+}
+
 void xcde_system_exit_after_move(Cpu *c) {
     SystemExitBinding *b = find_sequence(c->x[19]);
     if (!b || !b->scrolled) return;

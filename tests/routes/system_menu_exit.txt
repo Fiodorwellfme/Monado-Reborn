@@ -1,0 +1,19 @@
+# xcde input v1
+# Load the save (as load_a), then Plus opens the System menu: during the entry animation (frames ~2600-2620)
+# the cloned Exit to desktop row must fade in after Title Screen, last. Down + A then opens Load: the System
+# menu (including Exit to desktop) must hide fully behind the Load panel, with nothing peeking out at the left.
+1 0 0 0 0 0
+600 1 0 0 0 0
+606 0 0 0 0 0
+1000 1 0 0 0 0
+1006 0 0 0 0 0
+1400 1 0 0 0 0
+1406 0 0 0 0 0
+1800 1 0 0 0 0
+1806 0 0 0 0 0
+2600 400 0 0 0 0
+2606 0 0 0 0 0
+2800 8000 0 0 0 0
+2806 0 0 0 0 0
+3000 1 0 0 0 0
+3006 0 0 0 0 0
