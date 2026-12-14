@@ -320,6 +320,7 @@ struct Cfg {
     char audio_device[128] = "";  // [XCDE] SDL3 playback device name (empty = system default)
     bool mute_unfocused = false;  // [XCDE] mute audio when game window loses focus
     bool movie_audio = true;
+    bool battle_overworld_subtitles = true;
     int lang = 0;           // index into k_langs
     int pad[NPAD];
     int key[NACT], key2[NACT];  // SDL_Scancode or mouse (MOUSE_BASE + ...)
@@ -667,6 +668,7 @@ static void load() {
         else if (!strcmp(k, "hotkey_hud_config")) g.hotkey_hud_config = xcde_hotkey_parse(v, XCDE_KEY_F3, true);
         else if (!strcmp(k, "hotkey_hud")) g.hotkey_hud = xcde_hotkey_parse(v, XCDE_KEY_F4, true);
         else if (!strcmp(k, "movie_audio")) g.movie_audio = atoi(v) != 0;
+        else if (!strcmp(k, "battle_overworld_subtitles")) g.battle_overworld_subtitles = atoi(v) != 0;
         else if (!strcmp(k, "language") && (i = find(k_lang_ini, 10, v)) >= 0) g.lang = i;
         else if (!strcmp(k, "mod_order")) {
             g_mod_order.clear();
@@ -787,8 +789,8 @@ static bool save() {
     fprintf(f, "auto_loot_enemy_drops = %d\n", g.cheats.auto_loot_enemy_drops);  // [XCDE] GH-368
     fprintf(f, "suppress_loot_notifications = %d\n", g.cheats.suppress_loot_notifications);  // [XCDE] GH-368
     fprintf(f, "overflow_inventory_stash = %d\n", g.cheats.overflow_inventory_stash);  // [XCDE] GH-379
-    fprintf(f, "volume = %d\naudio_channels = %s\naudio_device = %s\nmute_unfocused = %d\nbg_fps = %d\nmovie_audio = %d\nlanguage = %s\n",
-            g.volume, audio_out_ini[audio_out_valid(g.audio_channels)], g.audio_device, g.mute_unfocused, g.bg_fps, g.movie_audio, k_lang_ini[g.lang]);
+    fprintf(f, "volume = %d\naudio_channels = %s\naudio_device = %s\nmute_unfocused = %d\nbg_fps = %d\nmovie_audio = %d\nbattle_overworld_subtitles = %d\nlanguage = %s\n",
+            g.volume, audio_out_ini[audio_out_valid(g.audio_channels)], g.audio_device, g.mute_unfocused, g.bg_fps, g.movie_audio, g.battle_overworld_subtitles, k_lang_ini[g.lang]);
     fprintf(f, "hotkey_menu = %s\nmenu_pad_combo = %d\nhotkey_party = %s\nhotkey_screenshot = %s\nhotkey_hud_config = %s\nhotkey_hud = %s\n",
             xcde_hotkey_ini(g.hotkey_menu, XCDE_KEY_F1), g.menu_pad_combo,
             xcde_hotkey_ini(g.hotkey_party, XCDE_KEY_F2),
@@ -2918,6 +2920,7 @@ static void tab_audio() {
     ImGui::SetItemTooltip("%s", T("Auto uses 5.1 LPCM surround on 5.1/7.1 devices and Stereo otherwise.\nThe Switch game mixes up to 5.1 (SDL maps 5.1 onto 7.1 devices)."));
     ImGui::Checkbox(T("Mute audio when unfocused"), &g.mute_unfocused);
     ImGui::Checkbox(T("Video sound"), &g.movie_audio);
+    ImGui::Checkbox(T("Battle/Overworld subtitles"), &g.battle_overworld_subtitles);
     ImGui::SeparatorText(T("Game language"));
     ImGui::SetNextItemWidth(260 * g_scale);
     monado_combo(T("Language"), &g.lang, TL(k_lang_ui, 10).p, 10);

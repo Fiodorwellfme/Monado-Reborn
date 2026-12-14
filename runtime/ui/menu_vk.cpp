@@ -1207,6 +1207,8 @@ static void ui(void) {
             ImGui::SetItemTooltip("%s", T("Auto uses 5.1 LPCM surround on 5.1/7.1 devices and Stereo otherwise.\nThe Switch game mixes up to 5.1 (SDL maps 5.1 onto 7.1 devices). Applies live."));
             overlay_checkbox(T("Mute audio when unfocused"), &g_settings.mute_unfocused);
             overlay_checkbox(T("Video sound (after a restart)"), &g_settings.movie_audio);
+            if (overlay_checkbox(T("Battle/Overworld subtitles"), &g_settings.battle_overworld_subtitles))
+                voice_subtitles_set_enabled(g_settings.battle_overworld_subtitles);
             if (!skinned) ImGui::EndTabItem();
         }
         if (show_section(2)) {

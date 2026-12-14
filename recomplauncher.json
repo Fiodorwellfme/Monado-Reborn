@@ -830,6 +830,16 @@
       "defaults": { "movie_audio": "1" }
     },
     {
+      "id": "battle_overworld_subtitles", "label": "Battle/Overworld subtitles",
+      "group": "Audio and language",
+      "help": "Shows captions for supported Japanese gameplay dialogue.",
+      "choices": [
+        { "label": "On", "set": { "battle_overworld_subtitles": "1" } },
+        { "label": "Off", "set": { "battle_overworld_subtitles": "0" } }
+      ],
+      "defaults": { "battle_overworld_subtitles": "1" }
+    },
+    {
       "id": "language", "label": "Game language",
       "group": "Audio and language",
       "help": "The language of the game's text and voices. Auto uses English.",

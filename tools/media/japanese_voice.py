@@ -1,6 +1,7 @@
 """Decode XCDE's Japanese voice package and optionally draft English subtitles."""
 
 import argparse
+from collections import Counter
 import csv
 import struct
 import subprocess
@@ -151,18 +152,32 @@ def packet_hash(payload):
 def opus_signature(package, region):
     offset, length = region
     package.seek(offset)
-    header = package.read(68)
+    header = package.read(min(length, 60))
     if (
-        len(header) != 68
+        len(header) != 60
         or header[:4] != b"RIFF"
         or header[8:16] != b"WAVEfmt "
         or struct.unpack_from("<I", header, 16)[0] != 40
         or struct.unpack_from("<H", header, 20)[0] != 0x3039
-        or header[60:64] != b"data"
     ):
         return None
     samples, _, _, seek_size = struct.unpack_from("<4I", header, 44)
-    remaining = length - len(header) - seek_size
+    remaining = length - len(header)
+    while remaining >= 8:
+        kind, chunk_size = struct.unpack("<4sI", package.read(8))
+        remaining -= 8
+        if chunk_size > remaining:
+            return None
+        if kind == b"data":
+            remaining = chunk_size - seek_size
+            break
+        padded_size = chunk_size + (chunk_size & 1)
+        package.seek(padded_size, 1)
+        remaining -= padded_size
+    else:
+        return None
+    if remaining < 0:
+        return None
     package.seek(seek_size, 1)
     hashes = []
     for _ in range(2):
@@ -223,6 +238,24 @@ def write_catalog(package, media, reviewed, output):
         stream.writelines(catalog)
 
 
+def write_english_matches(package, bank, media, english, catalog, output):
+    english_media, pairs = english_media_ids(package, bank, media, english)
+    signatures = {mid: opus_signature(english, region) for mid, region in english_media.items()}
+    counts = Counter(result[0] for result in signatures.values() if result)
+    rows = []
+    for line in catalog.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        media_id = int(line.split("\t", 3)[2])
+        result = signatures.get(pairs.get(media_id))
+        if not result or counts[result[0]] != 1:
+            raise ValueError(f"No unique English Opus signature for Japanese media {media_id}")
+        (first, second), duration = result
+        rows.append(f"{first:016x}\t{second:016x}\t{media_id}\t{duration}\n")
+    output.write_text("".join(rows), encoding="utf-8")
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path, help="path to RomFS sound/jp.pck")
@@ -234,7 +267,12 @@ def main():
     parser.add_argument("--model", help="faster-whisper model name or local model directory")
     parser.add_argument("--reviewed", type=Path, action="append",
                         help="build a catalog from reviewed TSVs; later files override earlier entries")
+    parser.add_argument("--english-matches", type=Path,
+                        help="build English voice fingerprints for an existing runtime subtitle catalog")
     args = parser.parse_args()
+    if args.english_matches and (not args.english or args.reviewed or args.id or
+                                 args.limit is not None or args.model):
+        parser.error("--english-matches requires --english and runs separately from decoding")
     if args.reviewed and (args.id or args.limit is not None or args.model or args.english):
         parser.error("--reviewed is a separate operation")
     if args.limit is not None and args.limit < 1:
@@ -242,6 +280,12 @@ def main():
 
     with args.package.open("rb") as package:
         media, bank = voice_package(package, args.package.stat().st_size)
+        if args.english_matches:
+            args.output.mkdir(parents=True, exist_ok=True)
+            with args.english.open("rb") as english:
+                write_english_matches(package, bank, media, english, args.english_matches,
+                                      args.output / "english-voice-matches.tsv")
+            return
         if args.reviewed:
             args.output.mkdir(parents=True, exist_ok=True)
             write_catalog(package, media, args.reviewed, args.output / "japanese-subtitles.tsv")

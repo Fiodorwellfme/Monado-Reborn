@@ -8,6 +8,7 @@ extern "C" {
 #endif
 
 bool voice_subtitles_available(void);
+void voice_subtitles_set_enabled(bool enabled);
 bool voice_subtitles_uses_glyph(unsigned code);
 const char *voice_subtitle_standard_font(void);
 
