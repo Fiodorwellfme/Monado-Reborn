@@ -8,12 +8,15 @@
 #include "../../runtime/quality_policy.h"
 #include "../../runtime/perf_overlay_opts.h"
 #include "../../runtime/hle/foliage_distance.h"
+#include "../../runtime/services/voice_subtitles.h"
 // [XCDE] T275: runtime/log.c is not linked into this focused test.
 void rt_logf(const char *fmt, ...) { (void)fmt; }
 bool bind_settings_load(const char *key, const char *value) { (void)key; (void)value; return false; }
 void bind_settings_save(FILE *f) { fputs("mouse_look = 1\n", f); }
 static int g_cheats_reported = -1;  // [XCDE] what runtime/hle/achievements.c would be told (Casual for cheats)
 void xcde_achievements_cheats(bool any_active) { g_cheats_reported = any_active; }
+static bool subtitles_enabled;
+void voice_subtitles_set_enabled(bool enabled) { subtitles_enabled = enabled; }
 bool settings_mod_enabled(const char *name);
 static void set_env(const char *name, const char *value) {
 #ifdef _WIN32
@@ -145,6 +148,7 @@ int main(int argc, char **argv) {
           "future_plugin = preserve this\n", f); fclose(f);
     g_settings.hud_screen_edges = true;
     settings_load();
+    assert(g_settings.battle_overworld_subtitles && subtitles_enabled);
     assert(!g_settings.hud_screen_edges);  // Missing key keeps the original placement.
     assert(g_cheats_reported == 1);  // [XCDE] damage dealt at 250 %: the achievements session goes Casual
     // [XCDE] RecompLauncher: button_icons is auto (not in the file), so RECOMPLAUNCHER_PAD picks the prompt pack; other
@@ -290,6 +294,12 @@ int main(int argc, char **argv) {
     g_settings.audio_channels = AUDIO_OUT_SURROUND_51; settings_save();
     g_settings.audio_channels = AUDIO_OUT_AUTO; settings_load();
     assert(g_settings.audio_channels == AUDIO_OUT_SURROUND_51);
+    g_settings.battle_overworld_subtitles = false;
+    settings_save();
+    g_settings.battle_overworld_subtitles = true;
+    settings_load();
+    assert(!g_settings.battle_overworld_subtitles && !subtitles_enabled);
+
     // [XCDE] custom FPS and early limiter mode round-trip
     g_settings.fps = 72; g_settings.fps_limiter = FPS_LIMITER_EARLY; settings_save();
     g_settings.fps = 30; g_settings.fps_limiter = FPS_LIMITER_DEFAULT; settings_load();
