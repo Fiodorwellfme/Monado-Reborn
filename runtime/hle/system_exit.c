@@ -199,6 +199,13 @@ static void system_clone_sync(Cpu *c, const SystemExitBinding *b) {
                 uint32_t idx = (uint32_t)call(c, 0x70007499d0ull, scratch, 0, 0, 0, 0);
                 uint32_t time_bits = 0;
                 call_x8(c, 0x7000749a10ull, scratch, 0, 0, NULL, &time_bits);
+                // Lag the clone by two 30fps frames: the cloned rect_bar_07 otherwise inherits Monado
+                // Options' entry timing and fades in before Title Screen, instead of last like Exit.
+                float lagged;
+                memcpy(&lagged, &time_bits, 4);
+                lagged -= 2.0f / 30.0f;
+                if (lagged < 0.f) lagged = 0.f;
+                memcpy(&time_bits, &lagged, 4);
                 if (idx != UINT32_MAX) {
                     ST64(scratch, dst);
                     call(c, 0x7000749c00ull, scratch, idx, 0, 0, 0);
@@ -523,6 +530,17 @@ void xcde_system_exit_destroy(Cpu *c) {
     b->child = b->dialog_context = 0;
     pthread_mutex_unlock(&system_lock);
     if (context) xcde_exit_caption_end(context);
+}
+
+// After the native System sequence plays its open/close timeline on the original
+// containers (resume 7000294280 / suspend 7000294330, patched in patches.py), mirror
+// that timeline onto the cloned Exit row immediately: while a child sequence (Load,
+// Save, ...) is on top the parent System update does not run, so the per-frame
+// clone_sync in xcde_system_exit_update would otherwise never see the close, and
+// the cloned row would stay on screen behind the child's panel.
+void xcde_system_exit_lifecycle_sync(Cpu *c) {
+    SystemExitBinding *b = find_sequence(c->x[19]);
+    if (b) system_clone_sync(c, b);
 }
 
 void xcde_system_exit_after_move(Cpu *c) {

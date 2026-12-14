@@ -8,6 +8,7 @@ void xcde_system_exit_construct(Cpu *c);
 void xcde_system_exit_destroy(Cpu *c);
 void xcde_system_exit_update(Cpu *c);
 void xcde_system_exit_after_move(Cpu *c);
+void xcde_system_exit_lifecycle_sync(Cpu *c);
 bool xcde_system_exit_help(Cpu *c);
 bool xcde_system_exit_selected(Cpu *c);
 uint32_t xcde_system_exit_action(uint64_t sequence, uint32_t action);
