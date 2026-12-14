@@ -2256,6 +2256,13 @@ static bool hdr_portrait_target(void) {
            st.rt.color[0]->width == 192 && st.rt.color[0]->height == 544 &&
            st.rt.color[0]->format == 0x25;
 }
+// Change Time displays this offscreen grade as an SDR HUD texture.
+static bool hdr_clock_sky_grade(void) {
+    return st.rt.ncolor == 1 && st.rt.color[0] &&
+           st.rt.color[0]->width == 280 && st.rt.color[0]->height == 280 &&
+           st.rt.color[0]->format == 0x25 &&
+           st.program->stages[1].code_hash == 0xdd4383c61188347eull;
+}
 static bool draw_hdr_precise;
 extern bool vk_hdr_precision_supported(void);
 extern TexBackend *vk_hdr_precision_begin(VkCommandBuffer cb, TexBackend *guest, bool preserve);
@@ -10031,7 +10038,8 @@ static VkDescriptorSet stage_set_ex(Prog *p, VkDescriptorSetLayout layout, uint3
             // recompiling the guest program or invalidating its graphics pipeline.
             const float hdr_values[12] = {
                 (float)g_settings.hdr_paper_white_nits, (float)g_settings.hdr_peak_nits,
-                (float)g_settings.hdr_ui_nits, g_vk.hdr_output && (!(hdr_portrait_target() || hdr_equipment_grade()) || vk_hdr_float_hud_supported())
+                (float)g_settings.hdr_ui_nits, g_vk.hdr_output && !hdr_clock_sky_grade() &&
+                    (!(hdr_portrait_target() || hdr_equipment_grade()) || vk_hdr_float_hud_supported())
                     ? (float)g_settings.hdr_tonemapper : -1.0f,
                 1.0f, g_settings.hdr_saturation_percent / 100.0f,
                 g_settings.hdr_gamma_percent / 100.0f,
@@ -14355,7 +14363,7 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
         }
         // Run the native PQ grade in a dedicated float attachment. Resolve a
         // compatible copy back to the guest target when this pass ends.
-        draw_hdr_precise = g_vk.hdr_output && pr->hdr_lut && !draw_hdr_hud && !hdr_portrait_target() && !hdr_equipment_grade() &&
+        draw_hdr_precise = g_vk.hdr_output && pr->hdr_lut && !draw_hdr_hud && !hdr_portrait_target() && !hdr_equipment_grade() && !hdr_clock_sky_grade() &&
             hud_target && hud_target->format == VK_FORMAT_R8G8B8A8_UNORM &&
             hud_target->samples == 1 && hud_target->levels == 1 && hud_target->layers == 1 &&
             hud_target->base_type == VK_IMAGE_VIEW_TYPE_2D &&
@@ -15897,7 +15905,7 @@ fast_draw_vtx:;
             if (hdr_portrait_target()) hdr_portrait_grade_frame = frame;
             pass_dbg_rt->hdr_portrait_frame = vk_hdr_float_hud_supported() ? frame + 1 : 0;
         } else if (pr->hdr_lut)
-            vk_hdr_note_scene(pass_dbg_rt, true);
+            vk_hdr_note_scene(pass_dbg_rt, !hdr_clock_sky_grade());
         // The loading emblem is drawn in SDR over the black loading backdrop
         // after the HDR LUT draw. Treat that complete loading frame as SDR.
         else if (pr->code[1] == 0x72c28b6900ull || loading_emblem ||
@@ -15926,7 +15934,7 @@ fast_draw_vtx:;
     if (pass_hdr_precise) {
         vk_end_pass();
         st.rt_dirty = true;
-    } else if (g_vk.hdr_output && pr->hdr_lut && !hdr_portrait_target() && !hdr_equipment_grade() &&
+    } else if (g_vk.hdr_output && pr->hdr_lut && !hdr_portrait_target() && !hdr_equipment_grade() && !hdr_clock_sky_grade() &&
         in_pass && pass_dbg_rt && pass_dbg_rt->format == VK_FORMAT_R8G8B8A8_UNORM) {
         hdr_ui_scene_target = pass_dbg_rt;
         hdr_ui_scene_frame = renderer_present_count();
