@@ -151,6 +151,7 @@ int main(void) {
     ST16(freed_gem + 0x10, 0u);
 
     Cpu dc = {.sp = SP};
+    dc.x[0] = BAG;
     dc.x[1] = freed_weapon;
     xcde_overflow_stash_on_destroy(&dc);
     xcde_overflow_stash_frame_tick();
@@ -163,6 +164,79 @@ int main(void) {
     assert(LD16(freed_gem + 0x04) == 0x0777u);
     assert(LD32(freed_gem + 0x00) == ((3u << 16) | 5u));
     assert(xcde_overflow_stash_total_count() == 2);  // 2 crystals still stashed
+
+    // 7b. GH-428: enemy chest UI bag-full gate (f_7000173c30).
+    c = (Cpu){.sp = SP};
+    c.x[0] = 1;
+    c.x[1] = 9u;  // Crystal -> report NOT full when stash enabled
+    assert(xcde_overflow_stash_is_category_full(&c));
+    assert(c.x[0] == 0u);
+
+    c = (Cpu){.sp = SP};
+    c.x[0] = 1;
+    c.x[1] = 0xau;  // Material -> pass through to native check
+    assert(!xcde_overflow_stash_is_category_full(&c));
+
+    g_stash_on = false;
+    c = (Cpu){.sp = SP};
+    c.x[0] = 1;
+    c.x[1] = 9u;
+    assert(!xcde_overflow_stash_is_category_full(&c));
+    g_stash_on = true;
+
+    // 7c. GH-428: gem chest pickup via f_70000bf350 respects 450 native gem cap,
+    // and crafted gem (f_70000c20b0) also stashes when gems are at 450/450.
+    memset((void *)(uintptr_t)ITEM, 0, 0x30);
+    ST16(ITEM + 0x04, 0x0888u);
+    ST16(ITEM + 0x06, 3u);
+    c = (Cpu){.sp = SP};
+    c.x[0] = ROOT;
+    c.x[1] = ITEM;
+    assert(xcde_overflow_stash_add_item(&c));
+    assert(c.x[0] == ((3u << 16) | 0xfffeu));
+
+    ST16(ITEM + 0x04, 0x0889u);
+    c = (Cpu){.sp = SP};
+    c.x[0] = ROOT;
+    c.x[1] = ITEM;
+    assert(xcde_overflow_stash_add_crafted_gem(&c));
+    assert(xcde_overflow_stash_total_count() == 4);  // 2 crystals + 2 gems
+
+    // 7d. GH-428: discarding 1 crystal from Inventory UI (f_70000be0f0 epilogue)
+    // immediately refills the freed slot before the UI rebuilds.
+    uint64_t freed_crystal = BAG + xcde_stash_type_bag_offset(9) + 12ull * 0x2cull;
+    ST32(freed_crystal + 0x04, 0u);
+    ST16(freed_crystal + 0x10, 0u);
+    c = (Cpu){.sp = SP};
+    c.x[20] = ROOT;
+    xcde_overflow_stash_on_consume_handle_done(&c);
+    assert(LD8(freed_crystal + 0x10) == 1u);
+    assert(LD16(freed_crystal + 0x04) == 0x0555u);
+    assert(LD32(freed_crystal + 0x00) == ((9u << 16) | 12u));
+    assert(xcde_overflow_stash_total_count() == 3);  // 1 crystal + 2 gems left
+
+    // 7e. GH-428: pointer-based consume/discard (f_70000bdf40) triggers auto-refill on frame tick.
+    uint64_t freed_crystal2 = BAG + xcde_stash_type_bag_offset(9) + 13ull * 0x2cull;
+    c = (Cpu){.sp = SP};
+    c.x[0] = ROOT;
+    c.x[1] = freed_crystal2;
+    c.x[2] = 1u;
+    xcde_overflow_stash_on_consume_ptr(&c);
+    ST32(freed_crystal2 + 0x04, 0u);
+    ST16(freed_crystal2 + 0x10, 0u);
+    xcde_overflow_stash_frame_tick();
+    assert(LD8(freed_crystal2 + 0x10) == 1u);
+    assert(LD16(freed_crystal2 + 0x04) == 0x0901u);
+    assert(LD32(freed_crystal2 + 0x00) == ((9u << 16) | 13u));
+    assert(xcde_overflow_stash_total_count() == 2);  // 2 gems left
+
+    // Re-stash 2 crystals and clear the 2 gems so section 8's assertions stay aligned.
+    assert(xcde_overflow_stash_clear_category(3) == 2);
+    c = (Cpu){.sp = SP}; c.x[0] = ROOT; c.x[1] = 0x0555u;
+    assert(xcde_overflow_stash_add_crystal(&c));
+    c = (Cpu){.sp = SP}; c.x[0] = ROOT; c.x[1] = 1; c.x[2] = 2; c.x[3] = 4;
+    assert(xcde_overflow_stash_add_cylinder(&c));
+    assert(xcde_overflow_stash_total_count() == 2);
 
     // 8. Binary encode / decode round-trip & integrity check.
     XcdeStashItem snap[8];

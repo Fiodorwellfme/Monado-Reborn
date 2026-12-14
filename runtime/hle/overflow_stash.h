@@ -43,7 +43,11 @@ bool xcde_overflow_stash_add_item(Cpu *c);      // f_70000bf350
 bool xcde_overflow_stash_add_crystal(Cpu *c);   // f_70000bf790
 bool xcde_overflow_stash_add_gem(Cpu *c);       // f_70000c0830
 bool xcde_overflow_stash_add_cylinder(Cpu *c);  // f_70000c1ef0
+bool xcde_overflow_stash_add_crafted_gem(Cpu *c); // f_70000c20b0
+bool xcde_overflow_stash_is_category_full(Cpu *c); // f_7000173c30 (enemy chest loot UI gate)
 void xcde_overflow_stash_on_destroy(Cpu *c);    // f_700009bbd0
+void xcde_overflow_stash_on_consume_ptr(Cpu *c); // f_70000bdf40
+void xcde_overflow_stash_on_consume_handle_done(Cpu *c); // f_70000be0f0 epilogue (0x70000be184)
 void xcde_overflow_stash_frame_tick(void);      // xcde_limiter_done (main guest thread frame boundary)
 
 // Save/load lifecycle hooks (called from quickstep_save.c and runtime/services/fs.c).
