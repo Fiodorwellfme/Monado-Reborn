@@ -5,7 +5,7 @@
 #
 # Run it by hand (Actions > release > Run workflow) for test packages, or push a tag v* for a DRAFT GitHub release with
 # both packages attached: review it on the Releases page and publish it yourself.
-# Manual run + a tag name in the "tag" box = a DRAFT release is created too.
+# Manual run + a tag name in the "tag" box = a DRAFT release is created too unless packages_only is selected.
 #
 # Package names carry the version being released: Monado-<version>-x86_64.AppImage (and the same AppDir as
 # Monado-<version>-Linux-x86_64.tar.zst, RecompLauncher's fallback) and
@@ -27,6 +27,10 @@ on:
         description: 'Draft release tag (e.g. v0.0.0-test). Leave empty to only build packages.'
         required: false
         type: string
+      packages_only:
+        description: 'Build versioned packages without creating a draft release'
+        type: boolean
+        default: false
   push:
     tags: ['v*']
 permissions:
@@ -89,8 +93,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Index the profile with LLVM 19
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends llvm-19
+          bash scripts/release_apt.sh llvm-19
           python3 tools/build/pgo.py check
           python3 tools/build/pgo.py index --tool llvm-profdata-19 --out build/pgo/monado.profdata
       - uses: actions/upload-artifact@v4
@@ -117,8 +120,7 @@ jobs:
           sudo gpg --dearmor -o /etc/apt/keyrings/apt.llvm.org.gpg /tmp/llvm.asc
           echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" \
             | sudo tee /etc/apt/sources.list.d/llvm-22.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-22 lld-22 ninja-build cmake pkg-config git glslang-tools \
+          bash scripts/release_apt.sh --llvm clang-22 lld-22 ninja-build cmake pkg-config git glslang-tools \
             nasm libvulkan-dev libshaderc-dev libopus-dev zlib1g-dev \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
             libxfixes-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev \
@@ -345,7 +347,8 @@ jobs:
           if-no-files-found: error
 
   draft-release:
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+    # A tag moved to a verified rebuild already has a release to update.
+    if: (startsWith(github.ref, 'refs/tags/v') && !github.event.forced) || (inputs.tag != '' && !inputs.packages_only)
     needs: [linux, windows]
     runs-on: ubuntu-24.04
     steps:
