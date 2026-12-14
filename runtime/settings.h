@@ -88,6 +88,7 @@ typedef struct {
     bool hide_hud;       // [XCDE] live runtime toggle (not saved): hide field/battle HUD for screenshots
     bool reverb;         // room reverb effect
     bool movie_audio;
+    bool battle_overworld_subtitles;
     bool show_fps;
     bool fps_overlay;     // T258: on-screen native-FPS / frame-time display
     int fps_overlay_style; // GitHub #39: FPS_OVERLAY_DETAILED (default) or FPS_OVERLAY_SIMPLE (xcde.ini fps_overlay_style)

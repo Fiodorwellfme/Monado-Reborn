@@ -11,6 +11,7 @@
 #include "../platform.h"  // [XCDE] T275: rt_logf, the timestamped diagnostics log
 #include "../input_bind.h"
 #include "../settings.h"
+#include "../services/voice_subtitles.h"
 #include "../quality_policy.h"
 #include "ini_writer.h"
 #include "utf8_path.h"  // [XCDE] T278: UTF-8 paths through the wide APIs
@@ -25,7 +26,7 @@ const char *const g_language_names[N_LANGUAGES] = {"Auto", "Japanese", "English"
                                                    "Chinese", "Korean", "Dutch", "Portuguese", "Russian",
                                                    "Chinese (Simplified)", "Chinese (Traditional)"};
 int g_upscaler_auto_choice = UPSCALE_FSR1;
-Settings g_settings = {.fps = 30, .fps_overlay = true, .upscaler_auto = true, .volume = 1.0f, .bg_fps = 15, .display_index = -1, .hotkey_menu = XCDE_KEY_F1, .menu_pad_combo = true, .hotkey_party = XCDE_KEY_F2, .hotkey_screenshot = XCDE_KEY_F12, .hotkey_hud_config = XCDE_KEY_F3, .hotkey_hud = XCDE_KEY_F4, .movie_audio = true, .res_mode = RES_MATCH, .upscaler = UPSCALE_FSR1, .upscale_quality = UQ_QUALITY, .upscale_sharpness = -1.0f, .game_blur = false, .taa_off = true, .vsync = true, .ui_lang = XCDE_UI_EN, .gpu_index = -1, .gpu_profile = GPU_PROFILE_AUTO, .gpu_gpl = GPU_GPL_AUTO, .occlusion = OCCL_AUTO, .gpu_memory_budget = true, .input_rumble = true, .grass_lod = GRASS_DEFAULT, .environment_draw_distance = 100, .run_speed = 1.0f, .climb_speed = 1.0f, .ui_scale = 100,
+Settings g_settings = {.fps = 30, .fps_overlay = true, .upscaler_auto = true, .volume = 1.0f, .bg_fps = 15, .display_index = -1, .hotkey_menu = XCDE_KEY_F1, .menu_pad_combo = true, .hotkey_party = XCDE_KEY_F2, .hotkey_screenshot = XCDE_KEY_F12, .hotkey_hud_config = XCDE_KEY_F3, .hotkey_hud = XCDE_KEY_F4, .movie_audio = true, .battle_overworld_subtitles = true, .res_mode = RES_MATCH, .upscaler = UPSCALE_FSR1, .upscale_quality = UQ_QUALITY, .upscale_sharpness = -1.0f, .game_blur = false, .taa_off = true, .vsync = true, .ui_lang = XCDE_UI_EN, .gpu_index = -1, .gpu_profile = GPU_PROFILE_AUTO, .gpu_gpl = GPU_GPL_AUTO, .occlusion = OCCL_AUTO, .gpu_memory_budget = true, .input_rumble = true, .grass_lod = GRASS_DEFAULT, .environment_draw_distance = 100, .run_speed = 1.0f, .climb_speed = 1.0f, .ui_scale = 100,
     .hdr_tonemapper = 1, .hdr_saturation_percent = 100, .hdr_gamma_percent = 120,
     .hdr_peak_nits = 1000, .hdr_ui_nits = 250, .hdr_paper_white_nits = 350,
     .cheat_damage_dealt_percent = 100, .cheat_damage_received_percent = 100, .cheat_exp_percent = 100, .cheat_ap_percent = 100,
@@ -373,6 +374,7 @@ void settings_load(void) {
         else if (!strcmp(k, "hotkey_hud_config")) g_settings.hotkey_hud_config = xcde_hotkey_parse(v, XCDE_KEY_F3, true);
         else if (!strcmp(k, "hotkey_hud")) g_settings.hotkey_hud = xcde_hotkey_parse(v, XCDE_KEY_F4, true);
         else if (!strcmp(k, "movie_audio")) g_settings.movie_audio = atoi(v) != 0;
+        else if (!strcmp(k, "battle_overworld_subtitles")) g_settings.battle_overworld_subtitles = atoi(v) != 0;
         else if (!strcmp(k, "show_fps")) g_settings.show_fps = atoi(v) != 0;
         else if (!strcmp(k, "fps")) g_settings.fps = xcde_fps_parse(v);
         else if (!strcmp(k, "fps_limiter")) g_settings.fps_limiter = xcde_fps_limiter_parse(v);
@@ -407,6 +409,7 @@ void settings_load(void) {
             || g_settings.run_speed > 1.0f || g_settings.climb_speed > 1.0f;
 #undef CHEAT_CONFIGURED
     }
+    voice_subtitles_set_enabled(g_settings.battle_overworld_subtitles);
     xcde_cheats_publish(&g_settings);  // [XCDE] before any guest event reads them
     if (g_window_w < 320) g_window_w = 320;
     if (g_window_h < 180) g_window_h = 180;
@@ -504,10 +507,10 @@ void settings_save(void) {
             xcde_quality_name(g_settings.quality_preset));
     fprintf(f, "low_memory = %d\ndynamic_min_height = %d\ndynamic_max_height = %d\neffects_off = %u\n",
             g_settings.gpu_performance, g_settings.dynamic_min_height, g_settings.dynamic_max_height, g_settings.effects_off);
-    fprintf(f, "volume = %d\naudio_channels = %s\naudio_device = %s\nmute_unfocused = %d\nbg_fps = %d\nmovie_audio = %d\nshow_fps = %d\n",
+    fprintf(f, "volume = %d\naudio_channels = %s\naudio_device = %s\nmute_unfocused = %d\nbg_fps = %d\nmovie_audio = %d\nbattle_overworld_subtitles = %d\nshow_fps = %d\n",
             (int)(g_settings.volume * 100 + 0.5f),
             audio_out_ini[audio_out_valid(g_settings.audio_channels)], g_settings.audio_device,
-            g_settings.mute_unfocused, g_settings.bg_fps, g_settings.movie_audio,
+            g_settings.mute_unfocused, g_settings.bg_fps, g_settings.movie_audio, g_settings.battle_overworld_subtitles,
             g_settings.show_fps);
     fprintf(f, "hotkey_menu = %s\nmenu_pad_combo = %d\nhotkey_party = %s\nhotkey_screenshot = %s\nhotkey_hud_config = %s\nhotkey_hud = %s\n",
             xcde_hotkey_ini(g_settings.hotkey_menu, XCDE_KEY_F1), g_settings.menu_pad_combo,

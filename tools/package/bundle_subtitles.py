@@ -9,6 +9,7 @@ def bundle_subtitles(source, destination):
     if not (source / "english-subtitles.tsv").is_file():
         raise FileNotFoundError("translations/english-subtitles.tsv is required")
     destination.mkdir(parents=True, exist_ok=True)
-    for catalog in sorted(source.glob("*-subtitles.tsv")):
+    catalogs = sorted(source.glob("*-subtitles.tsv"))
+    for catalog in [*catalogs, source / "english-voice-matches.tsv"]:
         if catalog.is_file():
             shutil.copy2(catalog, destination / catalog.name)

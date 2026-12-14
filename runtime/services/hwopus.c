@@ -17,17 +17,20 @@
 #include <SDL3/SDL_stdinc.h>
 #include <inttypes.h>
 #include <pthread.h>
+#include <stdatomic.h>
 
 typedef struct {
     uint64_t first, second;
     uint32_t media_id, duration_ms;
     char *text;
+    bool localized;
 } VoiceCaption;
 
 static VoiceCaption *voice_catalog;
-static size_t voice_count;
+static size_t voice_count, voice_capacity;
 static uint8_t voice_glyphs[65536 / 8];
 static pthread_once_t voice_load_once = PTHREAD_ONCE_INIT;
+static _Atomic bool voice_enabled = true;
 static pthread_mutex_t voice_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     const VoiceCaption *caption;
@@ -104,9 +107,33 @@ static FILE *voice_catalog_open(const char *name, const char *legacy) {
     return file;
 }
 
-static void voice_read_catalog(FILE *file) {
+static bool voice_append(VoiceCaption entry) {
+    if (voice_count == voice_capacity) {
+        size_t capacity = voice_capacity ? voice_capacity * 2 : 32;
+        VoiceCaption *entries = realloc(voice_catalog, capacity * sizeof *entries);
+        if (!entries) return false;
+        voice_catalog = entries;
+        voice_capacity = capacity;
+    }
+    voice_catalog[voice_count++] = entry;
+    return true;
+}
+
+static const VoiceCaption *voice_find_media(uint32_t media_id, size_t count) {
+    for (size_t i = 0; i < count; ++i)
+        if (voice_catalog[i].media_id == media_id) return &voice_catalog[i];
+    return NULL;
+}
+
+static void voice_record_glyphs(const char *text) {
+    for (const char *p = text; *p;) {
+        const uint32_t code = SDL_StepUTF8(&p, NULL);
+        if (code < 65536) voice_glyphs[code / 8] |= 1u << (code % 8);
+    }
+}
+
+static void voice_read_catalog(FILE *file, bool localized) {
     char line[2048];
-    size_t capacity = 0;
     while (fgets(line, sizeof line, file)) {
         size_t length = strcspn(line, "\r\n");
         if (length == sizeof line - 1) {
@@ -121,19 +148,66 @@ static void voice_read_catalog(FILE *file) {
                    &entry.first, &entry.second, &entry.media_id, &entry.duration_ms, &end) != 4 ||
             line[end] != '\t' || !line[end + 1] || !entry.duration_ms || entry.duration_ms > 60000)
             continue;
-        if (voice_count == capacity) {
-            capacity = capacity ? capacity * 2 : 32;
-            VoiceCaption *entries = realloc(voice_catalog, capacity * sizeof *entries);
-            if (!entries) break;
-            voice_catalog = entries;
-        }
+        if (!localized && voice_find_media(entry.media_id, voice_count)) continue;
+        entry.localized = localized;
         entry.text = strdup(line + end + 1);
         if (!entry.text) break;
-        for (const char *p = entry.text; *p;) {
-            const uint32_t code = SDL_StepUTF8(&p, NULL);
-            if (code < 65536) voice_glyphs[code / 8] |= 1u << (code % 8);
+        if (!voice_append(entry)) {
+            free(entry.text);
+            break;
         }
-        voice_catalog[voice_count++] = entry;
+        voice_record_glyphs(entry.text);
+    }
+    fclose(file);
+}
+
+static void voice_read_english_matches(FILE *file, size_t caption_count) {
+    char line[128];
+    while (fgets(line, sizeof line, file)) {
+        VoiceCaption entry = {0};
+        if (sscanf(line, "%" SCNx64 "\t%" SCNx64 "\t%" SCNu32 "\t%" SCNu32,
+                   &entry.first, &entry.second, &entry.media_id, &entry.duration_ms) != 4 ||
+            !entry.duration_ms || entry.duration_ms > 60000)
+            continue;
+        const VoiceCaption *caption = voice_find_media(entry.media_id, caption_count);
+        if (!caption || !voice_compare(caption, &entry)) continue;
+        entry.text = caption->text;
+        entry.localized = caption->localized;
+        if (!voice_append(entry)) break;
+    }
+    fclose(file);
+}
+
+// The dub catalog adds a reviewed text field to rows from english-voice-matches.tsv.
+static void voice_read_dub_catalog(FILE *file, size_t caption_count) {
+    char line[2048];
+    while (fgets(line, sizeof line, file)) {
+        size_t length = strcspn(line, "\r\n");
+        if (length == sizeof line - 1) {
+            int ch;
+            while ((ch = fgetc(file)) != EOF && ch != '\n') {}
+            continue;
+        }
+        line[length] = '\0';
+        VoiceCaption key = {0};
+        int end = 0;
+        if (sscanf(line, "%" SCNx64 "\t%" SCNx64 "\t%" SCNu32 "\t%" SCNu32 "%n",
+                   &key.first, &key.second, &key.media_id, &key.duration_ms, &end) != 4 ||
+            line[end] != '\t' || !line[end + 1])
+            continue;
+        for (size_t i = caption_count; i < voice_count; ++i) {
+            VoiceCaption *entry = &voice_catalog[i];
+            if (entry->localized || entry->media_id != key.media_id || voice_compare(entry, &key))
+                continue;
+            const VoiceCaption *original = voice_find_media(entry->media_id, caption_count);
+            if (entry->text != original->text) break;
+            char *text = strdup(line + end + 1);
+            if (text) {
+                entry->text = text;
+                voice_record_glyphs(text);
+            }
+            break;
+        }
     }
     fclose(file);
 }
@@ -144,15 +218,21 @@ static void voice_load(void) {
     char legacy[64];
     snprintf(legacy, sizeof legacy, "japanese-subtitles.%s.tsv", locale);
     FILE *file = voice_catalog_open(voice_catalog_name(locale), is_english ? "japanese-subtitles.tsv" : legacy);
-    if (file) voice_read_catalog(file);
-    if (!voice_count && !is_english) {
-        locale = "en-US";
-        file = voice_catalog_open(voice_catalog_name(locale), "japanese-subtitles.tsv");
-        if (file) voice_read_catalog(file);
+    if (file) voice_read_catalog(file, !is_english);
+    if (!is_english) {
+        if (!voice_count) locale = "en-US";
+        file = voice_catalog_open(voice_catalog_name("en-US"), "japanese-subtitles.tsv");
+        if (file) voice_read_catalog(file, false);
     }
     if (voice_count) {
+        const size_t caption_count = voice_count;
+        file = voice_catalog_open("english-voice-matches.tsv", NULL);
+        if (file) voice_read_english_matches(file, caption_count);
+        file = voice_catalog_open("english-dub-subtitles.tsv", NULL);
+        if (file) voice_read_dub_catalog(file, caption_count);
         qsort(voice_catalog, voice_count, sizeof *voice_catalog, voice_compare);
-        LOG("[voice-subtitles] Loaded %zu clips (%s)\n", voice_count, locale);
+        LOG("[voice-subtitles] Loaded %zu clips (%s) and %zu English voice matches\n",
+            caption_count, locale, voice_count - caption_count);
     }
 }
 
@@ -165,8 +245,18 @@ bool voice_subtitles_uses_glyph(unsigned code) {
     return voice_subtitles_available() && code < 65536 && (voice_glyphs[code / 8] & (1u << (code % 8)));
 }
 
+void voice_subtitles_set_enabled(bool enabled) {
+    pthread_mutex_lock(&voice_lock);
+    atomic_store(&voice_enabled, enabled);
+    if (!enabled) memset(voice_active, 0, sizeof voice_active);
+    pthread_mutex_unlock(&voice_lock);
+}
+
 static void voice_packet(uint64_t *previous, const uint8_t *payload, uint32_t length) {
-    if (!voice_subtitles_available()) return;
+    if (!atomic_load(&voice_enabled) || !voice_subtitles_available()) {
+        *previous = 0;
+        return;
+    }
     if (length < 32) {
         *previous = 0;
         return;
@@ -190,6 +280,10 @@ static void voice_packet(uint64_t *previous, const uint8_t *payload, uint32_t le
     uint64_t now = plat_now_ns();
     uint32_t duration = entry->duration_ms < 1200 ? 1200 : entry->duration_ms;
     pthread_mutex_lock(&voice_lock);
+    if (!atomic_load(&voice_enabled)) {
+        pthread_mutex_unlock(&voice_lock);
+        return;
+    }
     if (voice_active[0].caption != entry || voice_active[0].expires <= now) {
         // A replay during its fade refreshes the same card.
         if (voice_active[0].caption != entry) voice_active[1] = voice_active[0];

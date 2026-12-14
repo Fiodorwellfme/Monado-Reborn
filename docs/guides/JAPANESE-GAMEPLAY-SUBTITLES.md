@@ -1,9 +1,9 @@
-# Japanese gameplay subtitles
+# Battle and overworld subtitles
 
-More_Subs adds localized captions for matched Japanese gameplay voice clips.
-Party dialogue uses the game's notification text and identifies the speaker
-with a round portrait where available. English audio continues through the
-regular audio path.
+Turn on **Battle/Overworld subtitles** in the Audio menu to show captions for
+matched clips in either the English or Japanese voice track. Party dialogue uses
+the game's notification text and identifies the speaker with a round portrait
+where available.
 
 Generate the caption catalog locally using your own extracted copy of the
 game and a reviewed UTF-8 TSV with the columns `media_id`, `speaker`, and
@@ -15,10 +15,28 @@ python3 tools/media/japanese_voice.py /path/to/romfs/sound/jp.pck generated/subt
   --reviewed /path/to/reviewed-captions.tsv
 ```
 
-Release packages include the English catalog in the `translations/` folder
-beside the executable. Select Japanese voices in the game to use these
-captions. When a catalog exists for the configured game text language,
-Monado uses it. Otherwise it uses the English catalog.
+Release packages include the English text catalog and the English voice
+fingerprints in the `translations/` folder beside the executable. Monado uses
+the catalog for the configured game text language and falls back to English
+for any missing caption. The shared English catalog is the default for both
+voice tracks.
+
+A reviewed English dub catalog can be added as
+`translations/english-dub-subtitles.tsv`. Each row contains the four
+tab-separated fields from the matching row in `english-voice-matches.tsv`,
+followed by a tab and the reviewed caption. Only add rows with reviewed text.
+The override applies to English voice clips when the game uses the English
+subtitle catalog for that line, including as a fallback for a missing
+translation.
+
+Regenerate the English voice fingerprints after changing which clips the
+English catalog covers. Use the same extracted game files used for the catalog.
+
+```sh
+python3 tools/media/japanese_voice.py /path/to/romfs/sound/jp.pck generated/subtitles \
+  --english /path/to/romfs/sound/en.pck \
+  --english-matches translations/english-subtitles.tsv
+```
 
 To add a language to a release, generate its catalog with the command above
 and place it under the repository's `translations/` folder. Both release

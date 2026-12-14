@@ -44,6 +44,7 @@ void rt_logf(const char *fmt, ...) { (void)fmt; }
 bool bind_settings_load(const char *key, const char *value) { (void)key; (void)value; return false; }
 void bind_settings_save(FILE *f) { (void)f; }
 void xcde_achievements_cheats(bool any_active) { (void)any_active; }
+void voice_subtitles_set_enabled(bool enabled) { (void)enabled; }
 int main(int argc, char **argv) {
     if (argc < 2 || setenv("XCDE_INI", argv[1], 1)) return 2;
     settings_load();

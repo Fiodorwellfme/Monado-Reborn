@@ -19,10 +19,19 @@ def voice_fixture():
     struct.pack_into("<I", header, 16, 40)
     struct.pack_into("<H", header, 20, 0x3039)
     struct.pack_into("<I", header, 44, 48000)
+    struct.pack_into("<I", header, 64, 80)
     return bytes(header) + b"".join(struct.pack(">II", 32, 0) + bytes([value]) * 32 for value in (1, 2))
 
 
 class VoiceCatalogTest(unittest.TestCase):
+    def test_opus_signature_skips_padded_metadata_before_data(self):
+        clip = voice_fixture()
+        with_metadata = clip[:60] + b"JUNK" + struct.pack("<I", 3) + b"abc\0" + clip[60:]
+        self.assertEqual(
+            japanese_voice.opus_signature(io.BytesIO(with_metadata), (0, len(with_metadata))),
+            japanese_voice.opus_signature(io.BytesIO(clip), (0, len(clip))),
+        )
+
     def test_localized_catalog_uses_the_same_signatures(self):
         clip = voice_fixture()
         with tempfile.TemporaryDirectory() as root:

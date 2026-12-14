@@ -16,13 +16,14 @@ class SubtitleBundleTest(unittest.TestCase):
             source.mkdir()
             (source / "english-subtitles.tsv").write_text("English fixture", encoding="utf-8")
             (source / "french-subtitles.tsv").write_text("French fixture", encoding="utf-8")
+            (source / "english-voice-matches.tsv").write_text("Voice fingerprints", encoding="utf-8")
             (source / "draft.tsv").write_text("Unrelated fixture", encoding="utf-8")
 
             bundle_subtitles(source, destination)
 
             catalogs = destination / "translations"
             self.assertEqual(sorted(p.name for p in catalogs.iterdir()),
-                             ["english-subtitles.tsv", "french-subtitles.tsv"])
+                             ["english-subtitles.tsv", "english-voice-matches.tsv", "french-subtitles.tsv"])
             self.assertEqual((catalogs / "french-subtitles.tsv").read_text(encoding="utf-8"), "French fixture")
 
     def test_english_catalog_is_required(self):
