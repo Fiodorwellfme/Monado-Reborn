@@ -23,7 +23,7 @@ typedef struct {
     uint64_t first, second;
     uint32_t media_id, duration_ms;
     char *text;
-    bool localized;
+    bool has_dub_text;
 } VoiceCaption;
 
 static VoiceCaption *voice_catalog;
@@ -60,13 +60,13 @@ const char *voice_subtitle_standard_font(void) {
     return "font/standard.wifnt";
 }
 
-static const char *voice_catalog_name(const char *locale) {
+static const char *voice_catalog_language(const char *locale) {
     static const struct { const char *locale, *name; } catalogs[] = {
-        {"en-US", "english-subtitles.tsv"}, {"fr", "french-subtitles.tsv"},
-        {"de", "german-subtitles.tsv"}, {"es", "spanish-subtitles.tsv"},
-        {"it", "italian-subtitles.tsv"}, {"ja", "japanese-subtitles.tsv"},
-        {"ko", "korean-subtitles.tsv"}, {"zh-Hans", "simplified-chinese-subtitles.tsv"},
-        {"zh-Hant", "traditional-chinese-subtitles.tsv"},
+        {"en-US", "english"}, {"fr", "french"},
+        {"de", "german"}, {"es", "spanish"},
+        {"it", "italian"}, {"ja", "japanese"},
+        {"ko", "korean"}, {"zh-Hans", "simplified-chinese"},
+        {"zh-Hant", "traditional-chinese"},
     };
     for (unsigned i = 0; i < sizeof catalogs / sizeof *catalogs; ++i)
         if (!strcmp(locale, catalogs[i].locale)) return catalogs[i].name;
@@ -132,7 +132,7 @@ static void voice_record_glyphs(const char *text) {
     }
 }
 
-static void voice_read_catalog(FILE *file, bool localized) {
+static void voice_read_catalog(FILE *file, bool fallback) {
     char line[2048];
     while (fgets(line, sizeof line, file)) {
         size_t length = strcspn(line, "\r\n");
@@ -148,8 +148,7 @@ static void voice_read_catalog(FILE *file, bool localized) {
                    &entry.first, &entry.second, &entry.media_id, &entry.duration_ms, &end) != 4 ||
             line[end] != '\t' || !line[end + 1] || !entry.duration_ms || entry.duration_ms > 60000)
             continue;
-        if (!localized && voice_find_media(entry.media_id, voice_count)) continue;
-        entry.localized = localized;
+        if (fallback && voice_find_media(entry.media_id, voice_count)) continue;
         entry.text = strdup(line + end + 1);
         if (!entry.text) break;
         if (!voice_append(entry)) {
@@ -172,7 +171,6 @@ static void voice_read_english_matches(FILE *file, size_t caption_count) {
         const VoiceCaption *caption = voice_find_media(entry.media_id, caption_count);
         if (!caption || !voice_compare(caption, &entry)) continue;
         entry.text = caption->text;
-        entry.localized = caption->localized;
         if (!voice_append(entry)) break;
     }
     fclose(file);
@@ -197,13 +195,12 @@ static void voice_read_dub_catalog(FILE *file, size_t caption_count) {
             continue;
         for (size_t i = caption_count; i < voice_count; ++i) {
             VoiceCaption *entry = &voice_catalog[i];
-            if (entry->localized || entry->media_id != key.media_id || voice_compare(entry, &key))
+            if (entry->has_dub_text || entry->media_id != key.media_id || voice_compare(entry, &key))
                 continue;
-            const VoiceCaption *original = voice_find_media(entry->media_id, caption_count);
-            if (entry->text != original->text) break;
             char *text = strdup(line + end + 1);
             if (text) {
                 entry->text = text;
+                entry->has_dub_text = true;
                 voice_record_glyphs(text);
             }
             break;
@@ -215,19 +212,27 @@ static void voice_read_dub_catalog(FILE *file, size_t caption_count) {
 static void voice_load(void) {
     const char *locale = voice_subtitle_locale();
     const bool is_english = !strcmp(locale, "en-US");
-    char legacy[64];
+    const char *language = voice_catalog_language(locale);
+    char name[64], legacy[64];
+    snprintf(name, sizeof name, "%s-subtitles.tsv", language);
     snprintf(legacy, sizeof legacy, "japanese-subtitles.%s.tsv", locale);
-    FILE *file = voice_catalog_open(voice_catalog_name(locale), is_english ? "japanese-subtitles.tsv" : legacy);
-    if (file) voice_read_catalog(file, !is_english);
+    FILE *file = voice_catalog_open(name, is_english ? "japanese-subtitles.tsv" : legacy);
+    if (file) voice_read_catalog(file, false);
     if (!is_english) {
-        if (!voice_count) locale = "en-US";
-        file = voice_catalog_open(voice_catalog_name("en-US"), "japanese-subtitles.tsv");
-        if (file) voice_read_catalog(file, false);
+        file = voice_catalog_open("english-subtitles.tsv", "japanese-subtitles.tsv");
+        if (file) voice_read_catalog(file, true);
     }
     if (voice_count) {
         const size_t caption_count = voice_count;
         file = voice_catalog_open("english-voice-matches.tsv", NULL);
         if (file) voice_read_english_matches(file, caption_count);
+        // [XCDE] T-VOICE-LOCALES. Both dubs share media IDs. Resolve English audio independently so a
+        // translated Japanese line cannot mask the matching English performance.
+        if (!is_english) {
+            snprintf(name, sizeof name, "%s-dub-subtitles.tsv", language);
+            file = voice_catalog_open(name, NULL);
+            if (file) voice_read_dub_catalog(file, caption_count);
+        }
         file = voice_catalog_open("english-dub-subtitles.tsv", NULL);
         if (file) voice_read_dub_catalog(file, caption_count);
         qsort(voice_catalog, voice_count, sizeof *voice_catalog, voice_compare);
