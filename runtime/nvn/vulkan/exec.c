@@ -13734,6 +13734,28 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
                 vk_tex_add_storage(t, vk_cmd());
             }
     }
+    // #449: Arts draws its list before the menu blur and its header afterwards.
+    // At zero opacity the composite just samples the current target back onto
+    // itself. Keep those pixels in place instead of depending on a feedback
+    // snapshot. HDR still needs its colour conversion and layer handoff.
+    if (!g_vk.hdr_output && st.program->stages[1].code_hash == 0x6800de7120f4d600ull &&
+        st.program->stages[0].code_hash == 0x667acba11fccef3full &&
+        indexed && mode == 7 && r->x[2] == 4 && r->x[6] == 1 && pr->fi->ntex == 2 &&
+        !st.xfb_on && !(st.color_state[0] & 1) && !st.ds[0] && !st.ds[3] &&
+        st.rt.ncolor == 1 && st.rt.color[0] && st.rt.color[0]->format == 0x25 &&
+        st.rt.color[0]->width == 1280 && st.rt.color[0]->height == 720 &&
+        st.viewport[0][0] == 0 && st.viewport[0][1] == 0 &&
+        st.viewport[0][2] == 1280 && st.viewport[0][3] == 720) {
+        NvnTexture *blur = shader_texture_object(1, &pr->fi->tex[0]);
+        NvnTexture *base = shader_texture_object(1, &pr->fi->tex[1]);
+        if (base == st.rt.color[0] && blur && blur->width == 640 && blur->height == 360 &&
+            blur->format == 0x29 && menu_blur_vertex_opacity(r, &menu_blur_opacity) &&
+            menu_blur_opacity == 0.0f) {
+            if (oq_counting) oq_skipped = true;  // A fullscreen quad would have passed the samples query.
+            ui_scale_menu_feedback_frame = renderer_present_count();
+            return;
+        }
+    }
     // [XCDE] Perf: when consecutive draws in the same open pass use the exact same program and bound textures
     // (e.g. UBO/transform-only changes between material-sorted meshes), skip resolve_feedback() and the per-draw
     // texture hazard/layout scan completely.
