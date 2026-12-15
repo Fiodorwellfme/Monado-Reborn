@@ -362,7 +362,7 @@ static void ts_add_file(const char *boot_folder, const char *target_folder, cons
                             if (ra >= sla || rb >= slb) continue;
                             const char *sa = ba + ra, *sb = bb + rb;
                             if (!*sa || !memchr(sa, 0, sla - ra) || !memchr(sb, 0, slb - rb)) continue;
-                            if (!strcmp(sa, sb)) continue;
+                            if (!strcmp(sa, sb)) { ts_pairs_append(sa, strlen(sa), sb, strlen(sb)); continue; }  // identical in both languages (e.g. title strings): keep for whole-string reverse hits, or capture canonicalization substring-mangles them ("Button" -> JP for "Butt")
                             ts_map_insert(sa, strlen(sa), sb, strlen(sb));
                         }
                     }
@@ -518,7 +518,32 @@ static bool ts_is_numeric(const char *s, size_t n) {
     return true;
 }
 
+// Digit-sequence label text (ASCII or fullwidth digits): layout debug
+// placeholders and formatted numbers alike. Never substituted; replaying
+// them only risks descriptor remnants on neighbouring labels.
+static bool ts_is_digit_text(const char *s, size_t n) {
+    if (!n) return false;
+    for (size_t i = 0; i < n; ) {
+        unsigned char ch = (unsigned char)s[i];
+        if ((ch >= '0' && ch <= '9') || ch == ' ' || ch == '/' || ch == '%' || ch == '.' || ch == '-' || ch == ':') { i++; continue; }
+        if (ch == 0xEF && i + 2 < n && (unsigned char)s[i + 1] == 0xBC && (unsigned char)s[i + 2] >= 0x90 && (unsigned char)s[i + 2] <= 0x99) { i += 3; continue; }  // fullwidth digits
+        return false;
+    }
+    return true;
+}
 
+
+// Composed-label substring substitution is only meaningful for boot-language
+// text. A pure-ASCII canonical under a non-Latin boot language is a native
+// (title/host) string: substituting inside it corrupts it (JP "Option" ->
+// GB "Options" turns host "Monado Options" into "Monado Optionss").
+static bool ts_may_substitute(const char *s, size_t n) {
+    const char *bf = ts_boot_folder();
+    if (bf && strcmp(bf, "jp") && strcmp(bf, "ko") && strcmp(bf, "zh")) return true;  // Latin boot: composed labels are ASCII
+    for (size_t i = 0; i < n; i++)
+        if ((unsigned char)s[i] >= 0x80) return true;
+    return false;
+}
 
 static uint64_t ts_guest_copy(uint64_t *slot, size_t *cap, const char *s, size_t n) {
     if (n + 1 > *cap) {
@@ -539,6 +564,8 @@ static _Atomic bool ts_on;
 static _Atomic bool ts_replaying;
 
 static uint64_t ts_scratch_struct;
+static uint64_t ts_scratch_be50;
+static size_t ts_scratch_be50_cap;
 
 // Final-sink captures: every label path ends at the plain text setter
 // (f_700057c210) or the struct setter's target (f_700057baa0), keyed by the
@@ -553,10 +580,34 @@ typedef struct {
     uint64_t x6;       // bf20's extra argument
     uint64_t sink;     // replay target: 0x700057bb60 or 0x700057bf20
     bool have_args;    // true only when captured at a final-sink entry
+    // Event-script form (f_700057be50 via f_70003b36a0): (table, row) plus a
+    // copy of the caller-built param struct (its stack original dies with the
+    // setter frame, so replay re-supplies the captured bytes). Resolution
+    // substitution inside be50 produces the toggled text by itself.
+    uint64_t be50_table;
+    uint32_t be50_row;
+    uint8_t be50_param[64];
+    bool has_be50;
 } TsPartReg;
 
 static TsPartReg ts_part_reg[TS_REGISTRY];
 static unsigned ts_part_count, ts_part_next;
+
+
+static bool ts_from_swap_copy(uint64_t va) {
+    if (!va) return false;
+    if (ts_scratch_text && va >= ts_scratch_text && va < ts_scratch_text + ts_scratch_text_cap) return true;
+    pthread_mutex_lock(&ts_map_lock);
+    for (size_t i = 0; i < ts_tables_n; i++) {
+        TsTableInfo *t = &ts_tables[i];
+        if (t->guest_va && va >= t->guest_va && va < t->guest_va + t->len) {
+            pthread_mutex_unlock(&ts_map_lock);
+            return true;
+        }
+    }
+    pthread_mutex_unlock(&ts_map_lock);
+    return false;
+}
 
 static void ts_part_capture(uint64_t partobj, uint64_t vtable, const char *text, size_t tlen,
                             uint64_t x2, uint64_t x3, uint32_t x4, uint32_t x5, uint64_t x6,
@@ -576,6 +627,7 @@ static void ts_part_capture(uint64_t partobj, uint64_t vtable, const char *text,
             ts_part_next = (ts_part_next + 1) % TS_REGISTRY;
             free(slot->text);
             slot->text = NULL;
+            slot->has_be50 = false;
         }
         slot->partobj = partobj;
     }
@@ -591,7 +643,42 @@ static void ts_part_capture(uint64_t partobj, uint64_t vtable, const char *text,
             slot->x6 = x6, slot->sink = sink;
             slot->have_args = true;
         }
+        if (!(have_args && sink == 0x700057bf20ull)) slot->has_be50 = false;  // a non-bf20 set supersedes any be50 form
     }
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+// be50 entry capture (event-script lines): remember (table, row) and the
+// param struct bytes for replay through be50 itself. The verbatim text/args
+// still arrive moments later at the bf20 sink capture below.
+static void ts_part_capture_be50(uint64_t partobj, uint64_t table, uint32_t row, uint64_t param_va) {
+    uint8_t param[64];
+    for (unsigned i = 0; i < sizeof param; i++) param[i] = LD8(param_va + i);
+    pthread_mutex_lock(&ts_reg_lock);
+    TsPartReg *slot = NULL;
+    for (unsigned i = 0; i < ts_part_count; i++)
+        if (ts_part_reg[i].partobj == partobj) {
+            slot = &ts_part_reg[i];
+            break;
+        }
+    if (!slot) {
+        if (ts_part_count < TS_REGISTRY)
+            slot = &ts_part_reg[ts_part_count++];
+        else {
+            slot = &ts_part_reg[ts_part_next];
+            ts_part_next = (ts_part_next + 1) % TS_REGISTRY;
+            free(slot->text);
+            slot->text = NULL;
+            slot->have_args = false;
+            slot->sink = 0;
+        }
+        slot->partobj = partobj;
+    }
+    slot->vtable = LD64(partobj);
+    slot->be50_table = table;
+    slot->be50_row = row;
+    memcpy(slot->be50_param, param, sizeof param);
+    slot->has_be50 = true;
     pthread_mutex_unlock(&ts_reg_lock);
 }
 
@@ -1006,7 +1093,7 @@ void textswap_final_plain_enter(Cpu *c) {  // f_700057c210: (part, char*)
     const char *cap_text = text;
     size_t cap_len = tlen;
     char *canon_owned = NULL;
-    if ((on || ts_map_built()) && !ts_map_has(text, tlen)) {
+    if ((on || ts_map_built()) && !ts_map_has(text, tlen) && ts_from_swap_copy(text_va)) {
         // Already-substituted text with no boot pair must not be stored as
         // canonical (it would poison restore replay); canonicalize or drop.
         canon_owned = ts_canonicalize(text, tlen);
@@ -1025,6 +1112,15 @@ void textswap_final_plain_enter(Cpu *c) {  // f_700057c210: (part, char*)
 
 void textswap_final_struct_enter(Cpu *c) {  // f_700057be50/f_700057d000 entries: (part, char* text, len in bytes)
     if (atomic_load(&ts_replaying)) return;
+    if (c->x[30] == 0x70003b37acull && c->x[0] && c->x[1] && c->x[3] &&
+        !memcmp((const void *)(uintptr_t)c->x[1], "BDAT", 4)) {
+        // Event-script setter f_70003b36a0 calls be50(part, table, row, paramStruct):
+        // capture the resolution form so the queued replay can re-set the current
+        // autoplay line through be50 on toggle (only the next line, resolved
+        // fresh, would otherwise pick up the new language).
+        ts_part_capture_be50(c->x[0], c->x[1], (uint32_t)c->x[2] & 0xffff, c->x[3]);
+        return;
+    }
     uint64_t part = c->x[0], text_va = c->x[1];
     uint32_t len = (uint32_t)c->x[2];
     if (!part || !text_va || !len || len >= TS_MAX_TEXT) return;
@@ -1037,7 +1133,7 @@ void textswap_final_struct_enter(Cpu *c) {  // f_700057be50/f_700057d000 entries
     const char *cap_text = text;
     size_t cap_len = len;
     char *canon_owned = NULL;
-    if ((on || ts_map_built()) && !ts_map_has(text, len)) {
+    if ((on || ts_map_built()) && !ts_map_has(text, len) && ts_from_swap_copy(text_va)) {
         canon_owned = ts_canonicalize(text, len);  // as in textswap_final_plain_enter
         if (!canon_owned && on) { ts_part_invalidate(part); return; }
         if (canon_owned) {
@@ -1209,6 +1305,7 @@ static char *ts_substitute_dir(const char *text, size_t tlen, bool forward) {
         const char *needle = forward ? e->key : e->val;
         size_t nlen = forward ? e->klen : e->vlen;
         if (!needle || nlen < 4 || nlen > tlen) continue;
+        if (nlen == (forward ? e->vlen : e->klen) && !memcmp(needle, forward ? e->val : e->key, nlen)) continue;  // identical in both languages: not a substitution (would resurrect skipped replays, e.g. digit debug parts)
         const char *p = strstr(text, needle);
         if (!p) continue;
         if (nm == cap) {
@@ -1406,7 +1503,7 @@ static void ts_sink_common(Cpu *c, uint64_t sink) {
     const char *canon = text;
     char *canon_owned = NULL;
     uint32_t capx4 = (uint32_t)c->x[4];
-    if ((on || ts_map_built()) && !ts_map_has(text, tlen)) {
+    if ((on || ts_map_built()) && !ts_map_has(text, tlen) && ts_from_swap_copy(text_va)) {  // canonicalize only substituted text (pointers into swapped guest copies); natively-EN boot strings (title/host labels) stay as captured
         canon_owned = ts_canonicalize(text, tlen);
         if (!canon_owned && on) { ts_part_invalidate(part); return; }  // unknown pair while swapped: drop the stale entry so replay cannot resurrect old text on this part
         if (canon_owned) canon = canon_owned;
@@ -1474,7 +1571,7 @@ static void ts_setter_common(Cpu *c, bool struct_text) {
         }
         memcpy(text, resolved, tlen + 1);
         free(resolved);
-        if (ts_map_built() && !ts_map_has(text, tlen)) {
+        if (ts_map_built() && !ts_map_has(text, tlen) && ts_from_swap_copy(table_va)) {
             char *rv = ts_canonicalize(text, tlen);  // guest passed a swapped guest-copy table: store the boot string
             if (rv && strlen(rv) < TS_MAX_TEXT) {
                 memcpy(text, rv, strlen(rv) + 1);
@@ -1486,14 +1583,14 @@ static void ts_setter_common(Cpu *c, bool struct_text) {
         tlen = ts_read_guest_str(text_va, text, sizeof text);
         if (atomic_load(&ts_on) && ts_plausible_text(text, tlen)) {
             ts_ensure_map(ts_target_index());
-            if (!ts_map_has(text, tlen)) {  // already-substituted text: canonicalize, or drop the stale entry
+            if (!ts_map_has(text, tlen) && ts_from_swap_copy(text_va)) {  // already-substituted text: canonicalize, or drop the stale entry
                 char *rv = ts_canonicalize(text, tlen);
                 if (!rv || strlen(rv) >= TS_MAX_TEXT) { free(rv); ts_reg_invalidate(layout, group, part); return; }
                 memcpy(text, rv, strlen(rv) + 1);
                 tlen = strlen(rv);
                 free(rv);
             }
-        } else if (!atomic_load(&ts_on) && ts_plausible_text(text, tlen) && ts_map_built() && !ts_map_has(text, tlen)) {
+        } else if (!atomic_load(&ts_on) && ts_plausible_text(text, tlen) && ts_map_built() && !ts_map_has(text, tlen) && ts_from_swap_copy(text_va)) {
             char *rv = ts_canonicalize(text, tlen);  // cached target-language string reused while off: store the boot string
             if (rv && strlen(rv) < TS_MAX_TEXT) {
                 memcpy(text, rv, strlen(rv) + 1);
@@ -1573,32 +1670,137 @@ typedef struct {
     uint32_t row;
 } TsSnap;
 
-static void ts_replay(Cpu *game, bool on) {
-    pthread_mutex_lock(&ts_reg_lock);
-    unsigned n = ts_reg_count;
-    TsSnap *snap = malloc((n ? n : 1) * sizeof *snap);
-    if (!snap) {
-        pthread_mutex_unlock(&ts_reg_lock);
-        return;
+// After a controller replay the dialogue Msg part holds a fresh string
+// object (part+0x68) whose reveal accumulator (obj+0xfc) starts at zero, so
+// the per-frame tick (f_700057fa20) replays the typewriter. The tick derives
+// the visible-char count from obj+0xfc every frame (clamped to the segment),
+// so raising the accumulator (and the derived elapsed at obj+0xf8) makes the
+// swapped line appear complete instead. Validated via the object's part ptr.
+static void ts_force_reveal_part(uint64_t part) {
+    uint64_t obj = LD64(part + 0x68);
+    if (!obj || LD64(obj + 8) != part) return;
+    float big = 1.0e6f;
+    uint32_t bits;
+    memcpy(&bits, &big, sizeof bits);
+    *(uint32_t *)(uintptr_t)(obj + 0xf8) = bits;
+    *(uint32_t *)(uintptr_t)(obj + 0xfc) = bits;
+}
+
+static void ts_force_reveal_complete(Cpu *cpu, uint64_t widget) {
+    uint64_t layout = LD64(widget + 8);
+    uint32_t group = LD32(widget + 0x1c);
+    if (!layout) return;
+    uint64_t part = ts_map_lookup_part(cpu, layout, group, 0x70009bc4e5ull);  // rect_text_Msg_mc
+    if (!part) return;
+    ts_force_reveal_part(part);
+}
+
+// ---- deferred replay queue ---------------------------------------------------
+// A toggle used to replay every captured label synchronously on the guest
+// thread (~100 ms hitch: each bb60 set rebuilds its descriptor/layout). The
+// bulk stages (setter replays, pill tails, final-sink replays) are now queued
+// and pumped a few milliseconds per tick; the dialogue controller and the
+// bounded wrapper replays still run synchronously so the current line and
+// visible widgets swap instantly. Queued entries are revalidated against the
+// live registries at exec time (guest sets between chunks update the
+// registries; stale snapshots must not clobber newer text), and final-sink
+// entries already set by the setter stage are skipped.
+static TsSnap *ts_q_snap;
+static unsigned ts_q_snap_n;
+static TsPillReg *ts_q_pill;
+static unsigned ts_q_pill_n;
+static TsPartReg *ts_q_part;
+static unsigned ts_q_part_n;
+static uint64_t *ts_q_doneparts;
+static unsigned ts_q_doneparts_n, ts_q_doneparts_cap;
+static int ts_q_stage;  // 0 setters, 1 pill tails, 2 final sinks, 3 done
+static unsigned ts_q_idx;
+static bool ts_q_active, ts_q_on;
+static unsigned ts_q_replayed, ts_q_replayed_sync;
+
+static void ts_q_free_all(void) {
+    if (ts_q_snap) {
+        for (unsigned i = 0; i < ts_q_snap_n; i++) free(ts_q_snap[i].part), free(ts_q_snap[i].text);
+        free(ts_q_snap);
+        ts_q_snap = NULL, ts_q_snap_n = 0;
     }
-    for (unsigned i = 0; i < n; i++) {
-        snap[i] = (TsSnap){ts_reg[i].layout, ts_reg[i].vtable, ts_reg[i].part_va, ts_reg[i].group,
-                           ts_reg[i].part ? strdup(ts_reg[i].part) : NULL,
-                           ts_reg[i].text ? strdup(ts_reg[i].text) : NULL, ts_reg[i].text_len,
-                           ts_reg[i].from_struct, ts_reg[i].table_va, ts_reg[i].row};
+    free(ts_q_pill);
+    ts_q_pill = NULL, ts_q_pill_n = 0;
+    if (ts_q_part) {
+        for (unsigned i = 0; i < ts_q_part_n; i++) free(ts_q_part[i].text);
+        free(ts_q_part);
+        ts_q_part = NULL, ts_q_part_n = 0;
+    }
+    free(ts_q_doneparts);
+    ts_q_doneparts = NULL, ts_q_doneparts_n = ts_q_doneparts_cap = 0;
+    ts_q_active = false;
+    ts_q_stage = 0;
+    ts_q_idx = 0;
+}
+
+static bool ts_q_setter_current(TsSnap *e) {
+    pthread_mutex_lock(&ts_reg_lock);
+    bool ok = false;
+    for (unsigned i = 0; i < ts_reg_count; i++) {
+        TsReg *r = &ts_reg[i];
+        if (r->layout == e->layout && r->group == e->group && r->part && e->part && !strcmp(r->part, e->part)) {
+            ok = r->text && e->text && !strcmp(r->text, e->text) && r->from_struct == e->from_struct &&
+                 r->table_va == e->table_va && r->row == e->row;
+            break;
+        }
     }
     pthread_mutex_unlock(&ts_reg_lock);
+    return ok;
+}
 
-    Cpu cpu = *game;
-    cpu.sp = (cpu.sp - 0x400) & ~15ull;
-    if (!ts_scratch_handle) ts_scratch_handle = (uintptr_t)hle_alloc(16);
-    if (!ts_scratch_struct) ts_scratch_struct = (uintptr_t)hle_alloc(16);
-    unsigned replayed = 0;
-    atomic_store(&ts_replaying, true);
-    for (unsigned i = 0; i < n; i++) {
-        TsSnap *e = &snap[i];
-        if (!e->layout || !e->part || !e->text) continue;
-        if (!LD32(e->layout + 0x18) || LD64(e->layout) != e->vtable) continue;  // layout gone
+static bool ts_q_part_current(TsPartReg *e) {
+    pthread_mutex_lock(&ts_reg_lock);
+    bool ok = false;
+    for (unsigned i = 0; i < ts_part_count; i++) {
+        TsPartReg *r = &ts_part_reg[i];
+        if (r->partobj == e->partobj) {
+            ok = r->text && e->text && !strcmp(r->text, e->text) && r->have_args == e->have_args &&
+                 r->sink == e->sink && r->x2 == e->x2 && r->x3 == e->x3 && r->x4 == e->x4 &&
+                 r->x5 == e->x5 && r->x6 == e->x6;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&ts_reg_lock);
+    return ok;
+}
+
+static bool ts_q_part_done(uint64_t partobj) {
+    for (unsigned i = 0; i < ts_q_doneparts_n; i++)
+        if (ts_q_doneparts[i] == partobj) return true;
+    return false;
+}
+
+// Record a part as repainted by the setter stage. Called right after a
+// successful setter replay, while its layout is provably alive (resolving
+// stale snapshot layouts later, at part-stage time, can fault on dead
+// layouts and would also mark skipped entries as done).
+static void ts_q_note_set(Cpu *cpu, TsSnap *e) {
+    if (!e->layout || !e->part) return;
+    uint64_t part_va = e->part_va;
+    char check[TS_MAX_PART];
+    if (!part_va || ts_read_guest_str(part_va, check, sizeof check) != strlen(e->part) ||
+        strcmp(check, e->part))
+        part_va = ts_guest_copy(&ts_scratch_part, &ts_scratch_part_cap, e->part, strlen(e->part));
+    uint64_t partobj = ts_map_lookup_part(cpu, e->layout, e->group, part_va);
+    if (!partobj) return;
+    if (ts_q_doneparts_n == ts_q_doneparts_cap) {
+        unsigned ncap = ts_q_doneparts_cap ? ts_q_doneparts_cap * 2 : 16;
+        uint64_t *np = realloc(ts_q_doneparts, ncap * sizeof *np);
+        if (!np) return;
+        ts_q_doneparts = np, ts_q_doneparts_cap = ncap;
+    }
+    ts_q_doneparts[ts_q_doneparts_n++] = partobj;
+}
+
+static bool ts_exec_setter(Cpu *cpu, TsSnap *e, bool on) {
+        if (!e->layout || !e->part || !e->text) return false;
+        if (!LD32(e->layout + 0x18) || LD64(e->layout) != e->vtable) return false;  // layout gone
+        if (ts_is_digit_text(e->text, e->text_len)) return false;  // digit debug/formatted text: never replay (descriptor remnant risk)
         if (e->from_struct && e->table_va &&
             !memcmp((const void *)(uintptr_t)e->table_va, "BDAT", 4)) {
             // Struct-setter labels carry their style in the BDAT row (applied
@@ -1614,21 +1816,20 @@ static void ts_replay(Cpu *game, bool on) {
             ST32(ts_scratch_handle + 8, e->group);
             ST64(ts_scratch_struct, e->table_va);
             ST32(ts_scratch_struct + 8, e->row);
-            cpu.x[0] = ts_scratch_handle;
-            cpu.x[1] = part_va;
-            cpu.x[2] = ts_scratch_struct;
-            guest_call(&cpu, TS_SETTER2);
-            replayed++;
-            continue;
+            cpu->x[0] = ts_scratch_handle;
+            cpu->x[1] = part_va;
+            cpu->x[2] = ts_scratch_struct;
+            guest_call(cpu, TS_SETTER2);
+            return true;
         }
-        if (!on && ts_is_numeric(e->text, e->text_len) && !ts_map_has(e->text, e->text_len)) continue;  // formatted number: never substituted, replay only risks scratch over-reads
+        if (!on && ts_is_numeric(e->text, e->text_len) && !ts_map_has(e->text, e->text_len)) return false;  // formatted number: never substituted, replay only risks scratch over-reads
         char *owned = NULL;
         const char *txt = e->text;
         uint32_t tlen = e->text_len;
         if (on) {
             owned = ts_translate_copy(e->text, e->text_len, &tlen);
-            if (!owned) owned = ts_substitute_dir(e->text, e->text_len, true);  // composed label: swap its parts
-            if (!owned) continue;  // no pair: the label stays in the boot language
+            if (!owned) owned = ts_may_substitute(e->text, e->text_len) ? ts_substitute_dir(e->text, e->text_len, true) : NULL;  // composed label: swap its parts
+            if (!owned) return false;  // no pair: the label stays in the boot language
             tlen = (uint32_t)strlen(owned);
             txt = owned;
         }
@@ -1641,38 +1842,44 @@ static void ts_replay(Cpu *game, bool on) {
             part_va = ts_guest_copy(&ts_scratch_part, &ts_scratch_part_cap, e->part, strlen(e->part));
         ST64(ts_scratch_handle, e->layout);
         ST32(ts_scratch_handle + 8, e->group);
-        cpu.x[0] = ts_scratch_handle;
-        cpu.x[1] = part_va;
-        cpu.x[2] = text_va;
-        guest_call(&cpu, TS_SETTER);
-        replayed++;
-    }
-    {  // final-sink labels with bb60 style args (dialogue via f_700057c2a0,
-       // menus): replay through bb60 exactly as the guest set them.
-        pthread_mutex_lock(&ts_reg_lock);
-        unsigned pn = ts_part_count;
-        TsPartReg *psnap = malloc((pn ? pn : 1) * sizeof *psnap);
-        if (psnap) {
-            for (unsigned i = 0; i < pn; i++) {
-                psnap[i] = ts_part_reg[i];
-                psnap[i].text = ts_part_reg[i].text ? strdup(ts_part_reg[i].text) : NULL;
-            }
-        }
-        pthread_mutex_unlock(&ts_reg_lock);
-        if (psnap) {
-            for (unsigned i = 0; i < pn; i++) {
-                TsPartReg *e = &psnap[i];
-                if (!e->text || !e->have_args) continue;
-                if (LD64(e->partobj) != e->vtable) continue;  // part gone or reused
+        cpu->x[0] = ts_scratch_handle;
+        cpu->x[1] = part_va;
+        cpu->x[2] = text_va;
+        guest_call(cpu, TS_SETTER);
+        return true;
+    return false;
+}
+
+static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
+                if (!e->text || !e->have_args) return false;
+                if (LD64(e->partobj) != e->vtable) return false;  // part gone or reused
+                if (ts_is_digit_text(e->text, e->text_len)) return false;  // digit debug/formatted text: never replay (descriptor remnant risk)
+                if (e->sink == 0x700057bf20ull) {
+                    // Dialogue sink: controller-owned lines replay synchronously
+                    // through the controller (no be50 form). Event-script lines
+                    // (be50 form) re-set through be50 itself: resolution
+                    // substitution yields the toggled text in both directions.
+                    if (!e->has_be50 || !e->be50_table ||
+                        memcmp((const void *)(uintptr_t)e->be50_table, "BDAT", 4)) return false;
+                    uint64_t param_va = ts_guest_copy(&ts_scratch_be50, &ts_scratch_be50_cap,
+                                                      (const char *)e->be50_param, sizeof e->be50_param - 1);
+                    cpu->x[0] = e->partobj;
+                    cpu->x[1] = e->be50_table;
+                    cpu->x[2] = e->be50_row;
+                    cpu->x[3] = param_va;
+                    guest_call(cpu, 0x700057be50ull);
+                    ts_force_reveal_part(e->partobj);  // the re-set restarts the typewriter; show the line complete
+                    return true;
+                }
                 if (!on && !ts_map_has(e->text, e->text_len)) {
                     char *rv = ts_rev_lookup(e->text);
                     if (!rv) {
                         // Composed canonical text (e.g. art name + description) is in neither
                         // whole-string map: when it contains boot-language parts it was
                         // canonicalized at capture and must replay as-is on restore.
-                        if (ts_is_numeric(e->text, e->text_len)) continue;  // formatted number: never substituted (shop digit garbage guard)
+                        if (ts_is_numeric(e->text, e->text_len)) return false;  // formatted number: never substituted (shop digit garbage guard)
                         char *sub = ts_substitute_dir(e->text, e->text_len, true);
-                        if (!sub) continue;  // no pair in either cache: never substituted
+                        if (!sub) return false;  // no pair in either cache: never substituted
                         free(sub);
                     } else free(rv);
                 }
@@ -1681,128 +1888,57 @@ static void ts_replay(Cpu *game, bool on) {
                 uint32_t tlen = e->text_len;
                 if (on) {
                     owned = ts_translate_copy(e->text, e->text_len, &tlen);
-                    if (!owned) owned = ts_substitute_dir(e->text, e->text_len, true);  // composed label: swap its parts
-                    if (!owned) continue;  // no pair: stays in the boot language
+                    if (!owned) owned = ts_may_substitute(e->text, e->text_len) ? ts_substitute_dir(e->text, e->text_len, true) : NULL;  // composed label: swap its parts
+                    if (!owned) return false;  // no pair: stays in the boot language
                     tlen = (uint32_t)strlen(owned);
                     txt = owned;
                 }
                 uint64_t text_va = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, txt, tlen);
                 free(owned);
-                if (e->sink == 0x700057bf20ull) continue;  // dialogue: controller replay below
-                cpu.x[0] = e->partobj;
-                cpu.x[1] = text_va;
-                cpu.x[2] = e->x2;
-                cpu.x[3] = e->x3;
-                cpu.x[4] = e->x4;  // captured verbatim: for direct bb60 labels x4 is a style parameter, not a text length (adjusting it by the length delta produced oversized fonts)
-                cpu.x[5] = e->x5;
-                cpu.x[6] = e->x6;
-                guest_call(&cpu, 0x700057bb60ull);
-                replayed++;
-            }
-            for (unsigned i = 0; i < pn; i++) free(psnap[i].text);
-            free(psnap);
-        }
-    }
-    {  // NPC name tabs: replay through the name wrapper (set + measure + tab scale)
-        pthread_mutex_lock(&ts_reg_lock);
-        unsigned nn = ts_name_count;
-        TsNameReg *nsnap = malloc((nn ? nn : 1) * sizeof *nsnap);
-        if (nsnap) {
-            for (unsigned i = 0; i < nn; i++) {
-                nsnap[i] = ts_name_reg[i];
-                nsnap[i].text = ts_name_reg[i].text ? strdup(ts_name_reg[i].text) : NULL;
-            }
-        }
-        pthread_mutex_unlock(&ts_reg_lock);
-        if (nsnap) {
-            for (unsigned i = 0; i < nn; i++) {
-                TsNameReg *e = &nsnap[i];
-                if (LD64(e->widget) != e->vtable) continue;
-                if (LD64(e->widget + 8) != e->layout) continue;  // window layout gone or widget reused
-                char *owned = NULL;
-                uint64_t text_va = 0;
-                if (e->text) {
-                    uint32_t tlen = (uint32_t)strlen(e->text);
-                    const char *txt = e->text;
-                    if (on) {
-                        owned = ts_translate_copy(e->text, tlen, &tlen);
-                        if (!owned) owned = ts_substitute_dir(e->text, strlen(e->text), true);
-                        if (!owned) continue;  // no pair: the name stays in the boot language
-                        tlen = (uint32_t)strlen(owned);
-                        txt = owned;
-                    }
-                    text_va = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, txt, tlen);
-                }
-                cpu.x[0] = e->widget;
-                cpu.x[1] = text_va;  // 0 = guest default name
-                guest_call(&cpu, 0x7000295370ull);
-                free(owned);
-                replayed++;
-            }
-            for (unsigned i = 0; i < nn; i++) free(nsnap[i].text);
-            free(nsnap);
-        }
-    }
-    {  // battle art name+description: replay through its wrapper (set + measure + center)
-        pthread_mutex_lock(&ts_reg_lock);
-        unsigned an = ts_art_count;
-        TsArtReg *asnap = malloc((an ? an : 1) * sizeof *asnap);
-        if (asnap) memcpy(asnap, ts_art_reg, an * sizeof *asnap);
-        pthread_mutex_unlock(&ts_reg_lock);
-        if (asnap) {
-            for (unsigned i = 0; i < an; i++) {
-                TsArtReg *e = &asnap[i];
-                if (LD64(e->obj) != e->vtable) continue;
-                if (LD64(e->obj + 0x18) != e->part1 || LD64(e->obj + 0x20) != e->part2) continue;  // object reused for another purpose since capture
-                ST16(e->obj + 0xf6c, 0xFFFFu);  // shown-art guard: force the wrapper to re-set
-                cpu.x[0] = e->obj;
-                cpu.x[1] = e->art_id;
-                guest_call(&cpu, 0x70001e7ed0ull);
-                replayed++;
-            }
-            free(asnap);
-        }
-    }
-    {  // shop compare pill: replay through its wrapper (set + measure + pill scale)
-        pthread_mutex_lock(&ts_reg_lock);
-        unsigned pn2 = ts_pill_count;
-        TsPillReg *psnap2 = malloc((pn2 ? pn2 : 1) * sizeof *psnap2);
-        if (psnap2) memcpy(psnap2, ts_pill_reg, pn2 * sizeof *psnap2);
-        pthread_mutex_unlock(&ts_reg_lock);
-        if (psnap2) {
-            for (unsigned i = 0; i < pn2; i++) {
-                TsPillReg *e = &psnap2[i];
-                if (LD64(e->obj) != e->vtable) continue;
-                if (LD64(e->obj + 0x60) != e->handle[0] || LD64(e->obj + 0x68) != e->handle[1]) continue;  // handle copy changed: widget reinitialized/reused
-                Cpu tmp = cpu;
+                cpu->x[0] = e->partobj;
+                cpu->x[1] = text_va;
+                cpu->x[2] = e->x2;
+                cpu->x[3] = e->x3;
+                cpu->x[4] = e->x4;  // captured verbatim: for direct bb60 labels x4 is a style parameter, not a text length (adjusting it by the length delta produced oversized fonts)
+                cpu->x[5] = e->x5;
+                cpu->x[6] = e->x6;
+                guest_call(cpu, 0x700057bb60ull);
+                return true;
+    return false;
+}
+
+static bool ts_exec_pill(Cpu *cpu, TsPillReg *e) {
+                if (LD64(e->obj) != e->vtable) return false;
+                if (LD64(e->obj + 0x60) != e->handle[0] || LD64(e->obj + 0x68) != e->handle[1]) return false;  // handle copy changed: widget reinitialized/reused
+                Cpu tmp = *cpu;
                 tmp.x[0] = e->handle[0];
                 tmp.x[1] = (uint32_t)e->handle[1];  // group is the low word of the handle's second qword
                 tmp.x[2] = 0x70009b5406ull;
                 guest_call(&tmp, 0x700057a830ull);
-                if (tmp.x[0] != e->part) continue;  // widget reused since capture
+                if (tmp.x[0] != e->part) return false;  // widget reused since capture
                 uint64_t handle_va = ts_guest_copy(&ts_scratch_pill, &ts_scratch_pill_cap, (const char *)e->handle, 16);
                 // Tail of f_700020c620 only (measure + pill scale/position): the full wrapper is a
                 // constructor whose init/hide steps must not re-run on an already-open pill.
-                tmp = cpu;
+                tmp = *cpu;
                 tmp.x[0] = 0x210ull;
                 guest_call(&tmp, 0x70001b2d40ull);
                 uint64_t anim_id = tmp.x[0];
-                tmp = cpu;
+                tmp = *cpu;
                 tmp.x[0] = handle_va;
                 tmp.x[1] = 0x70009b5419ull;
                 tmp.x[2] = anim_id;
                 guest_call(&tmp, 0x70001b4f00ull);
-                tmp = cpu;
+                tmp = *cpu;
                 tmp.x[0] = e->part;
                 guest_call(&tmp, 0x7000579890ull);
-                if (!tmp.x[0]) continue;
-                tmp = cpu;
+                if (!tmp.x[0]) return false;
+                tmp = *cpu;
                 tmp.x[0] = handle_va;
                 tmp.x[1] = 0x70009b542dull;
                 guest_call(&tmp, 0x70001b4330ull);
                 guest_call(&tmp, 0x70005798c0ull);  // x0 still holds the 1b4330 result
                 uint64_t rect = tmp.x[0];
-                tmp = cpu;
+                tmp = *cpu;
                 tmp.x[0] = e->part;
                 guest_call(&tmp, 0x700057d120ull);
                 uint32_t mbits = (uint32_t)tmp.v[0];
@@ -1814,13 +1950,13 @@ static void ts_replay(Cpu *game, bool on) {
                 memcpy(&g2, &g2bits, sizeof g2);
                 float v8 = meas + g1;
                 float scale = g2 != 0.f ? (v8 + g2) / g2 : 1.f;
-                tmp = cpu;
+                tmp = *cpu;
                 tmp.x[0] = rect;
                 memcpy(&tmp.v[0], &scale, sizeof scale);
                 float one = 1.f;
                 memcpy(&tmp.v[1], &one, sizeof one);
                 guest_call(&tmp, 0x7000579aa0ull);
-                tmp = cpu;
+                tmp = *cpu;
                 tmp.x[0] = e->handle[0];
                 tmp.x[1] = 0x70009b543bull;
                 guest_call(&tmp, 0x700057aeb0ull);
@@ -1829,91 +1965,112 @@ static void ts_replay(Cpu *game, bool on) {
                 if (pos_obj) {
                     static const char zeros[32] = {0};
                     uint64_t sess = ts_guest_copy(&ts_scratch_pill_sess, &ts_scratch_pill_sess_cap, zeros, sizeof zeros);
-                    tmp = cpu;
+                    tmp = *cpu;
                     tmp.x[0] = sess;
                     tmp.x[1] = pos_obj;
                     guest_call(&tmp, 0x7000749ec0ull);
-                    tmp = cpu;
+                    tmp = *cpu;
                     tmp.x[0] = sess;
                     memcpy(&tmp.v[0], &neg_v8, sizeof neg_v8);
                     tmp.v[1] = 0;
                     guest_call(&tmp, 0x7000749ed0ull);
                 } else {
-                    tmp = cpu;
+                    tmp = *cpu;
                     tmp.x[0] = handle_va;
                     memcpy(&tmp.v[0], &neg_v8, sizeof neg_v8);
                     tmp.v[1] = 0;
                     guest_call(&tmp, 0x70001b5100ull);
                 }
-                replayed++;
+                return true;
+    return false;
+}
+
+static void ts_replay_pump(Cpu *game) {
+    if (!ts_q_active) return;
+    Cpu cpu = *game;
+    cpu.sp = (cpu.sp - 0x400) & ~15ull;
+    if (!ts_scratch_handle) ts_scratch_handle = (uintptr_t)hle_alloc(16);
+    if (!ts_scratch_struct) ts_scratch_struct = (uintptr_t)hle_alloc(16);
+    uint64_t deadline = plat_now_ns() / 1000000ull + 5;  // ~5 ms of replay per tick
+    unsigned done_now = 0;
+    atomic_store(&ts_replaying, true);
+    for (;;) {
+        if (ts_q_stage == 0) {
+            while (ts_q_idx < ts_q_snap_n) {
+                if (done_now && plat_now_ns() / 1000000ull >= deadline) { atomic_store(&ts_replaying, false); return; }
+                TsSnap *se = &ts_q_snap[ts_q_idx];
+                if (ts_q_setter_current(se) && ts_exec_setter(&cpu, se, ts_q_on)) {
+                    ts_q_replayed++;
+                    ts_q_note_set(&cpu, se);
+                }
+                ts_q_idx++;
+                done_now++;
             }
-            free(psnap2);
+            ts_q_stage = 1;
+            ts_q_idx = 0;
+            continue;
+        }
+        if (ts_q_stage == 1) {
+            while (ts_q_idx < ts_q_pill_n) {
+                if (done_now && plat_now_ns() / 1000000ull >= deadline) { atomic_store(&ts_replaying, false); return; }
+                if (ts_exec_pill(&cpu, &ts_q_pill[ts_q_idx])) ts_q_replayed++;
+                ts_q_idx++;
+                done_now++;
+            }
+            ts_q_stage = 2;
+            ts_q_idx = 0;
+            continue;
+        }
+        if (ts_q_stage == 2) {
+            while (ts_q_idx < ts_q_part_n) {
+                if (done_now && plat_now_ns() / 1000000ull >= deadline) { atomic_store(&ts_replaying, false); return; }
+                TsPartReg *e = &ts_q_part[ts_q_idx];
+                if (!ts_q_part_done(e->partobj) && ts_q_part_current(e) && ts_exec_part(&cpu, e, ts_q_on))
+                    ts_q_replayed++;
+                ts_q_idx++;
+                done_now++;
+            }
+            ts_q_stage = 3;
+            continue;
+        }
+        break;
+    }
+    unsigned total = ts_q_replayed_sync + ts_q_replayed;
+    bool on = ts_q_on;
+    ts_q_free_all();
+    atomic_store(&ts_replaying, false);
+    LOG("[textswap] replayed %u labels (%s)\n", total, on ? "swapped" : "restored");
+}
+
+static void *ts_map_thread(void *arg) {
+    (void)arg;
+    ts_ensure_map(ts_target_index());  // pre-build the pair map off the guest thread
+    return NULL;
+}
+
+static void ts_replay(Cpu *game, bool on) {
+    ts_q_free_all();  // a fresh toggle supersedes any in-flight spread
+    // Deferred stage 0 snapshot: setter-registry labels (pumped per tick).
+    pthread_mutex_lock(&ts_reg_lock);
+    ts_q_snap_n = ts_reg_count;
+    ts_q_snap = malloc((ts_q_snap_n ? ts_q_snap_n : 1) * sizeof *ts_q_snap);
+    if (ts_q_snap) {
+        for (unsigned i = 0; i < ts_q_snap_n; i++) {
+            ts_q_snap[i] = (TsSnap){ts_reg[i].layout, ts_reg[i].vtable, ts_reg[i].part_va, ts_reg[i].group,
+                               ts_reg[i].part ? strdup(ts_reg[i].part) : NULL,
+                               ts_reg[i].text ? strdup(ts_reg[i].text) : NULL, ts_reg[i].text_len,
+                               ts_reg[i].from_struct, ts_reg[i].table_va, ts_reg[i].row};
         }
     }
-    {  // map labels: replay through the label wrapper (set + measure + bubble scale/pos)
-        pthread_mutex_lock(&ts_reg_lock);
-        unsigned mn = ts_maplabel_count;
-        TsMapLabelReg *msnap = malloc((mn ? mn : 1) * sizeof *msnap);
-        if (msnap) memcpy(msnap, ts_maplabel_reg, mn * sizeof *msnap);
-        pthread_mutex_unlock(&ts_reg_lock);
-        if (msnap) {
-            for (unsigned i = 0; i < mn; i++) {
-                TsMapLabelReg *e = &msnap[i];
-                uint32_t group = (uint32_t)e->widget_handle[1];
-                if (ts_map_lookup_part(&cpu, e->widget_handle[0], group, 0x70009b1fb7ull) != e->part1) continue;
-                if (ts_map_lookup_part(&cpu, e->widget_handle[0], group, 0x70009b1fccull) != e->part2) continue;
-                uint64_t wh_va = ts_guest_copy(&ts_scratch_map, &ts_scratch_map_cap, (const char *)e->widget_handle, 16);
-                uint64_t th_va = ts_guest_copy(&ts_scratch_pill, &ts_scratch_pill_cap, (const char *)e->text_handle, 16);
-                cpu.x[0] = wh_va;
-                cpu.x[1] = th_va;
-                guest_call(&cpu, 0x70001dc720ull);
-                replayed++;
-            }
-            free(msnap);
-        }
-    }
-    {  // map tooltip/list: replay through its wrapper (sets + show anims)
-        pthread_mutex_lock(&ts_reg_lock);
-        unsigned tn = ts_maptool_count;
-        TsMapToolReg *tsnap = malloc((tn ? tn : 1) * sizeof *tsnap);
-        if (tsnap) memcpy(tsnap, ts_maptool_reg, tn * sizeof *tsnap);
-        pthread_mutex_unlock(&ts_reg_lock);
-        if (tsnap) {
-            for (unsigned i = 0; i < tn; i++) {
-                TsMapToolReg *e = &tsnap[i];
-                if (LD64(e->obj) != e->vtable) continue;
-                if (LD64(e->obj + 8) != e->inner) continue;
-                uint64_t h_va = ts_guest_copy(&ts_scratch_map, &ts_scratch_map_cap, (const char *)e->handle, 24);
-                cpu.x[0] = e->obj;
-                cpu.x[1] = h_va;
-                cpu.x[2] = e->index;
-                guest_call(&cpu, 0x70001de230ull);
-                replayed++;
-            }
-            free(tsnap);
-        }
-    }
-    {  // help bars: replay their layout routine (set + measure + cursor position)
-        pthread_mutex_lock(&ts_reg_lock);
-        unsigned hn = ts_help_count;
-        TsHelpReg *hsnap = malloc((hn ? hn : 1) * sizeof *hsnap);
-        if (hsnap) memcpy(hsnap, ts_help_reg, hn * sizeof *hsnap);
-        pthread_mutex_unlock(&ts_reg_lock);
-        if (hsnap) {
-            for (unsigned i = 0; i < hn; i++) {
-                TsHelpReg *e = &hsnap[i];
-                if (LD64(e->obj) != e->vtable) continue;
-                if (LD64(e->obj + 0x78) != e->first_item) continue;
-                if (LD8(e->obj + 0x89) != e->count) continue;
-                if (LD16(e->obj + 0x1b0) != e->key16) continue;
-                if (LD8(e->obj + 0x1b2) != e->key8) continue;
-                cpu.x[0] = e->obj;
-                guest_call(&cpu, 0x70002660e0ull);
-                replayed++;
-            }
-            free(hsnap);
-        }
-    }
+    pthread_mutex_unlock(&ts_reg_lock);
+    if (!ts_q_snap) ts_q_snap_n = 0;
+
+    Cpu cpu = *game;
+    cpu.sp = (cpu.sp - 0x400) & ~15ull;
+    if (!ts_scratch_handle) ts_scratch_handle = (uintptr_t)hle_alloc(16);
+    if (!ts_scratch_struct) ts_scratch_struct = (uintptr_t)hle_alloc(16);
+    unsigned replayed = 0;
+    atomic_store(&ts_replaying, true);
     {  // dialogue: replay through the controller (set + measure + resize)
         pthread_mutex_lock(&ts_reg_lock);
         unsigned wn = ts_ctrl_count;
@@ -1937,6 +2094,7 @@ static void ts_replay(Cpu *game, bool on) {
                     cpu.x[2] = e->row;
                     cpu.x[3] = e->seg;
                     guest_call(&cpu, 0x7000295740ull);
+                    ts_force_reveal_complete(&cpu, e->widget);
                     replayed++;
                     continue;
                 }
@@ -1959,16 +2117,173 @@ static void ts_replay(Cpu *game, bool on) {
                 cpu.x[2] = len16;
                 cpu.x[3] = e->seg;
                 guest_call(&cpu, 0x7000295740ull);
+                ts_force_reveal_complete(&cpu, e->widget);
                 replayed++;
             }
             for (unsigned i = 0; i < wn; i++) free(wsnap[i].text);
             free(wsnap);
         }
     }
+
+    {  // NPC name tabs: replay through the name wrapper (set + measure + tab scale)
+        pthread_mutex_lock(&ts_reg_lock);
+        unsigned nn = ts_name_count;
+        TsNameReg *nsnap = malloc((nn ? nn : 1) * sizeof *nsnap);
+        if (nsnap) {
+            for (unsigned i = 0; i < nn; i++) {
+                nsnap[i] = ts_name_reg[i];
+                nsnap[i].text = ts_name_reg[i].text ? strdup(ts_name_reg[i].text) : NULL;
+            }
+        }
+        pthread_mutex_unlock(&ts_reg_lock);
+        if (nsnap) {
+            for (unsigned i = 0; i < nn; i++) {
+                TsNameReg *e = &nsnap[i];
+                if (LD64(e->widget) != e->vtable) continue;
+                if (LD64(e->widget + 8) != e->layout) continue;  // window layout gone or widget reused
+                char *owned = NULL;
+                uint64_t text_va = 0;
+                if (e->text) {
+                    uint32_t tlen = (uint32_t)strlen(e->text);
+                    const char *txt = e->text;
+                    if (on) {
+                        owned = ts_translate_copy(e->text, tlen, &tlen);
+                        if (!owned) owned = ts_may_substitute(e->text, strlen(e->text)) ? ts_substitute_dir(e->text, strlen(e->text), true) : NULL;
+                        if (!owned) continue;  // no pair: the name stays in the boot language
+                        tlen = (uint32_t)strlen(owned);
+                        txt = owned;
+                    }
+                    text_va = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, txt, tlen);
+                }
+                cpu.x[0] = e->widget;
+                cpu.x[1] = text_va;  // 0 = guest default name
+                guest_call(&cpu, 0x7000295370ull);
+                free(owned);
+                replayed++;
+            }
+            for (unsigned i = 0; i < nn; i++) free(nsnap[i].text);
+            free(nsnap);
+        }
+    }
+
+    {  // battle art name+description: replay through its wrapper (set + measure + center)
+        pthread_mutex_lock(&ts_reg_lock);
+        unsigned an = ts_art_count;
+        TsArtReg *asnap = malloc((an ? an : 1) * sizeof *asnap);
+        if (asnap) memcpy(asnap, ts_art_reg, an * sizeof *asnap);
+        pthread_mutex_unlock(&ts_reg_lock);
+        if (asnap) {
+            for (unsigned i = 0; i < an; i++) {
+                TsArtReg *e = &asnap[i];
+                if (LD64(e->obj) != e->vtable) continue;
+                if (LD64(e->obj + 0x18) != e->part1 || LD64(e->obj + 0x20) != e->part2) continue;  // object reused for another purpose since capture
+                ST16(e->obj + 0xf6c, 0xFFFFu);  // shown-art guard: force the wrapper to re-set
+                cpu.x[0] = e->obj;
+                cpu.x[1] = e->art_id;
+                guest_call(&cpu, 0x70001e7ed0ull);
+                replayed++;
+            }
+            free(asnap);
+        }
+    }
+
+    {  // map labels: replay through the label wrapper (set + measure + bubble scale/pos)
+        pthread_mutex_lock(&ts_reg_lock);
+        unsigned mn = ts_maplabel_count;
+        TsMapLabelReg *msnap = malloc((mn ? mn : 1) * sizeof *msnap);
+        if (msnap) memcpy(msnap, ts_maplabel_reg, mn * sizeof *msnap);
+        pthread_mutex_unlock(&ts_reg_lock);
+        if (msnap) {
+            for (unsigned i = 0; i < mn; i++) {
+                TsMapLabelReg *e = &msnap[i];
+                uint32_t group = (uint32_t)e->widget_handle[1];
+                if (ts_map_lookup_part(&cpu, e->widget_handle[0], group, 0x70009b1fb7ull) != e->part1) continue;
+                if (ts_map_lookup_part(&cpu, e->widget_handle[0], group, 0x70009b1fccull) != e->part2) continue;
+                uint64_t wh_va = ts_guest_copy(&ts_scratch_map, &ts_scratch_map_cap, (const char *)e->widget_handle, 16);
+                uint64_t th_va = ts_guest_copy(&ts_scratch_pill, &ts_scratch_pill_cap, (const char *)e->text_handle, 16);
+                cpu.x[0] = wh_va;
+                cpu.x[1] = th_va;
+                guest_call(&cpu, 0x70001dc720ull);
+                replayed++;
+            }
+            free(msnap);
+        }
+    }
+
+    {  // map tooltip/list: replay through its wrapper (sets + show anims)
+        pthread_mutex_lock(&ts_reg_lock);
+        unsigned tn = ts_maptool_count;
+        TsMapToolReg *tsnap = malloc((tn ? tn : 1) * sizeof *tsnap);
+        if (tsnap) memcpy(tsnap, ts_maptool_reg, tn * sizeof *tsnap);
+        pthread_mutex_unlock(&ts_reg_lock);
+        if (tsnap) {
+            for (unsigned i = 0; i < tn; i++) {
+                TsMapToolReg *e = &tsnap[i];
+                if (LD64(e->obj) != e->vtable) continue;
+                if (LD64(e->obj + 8) != e->inner) continue;
+                uint64_t h_va = ts_guest_copy(&ts_scratch_map, &ts_scratch_map_cap, (const char *)e->handle, 24);
+                cpu.x[0] = e->obj;
+                cpu.x[1] = h_va;
+                cpu.x[2] = e->index;
+                guest_call(&cpu, 0x70001de230ull);
+                replayed++;
+            }
+            free(tsnap);
+        }
+    }
+
+    {  // help bars: replay their layout routine (set + measure + cursor position)
+        pthread_mutex_lock(&ts_reg_lock);
+        unsigned hn = ts_help_count;
+        TsHelpReg *hsnap = malloc((hn ? hn : 1) * sizeof *hsnap);
+        if (hsnap) memcpy(hsnap, ts_help_reg, hn * sizeof *hsnap);
+        pthread_mutex_unlock(&ts_reg_lock);
+        if (hsnap) {
+            for (unsigned i = 0; i < hn; i++) {
+                TsHelpReg *e = &hsnap[i];
+                if (LD64(e->obj) != e->vtable) continue;
+                if (LD64(e->obj + 0x78) != e->first_item) continue;
+                if (LD8(e->obj + 0x89) != e->count) continue;
+                if (LD16(e->obj + 0x1b0) != e->key16) continue;
+                if (LD8(e->obj + 0x1b2) != e->key8) continue;
+                cpu.x[0] = e->obj;
+                guest_call(&cpu, 0x70002660e0ull);
+                replayed++;
+            }
+            free(hsnap);
+        }
+    }
+    // Deferred stage 1 snapshot: shop compare pill tails.
+    pthread_mutex_lock(&ts_reg_lock);
+    ts_q_pill_n = ts_pill_count;
+    ts_q_pill = malloc((ts_q_pill_n ? ts_q_pill_n : 1) * sizeof *ts_q_pill);
+    if (ts_q_pill) memcpy(ts_q_pill, ts_pill_reg, ts_q_pill_n * sizeof *ts_q_pill);
+    pthread_mutex_unlock(&ts_reg_lock);
+    if (!ts_q_pill) ts_q_pill_n = 0;
+    // Deferred stage 2 snapshot: final-sink (bb60) labels.
+    pthread_mutex_lock(&ts_reg_lock);
+    ts_q_part_n = ts_part_count;
+    ts_q_part = malloc((ts_q_part_n ? ts_q_part_n : 1) * sizeof *ts_q_part);
+    if (ts_q_part) {
+        for (unsigned i = 0; i < ts_q_part_n; i++) {
+            ts_q_part[i] = ts_part_reg[i];
+            ts_q_part[i].text = ts_part_reg[i].text ? strdup(ts_part_reg[i].text) : NULL;
+        }
+    }
+    pthread_mutex_unlock(&ts_reg_lock);
+    if (!ts_q_part) ts_q_part_n = 0;
+
+    ts_q_on = on;
+    ts_q_replayed_sync = replayed;
+    ts_q_replayed = 0;
+    ts_q_stage = 0;
+    ts_q_idx = 0;
+    ts_q_active = ts_q_snap_n || ts_q_pill_n || ts_q_part_n;
     atomic_store(&ts_replaying, false);
-    for (unsigned i = 0; i < n; i++) free(snap[i].part), free(snap[i].text);
-    free(snap);
-    LOG("[textswap] replayed %u labels (%s)\n", replayed, on ? "swapped" : "restored");
+    if (ts_q_active)
+        ts_replay_pump(game);
+    else
+        LOG("[textswap] replayed %u labels (%s)\n", replayed, on ? "swapped" : "restored");
 }
 
 // ---- public API -------------------------------------------------------------------------
@@ -2007,6 +2322,7 @@ void textswap_tick(Cpu *c, uint64_t frame) {
         if (g_settings.textswap)
             LOG("[textswap] active: %s -> %s\n", ts_boot_folder(),
                 ts_folder_for_code(g_language_codes[ts_target_index()]));
+        if (g_settings.textswap) { pthread_t th; if (!pthread_create(&th, NULL, ts_map_thread, NULL)) pthread_detach(th); }  // build the pair map in the background: the first F6 otherwise hitches ~100 ms
         else
             LOG("[textswap] disabled by settings (textswap = 0)\n");
     }
@@ -2015,7 +2331,7 @@ void textswap_tick(Cpu *c, uint64_t frame) {
     bool on = atomic_load(&ts_on);
     int target = ts_target_index();
     if (on) ts_ensure_map(target);
-    if (on == applied_on && target == applied_target) return;
+    if (on == applied_on && target == applied_target) { ts_replay_pump(c); return; }  // continue any in-flight spread
     applied_on = on;
     applied_target = target;
     ts_replay(c, on);
