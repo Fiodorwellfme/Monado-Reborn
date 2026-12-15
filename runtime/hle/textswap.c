@@ -679,6 +679,307 @@ void textswap_ctrl_enter(Cpu *c) {
     free(canon_owned);
 }
 
+// NPC name-tab captures: f_7000295370(widget, nameText) sets the name part
+// (via c210), measures it (d120/d170) and scales the tab rect accordingly
+// (efa0). Replaying through it redoes the guest's own measure+scale, which
+// a bare bb60 replay cannot (tab stays sized for the other language).
+typedef struct {
+    uint64_t widget, vtable, layout;
+    char *text;   // canonical boot-language name (NULL = guest default)
+} TsNameReg;
+
+static TsNameReg ts_name_reg[16];
+static unsigned ts_name_count, ts_name_next;
+
+void textswap_name_enter(Cpu *c) {
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t widget = c->x[0];
+    if (!widget) return;
+    char *canon_owned = NULL;
+    const char *canon = NULL;
+    if (c->x[1]) {
+        char text[TS_MAX_TEXT];
+        size_t len = ts_read_guest_str(c->x[1], text, sizeof text);
+        if (!ts_plausible_text(text, len)) return;
+        canon = text;
+        bool on = atomic_load(&ts_on);
+        if (on) ts_ensure_map(ts_target_index());
+        if ((on || ts_map_built()) && !ts_map_has(text, len)) {
+            canon_owned = ts_canonicalize(text, len);
+            if (!canon_owned && on) canon = NULL;  // unknown pair while swapped: invalidate the slot below
+            else if (canon_owned) canon = canon_owned;
+        }
+    }
+    pthread_mutex_lock(&ts_reg_lock);
+    TsNameReg *slot = NULL;
+    for (unsigned i = 0; i < ts_name_count; i++)
+        if (ts_name_reg[i].widget == widget) {
+            slot = &ts_name_reg[i];
+            break;
+        }
+    if (!slot) {
+        if (ts_name_count < 16)
+            slot = &ts_name_reg[ts_name_count++];
+        else {
+            slot = &ts_name_reg[ts_name_next];
+            ts_name_next = (ts_name_next + 1) % 16;
+            free(slot->text);
+            slot->text = NULL;
+        }
+        slot->widget = widget;
+    }
+    free(slot->text);
+    slot->text = canon ? strdup(canon) : NULL;
+    slot->vtable = LD64(widget);
+    slot->layout = LD64(widget + 8);
+    pthread_mutex_unlock(&ts_reg_lock);
+    free(canon_owned);
+}
+
+// Battle art description captures: f_70001e7ed0(artsObj, artId) sets the art
+// name and description parts (via c160), measures both (d120) and centers
+// them (b310 with (w1-w2)/2). It early-outs when the shown art id matches,
+// so replay clears the shown-id field first to force the re-set.
+typedef struct {
+    uint64_t obj, vtable;
+    uint64_t part1, part2;  // name/description parts captured at set time (stale-obj validation)
+    uint16_t art_id;
+} TsArtReg;
+
+static TsArtReg ts_art_reg[8];
+static unsigned ts_art_count, ts_art_next;
+
+void textswap_art_enter(Cpu *c) {
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t obj = c->x[0];
+    if (!obj) return;
+    uint16_t art_id = (uint16_t)c->x[1];
+    pthread_mutex_lock(&ts_reg_lock);
+    TsArtReg *slot = NULL;
+    for (unsigned i = 0; i < ts_art_count; i++)
+        if (ts_art_reg[i].obj == obj) {
+            slot = &ts_art_reg[i];
+            break;
+        }
+    if (!slot) {
+        if (ts_art_count < 8)
+            slot = &ts_art_reg[ts_art_count++];
+        else {
+            slot = &ts_art_reg[ts_art_next];
+            ts_art_next = (ts_art_next + 1) % 8;
+        }
+        slot->obj = obj;
+    }
+    slot->art_id = art_id;
+    slot->vtable = LD64(obj);
+    slot->part1 = LD64(obj + 0x18);
+    slot->part2 = LD64(obj + 0x20);
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+// Shop compare pill captures: f_700020c620(obj, arg1, handle16) sets the pill
+// text (struct setter), measures it (d120) and scales the pill rect (9aa0).
+// Replaying through it redoes the guest measure+scale for the toggled language.
+typedef struct {
+    uint64_t obj, vtable, part;
+    uint64_t arg1;
+    uint64_t handle[2];  // 16-byte {layout, group, ...} struct copied from arg2
+} TsPillReg;
+
+static TsPillReg ts_pill_reg[8];
+static unsigned ts_pill_count, ts_pill_next;
+static uint64_t ts_scratch_pill;
+static size_t ts_scratch_pill_cap;
+static uint64_t ts_scratch_pill_sess;
+static size_t ts_scratch_pill_sess_cap;
+
+void textswap_pill_enter(Cpu *c) {
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t obj = c->x[0];
+    if (!obj || !c->x[2]) return;
+    uint64_t layout = LD64(c->x[2]);
+    uint32_t group = LD32(c->x[2] + 8);
+    if (!layout) return;
+    Cpu tmp = *c;
+    tmp.x[0] = layout;
+    tmp.x[1] = group;
+    tmp.x[2] = 0x70009b5406ull;  // pill text part path
+    guest_call(&tmp, 0x700057a830ull);
+    if (!tmp.x[0]) return;  // not a compare-pill widget (or layout not loaded yet)
+    pthread_mutex_lock(&ts_reg_lock);
+    TsPillReg *slot = NULL;
+    for (unsigned i = 0; i < ts_pill_count; i++)
+        if (ts_pill_reg[i].obj == obj) {
+            slot = &ts_pill_reg[i];
+            break;
+        }
+    if (!slot) {
+        if (ts_pill_count < 8)
+            slot = &ts_pill_reg[ts_pill_count++];
+        else {
+            slot = &ts_pill_reg[ts_pill_next];
+            ts_pill_next = (ts_pill_next + 1) % 8;
+        }
+        slot->obj = obj;
+    }
+    slot->vtable = LD64(0x7000b8adc0ull) + 0x10ull;  // wrapper is a constructor: it stamps this vtable last at entry, so the pre-init *obj cannot be captured
+    slot->part = tmp.x[0];
+    slot->arg1 = c->x[1];
+    slot->handle[0] = LD64(c->x[2]);
+    slot->handle[1] = LD64(c->x[2] + 8);
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+// Map label captures: f_70001dc720(widgetHandle, textHandle) sets the label
+// text part via c160, measures it (d170/d120) and scales/positions the bubble
+// part (9aa0/9af0/9a10). f_70001de230(mapObj, widgetHandle, index) sets the
+// landmark tooltip/list texts via f_70001d0920 and runs its show anims.
+// Replaying through both redoes the guest measure/scale for the toggled
+// language; bare bb60/setter replays leave bubble graphics JP-sized.
+typedef struct {
+    uint64_t widget_handle[2], text_handle[2];
+    uint64_t part1, part2;  // text part / bubble part, resolved at capture
+} TsMapLabelReg;
+
+static TsMapLabelReg ts_maplabel_reg[8];
+static unsigned ts_maplabel_count, ts_maplabel_next;
+
+static uint64_t ts_map_lookup_part(Cpu *c, uint64_t layout, uint32_t group, uint64_t name_va) {
+    Cpu tmp = *c;
+    tmp.x[0] = layout;
+    tmp.x[1] = group;
+    tmp.x[2] = name_va;
+    guest_call(&tmp, 0x700057a830ull);
+    return tmp.x[0];
+}
+
+void textswap_maplabel_enter(Cpu *c) {
+    if (atomic_load(&ts_replaying)) return;
+    if (!c->x[0] || !c->x[1]) return;
+    uint64_t layout = LD64(c->x[0]);
+    uint32_t group = LD32(c->x[0] + 8);
+    if (!layout) return;
+    uint64_t part1 = ts_map_lookup_part(c, layout, group, 0x70009b1fb7ull);
+    if (!part1) return;
+    uint64_t part2 = ts_map_lookup_part(c, layout, group, 0x70009b1fccull);
+    if (!part2) return;
+    pthread_mutex_lock(&ts_reg_lock);
+    TsMapLabelReg *slot = NULL;
+    for (unsigned i = 0; i < ts_maplabel_count; i++)
+        if (ts_maplabel_reg[i].part1 == part1) {
+            slot = &ts_maplabel_reg[i];
+            break;
+        }
+    if (!slot) {
+        if (ts_maplabel_count < 8)
+            slot = &ts_maplabel_reg[ts_maplabel_count++];
+        else {
+            slot = &ts_maplabel_reg[ts_maplabel_next];
+            ts_maplabel_next = (ts_maplabel_next + 1) % 8;
+        }
+    }
+    slot->widget_handle[0] = LD64(c->x[0]);
+    slot->widget_handle[1] = LD64(c->x[0] + 8);
+    slot->text_handle[0] = LD64(c->x[1]);
+    slot->text_handle[1] = LD64(c->x[1] + 8);
+    slot->part1 = part1;
+    slot->part2 = part2;
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+typedef struct {
+    uint64_t obj, vtable, inner;
+    uint64_t handle[3];  // widget handle struct copied from arg1 (24 bytes: owner, layout, group)
+    uint64_t index;      // arg2 (landmark index)
+} TsMapToolReg;
+
+static TsMapToolReg ts_maptool_reg[8];
+static unsigned ts_maptool_count, ts_maptool_next;
+
+void textswap_maptooltip_enter(Cpu *c) {
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t obj = c->x[0];
+    if (!obj || !c->x[1]) return;
+    uint64_t inner = LD64(obj + 8);
+    if (!inner) return;
+    pthread_mutex_lock(&ts_reg_lock);
+    TsMapToolReg *slot = NULL;
+    for (unsigned i = 0; i < ts_maptool_count; i++)
+        if (ts_maptool_reg[i].obj == obj) {
+            slot = &ts_maptool_reg[i];
+            break;
+        }
+    if (!slot) {
+        if (ts_maptool_count < 8)
+            slot = &ts_maptool_reg[ts_maptool_count++];
+        else {
+            slot = &ts_maptool_reg[ts_maptool_next];
+            ts_maptool_next = (ts_maptool_next + 1) % 8;
+        }
+        slot->obj = obj;
+    }
+    slot->vtable = LD64(obj);
+    slot->inner = inner;
+    slot->handle[0] = LD64(c->x[1]);
+    slot->handle[1] = LD64(c->x[1] + 8);
+    slot->handle[2] = LD64(c->x[1] + 16);
+    slot->index = c->x[2];
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+// Help-bar layout captures: f_70002660e0(obj) iterates the bar's hint items
+// (embedded 24-byte entries at obj+0x78, count byte at obj+0x89, key shorts
+// at obj+0x1b0), sets each item's icon/text parts, measures the text and
+// positions the item at a running cursor. Bare setter/sink replays swap the
+// words but leave later items at boot-language offsets, so the longer
+// language collides with its neighbour. Replaying the routine redoes the
+// set+measure+position for the toggled language.
+typedef struct {
+    uint64_t obj, vtable, first_item;  // first_item = LD64(obj+0x78)
+    uint16_t key16;                    // LD16(obj+0x1b0)
+    uint8_t count, key8;               // LD8(obj+0x89), LD8(obj+0x1b2)
+} TsHelpReg;
+
+static TsHelpReg ts_help_reg[8];
+static unsigned ts_help_count, ts_help_next;
+
+void textswap_helpbar_enter(Cpu *c) {
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t obj = c->x[0];
+    if (!obj) return;
+    uint64_t vtable = LD64(obj);
+    uint64_t first = LD64(obj + 0x78);
+    if (!vtable || !first) return;
+    uint16_t key16 = LD16(obj + 0x1b0);
+    uint8_t count = LD8(obj + 0x89);
+    uint8_t key8 = LD8(obj + 0x1b2);
+    pthread_mutex_lock(&ts_reg_lock);
+    TsHelpReg *slot = NULL;
+    for (unsigned i = 0; i < ts_help_count; i++)
+        if (ts_help_reg[i].obj == obj) {
+            slot = &ts_help_reg[i];
+            break;
+        }
+    if (!slot) {
+        if (ts_help_count < 8)
+            slot = &ts_help_reg[ts_help_count++];
+        else {
+            slot = &ts_help_reg[ts_help_next];
+            ts_help_next = (ts_help_next + 1) % 8;
+        }
+        slot->obj = obj;
+    }
+    slot->vtable = vtable;
+    slot->first_item = first;
+    slot->key16 = key16;
+    slot->count = count;
+    slot->key8 = key8;
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+static uint64_t ts_scratch_map;
+static size_t ts_scratch_map_cap;
+
 static void ts_final_substitute(const char *text, size_t tlen, uint64_t *arg_slot, uint64_t *len_slot) {
     if (!atomic_load(&ts_on)) return;
     ts_ensure_map(ts_target_index());
@@ -1238,6 +1539,21 @@ RT_ON_RESET(textswap_reset) {
         memset(&ts_ctrl_reg[i], 0, sizeof ts_ctrl_reg[i]);
     }
     ts_ctrl_count = ts_ctrl_next = 0;
+    for (unsigned i = 0; i < ts_name_count; i++) {
+        free(ts_name_reg[i].text);
+        memset(&ts_name_reg[i], 0, sizeof ts_name_reg[i]);
+    }
+    ts_name_count = ts_name_next = 0;
+    memset(ts_art_reg, 0, sizeof ts_art_reg);
+    ts_art_count = ts_art_next = 0;
+    memset(ts_pill_reg, 0, sizeof ts_pill_reg);
+    ts_pill_count = ts_pill_next = 0;
+    memset(ts_maplabel_reg, 0, sizeof ts_maplabel_reg);
+    ts_maplabel_count = ts_maplabel_next = 0;
+    memset(ts_maptool_reg, 0, sizeof ts_maptool_reg);
+    ts_maptool_count = ts_maptool_next = 0;
+    memset(ts_help_reg, 0, sizeof ts_help_reg);
+    ts_help_count = ts_help_next = 0;
     pthread_mutex_unlock(&ts_reg_lock);
     pthread_mutex_lock(&ts_map_lock);
     ts_rescache_clear();
@@ -1385,6 +1701,217 @@ static void ts_replay(Cpu *game, bool on) {
             }
             for (unsigned i = 0; i < pn; i++) free(psnap[i].text);
             free(psnap);
+        }
+    }
+    {  // NPC name tabs: replay through the name wrapper (set + measure + tab scale)
+        pthread_mutex_lock(&ts_reg_lock);
+        unsigned nn = ts_name_count;
+        TsNameReg *nsnap = malloc((nn ? nn : 1) * sizeof *nsnap);
+        if (nsnap) {
+            for (unsigned i = 0; i < nn; i++) {
+                nsnap[i] = ts_name_reg[i];
+                nsnap[i].text = ts_name_reg[i].text ? strdup(ts_name_reg[i].text) : NULL;
+            }
+        }
+        pthread_mutex_unlock(&ts_reg_lock);
+        if (nsnap) {
+            for (unsigned i = 0; i < nn; i++) {
+                TsNameReg *e = &nsnap[i];
+                if (LD64(e->widget) != e->vtable) continue;
+                if (LD64(e->widget + 8) != e->layout) continue;  // window layout gone or widget reused
+                char *owned = NULL;
+                uint64_t text_va = 0;
+                if (e->text) {
+                    uint32_t tlen = (uint32_t)strlen(e->text);
+                    const char *txt = e->text;
+                    if (on) {
+                        owned = ts_translate_copy(e->text, tlen, &tlen);
+                        if (!owned) owned = ts_substitute_dir(e->text, strlen(e->text), true);
+                        if (!owned) continue;  // no pair: the name stays in the boot language
+                        tlen = (uint32_t)strlen(owned);
+                        txt = owned;
+                    }
+                    text_va = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, txt, tlen);
+                }
+                cpu.x[0] = e->widget;
+                cpu.x[1] = text_va;  // 0 = guest default name
+                guest_call(&cpu, 0x7000295370ull);
+                free(owned);
+                replayed++;
+            }
+            for (unsigned i = 0; i < nn; i++) free(nsnap[i].text);
+            free(nsnap);
+        }
+    }
+    {  // battle art name+description: replay through its wrapper (set + measure + center)
+        pthread_mutex_lock(&ts_reg_lock);
+        unsigned an = ts_art_count;
+        TsArtReg *asnap = malloc((an ? an : 1) * sizeof *asnap);
+        if (asnap) memcpy(asnap, ts_art_reg, an * sizeof *asnap);
+        pthread_mutex_unlock(&ts_reg_lock);
+        if (asnap) {
+            for (unsigned i = 0; i < an; i++) {
+                TsArtReg *e = &asnap[i];
+                if (LD64(e->obj) != e->vtable) continue;
+                if (LD64(e->obj + 0x18) != e->part1 || LD64(e->obj + 0x20) != e->part2) continue;  // object reused for another purpose since capture
+                ST16(e->obj + 0xf6c, 0xFFFFu);  // shown-art guard: force the wrapper to re-set
+                cpu.x[0] = e->obj;
+                cpu.x[1] = e->art_id;
+                guest_call(&cpu, 0x70001e7ed0ull);
+                replayed++;
+            }
+            free(asnap);
+        }
+    }
+    {  // shop compare pill: replay through its wrapper (set + measure + pill scale)
+        pthread_mutex_lock(&ts_reg_lock);
+        unsigned pn2 = ts_pill_count;
+        TsPillReg *psnap2 = malloc((pn2 ? pn2 : 1) * sizeof *psnap2);
+        if (psnap2) memcpy(psnap2, ts_pill_reg, pn2 * sizeof *psnap2);
+        pthread_mutex_unlock(&ts_reg_lock);
+        if (psnap2) {
+            for (unsigned i = 0; i < pn2; i++) {
+                TsPillReg *e = &psnap2[i];
+                if (LD64(e->obj) != e->vtable) continue;
+                if (LD64(e->obj + 0x60) != e->handle[0] || LD64(e->obj + 0x68) != e->handle[1]) continue;  // handle copy changed: widget reinitialized/reused
+                Cpu tmp = cpu;
+                tmp.x[0] = e->handle[0];
+                tmp.x[1] = (uint32_t)e->handle[1];  // group is the low word of the handle's second qword
+                tmp.x[2] = 0x70009b5406ull;
+                guest_call(&tmp, 0x700057a830ull);
+                if (tmp.x[0] != e->part) continue;  // widget reused since capture
+                uint64_t handle_va = ts_guest_copy(&ts_scratch_pill, &ts_scratch_pill_cap, (const char *)e->handle, 16);
+                // Tail of f_700020c620 only (measure + pill scale/position): the full wrapper is a
+                // constructor whose init/hide steps must not re-run on an already-open pill.
+                tmp = cpu;
+                tmp.x[0] = 0x210ull;
+                guest_call(&tmp, 0x70001b2d40ull);
+                uint64_t anim_id = tmp.x[0];
+                tmp = cpu;
+                tmp.x[0] = handle_va;
+                tmp.x[1] = 0x70009b5419ull;
+                tmp.x[2] = anim_id;
+                guest_call(&tmp, 0x70001b4f00ull);
+                tmp = cpu;
+                tmp.x[0] = e->part;
+                guest_call(&tmp, 0x7000579890ull);
+                if (!tmp.x[0]) continue;
+                tmp = cpu;
+                tmp.x[0] = handle_va;
+                tmp.x[1] = 0x70009b542dull;
+                guest_call(&tmp, 0x70001b4330ull);
+                guest_call(&tmp, 0x70005798c0ull);  // x0 still holds the 1b4330 result
+                uint64_t rect = tmp.x[0];
+                tmp = cpu;
+                tmp.x[0] = e->part;
+                guest_call(&tmp, 0x700057d120ull);
+                uint32_t mbits = (uint32_t)tmp.v[0];
+                float meas;
+                memcpy(&meas, &mbits, sizeof meas);
+                uint32_t g1bits = LD32(0x70009d3b3cull), g2bits = LD32(0x70009d3b40ull);
+                float g1, g2;
+                memcpy(&g1, &g1bits, sizeof g1);
+                memcpy(&g2, &g2bits, sizeof g2);
+                float v8 = meas + g1;
+                float scale = g2 != 0.f ? (v8 + g2) / g2 : 1.f;
+                tmp = cpu;
+                tmp.x[0] = rect;
+                memcpy(&tmp.v[0], &scale, sizeof scale);
+                float one = 1.f;
+                memcpy(&tmp.v[1], &one, sizeof one);
+                guest_call(&tmp, 0x7000579aa0ull);
+                tmp = cpu;
+                tmp.x[0] = e->handle[0];
+                tmp.x[1] = 0x70009b543bull;
+                guest_call(&tmp, 0x700057aeb0ull);
+                uint64_t pos_obj = tmp.x[0];
+                float neg_v8 = -v8;
+                if (pos_obj) {
+                    static const char zeros[32] = {0};
+                    uint64_t sess = ts_guest_copy(&ts_scratch_pill_sess, &ts_scratch_pill_sess_cap, zeros, sizeof zeros);
+                    tmp = cpu;
+                    tmp.x[0] = sess;
+                    tmp.x[1] = pos_obj;
+                    guest_call(&tmp, 0x7000749ec0ull);
+                    tmp = cpu;
+                    tmp.x[0] = sess;
+                    memcpy(&tmp.v[0], &neg_v8, sizeof neg_v8);
+                    tmp.v[1] = 0;
+                    guest_call(&tmp, 0x7000749ed0ull);
+                } else {
+                    tmp = cpu;
+                    tmp.x[0] = handle_va;
+                    memcpy(&tmp.v[0], &neg_v8, sizeof neg_v8);
+                    tmp.v[1] = 0;
+                    guest_call(&tmp, 0x70001b5100ull);
+                }
+                replayed++;
+            }
+            free(psnap2);
+        }
+    }
+    {  // map labels: replay through the label wrapper (set + measure + bubble scale/pos)
+        pthread_mutex_lock(&ts_reg_lock);
+        unsigned mn = ts_maplabel_count;
+        TsMapLabelReg *msnap = malloc((mn ? mn : 1) * sizeof *msnap);
+        if (msnap) memcpy(msnap, ts_maplabel_reg, mn * sizeof *msnap);
+        pthread_mutex_unlock(&ts_reg_lock);
+        if (msnap) {
+            for (unsigned i = 0; i < mn; i++) {
+                TsMapLabelReg *e = &msnap[i];
+                uint32_t group = (uint32_t)e->widget_handle[1];
+                if (ts_map_lookup_part(&cpu, e->widget_handle[0], group, 0x70009b1fb7ull) != e->part1) continue;
+                if (ts_map_lookup_part(&cpu, e->widget_handle[0], group, 0x70009b1fccull) != e->part2) continue;
+                uint64_t wh_va = ts_guest_copy(&ts_scratch_map, &ts_scratch_map_cap, (const char *)e->widget_handle, 16);
+                uint64_t th_va = ts_guest_copy(&ts_scratch_pill, &ts_scratch_pill_cap, (const char *)e->text_handle, 16);
+                cpu.x[0] = wh_va;
+                cpu.x[1] = th_va;
+                guest_call(&cpu, 0x70001dc720ull);
+                replayed++;
+            }
+            free(msnap);
+        }
+    }
+    {  // map tooltip/list: replay through its wrapper (sets + show anims)
+        pthread_mutex_lock(&ts_reg_lock);
+        unsigned tn = ts_maptool_count;
+        TsMapToolReg *tsnap = malloc((tn ? tn : 1) * sizeof *tsnap);
+        if (tsnap) memcpy(tsnap, ts_maptool_reg, tn * sizeof *tsnap);
+        pthread_mutex_unlock(&ts_reg_lock);
+        if (tsnap) {
+            for (unsigned i = 0; i < tn; i++) {
+                TsMapToolReg *e = &tsnap[i];
+                if (LD64(e->obj) != e->vtable) continue;
+                if (LD64(e->obj + 8) != e->inner) continue;
+                uint64_t h_va = ts_guest_copy(&ts_scratch_map, &ts_scratch_map_cap, (const char *)e->handle, 24);
+                cpu.x[0] = e->obj;
+                cpu.x[1] = h_va;
+                cpu.x[2] = e->index;
+                guest_call(&cpu, 0x70001de230ull);
+                replayed++;
+            }
+            free(tsnap);
+        }
+    }
+    {  // help bars: replay their layout routine (set + measure + cursor position)
+        pthread_mutex_lock(&ts_reg_lock);
+        unsigned hn = ts_help_count;
+        TsHelpReg *hsnap = malloc((hn ? hn : 1) * sizeof *hsnap);
+        if (hsnap) memcpy(hsnap, ts_help_reg, hn * sizeof *hsnap);
+        pthread_mutex_unlock(&ts_reg_lock);
+        if (hsnap) {
+            for (unsigned i = 0; i < hn; i++) {
+                TsHelpReg *e = &hsnap[i];
+                if (LD64(e->obj) != e->vtable) continue;
+                if (LD64(e->obj + 0x78) != e->first_item) continue;
+                if (LD8(e->obj + 0x89) != e->count) continue;
+                if (LD16(e->obj + 0x1b0) != e->key16) continue;
+                if (LD8(e->obj + 0x1b2) != e->key8) continue;
+                cpu.x[0] = e->obj;
+                guest_call(&cpu, 0x70002660e0ull);
+                replayed++;
+            }
+            free(hsnap);
         }
     }
     {  // dialogue: replay through the controller (set + measure + resize)

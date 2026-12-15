@@ -2058,3 +2058,15 @@ PATCHES[0x70005108e0] = SyncedOpPatch(0x2a0103e2, 'textswap_resolve_enter', 'T-T
                                       'f_70005108e0 entry: live text swap BDAT resolution substitution')
 PATCHES[0x7000295740] = SyncedOpPatch(0xd10303ff, 'textswap_ctrl_enter', 'T-TEXTSWAP',
                                       'f_7000295740 entry: live text swap dialogue controller capture')
+PATCHES[0x7000295370] = SyncedOpPatch(0xd10103ff, 'textswap_name_enter', 'T-TEXTSWAP',
+                                      'f_7000295370 entry: live text swap name-tab wrapper capture (set + measure + tab scale)')
+PATCHES[0x70001e7ed0] = SyncedOpPatch(0xd10143ff, 'textswap_art_enter', 'T-TEXTSWAP',
+                                      'f_70001e7ed0 entry: live text swap battle art name/description wrapper capture')
+PATCHES[0x700020c620] = SyncedOpPatch(0xd10183ff, 'textswap_pill_enter', 'T-TEXTSWAP',
+                                      'f_700020c620 entry: live text swap shop compare pill wrapper capture')
+PATCHES[0x70001dc720] = SyncedOpPatch(0xfc1c0fea, 'textswap_maplabel_enter', 'T-TEXTSWAP',
+                                      'f_70001dc720 entry: live text swap map label wrapper capture (set + measure + scale)')
+PATCHES[0x70001de230] = SyncedOpPatch(0xd10103ff, 'textswap_maptooltip_enter', 'T-TEXTSWAP',
+                                      'f_70001de230 entry: live text swap map tooltip/list wrapper capture')
+PATCHES[0x70002660e0] = SyncedOpPatch(0xd10683ff, 'textswap_helpbar_enter', 'T-TEXTSWAP',
+                                      'f_70002660e0 entry: live text swap help-bar layout capture (set + measure + position)')
