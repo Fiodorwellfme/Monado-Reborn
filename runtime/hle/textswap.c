@@ -434,15 +434,30 @@ typedef struct {
     bool from_struct;  // set through the {table*, row} overload, not the plain setter
     uint64_t table_va;  // struct overload only: BDAT table (for style-correct replay)
     uint32_t row;       // struct overload only: row id in table_va
+    uint64_t partobj, partobj_vt;  // part resolved once at capture (the replay pump must not guest-call lookups)
 } TsReg;
 
 static TsReg ts_reg[TS_REGISTRY];
 static unsigned ts_reg_count, ts_reg_next;
 static pthread_mutex_t ts_reg_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static uint64_t ts_reg_partobj(uint64_t layout, uint32_t group, const char *part, uint64_t *vt) {
+    pthread_mutex_lock(&ts_reg_lock);
+    uint64_t po = 0;
+    *vt = 0;
+    for (unsigned i = 0; i < ts_reg_count; i++)
+        if (ts_reg[i].layout == layout && ts_reg[i].group == group && !strcmp(ts_reg[i].part, part)) {
+            po = ts_reg[i].partobj;
+            *vt = ts_reg[i].partobj_vt;
+            break;
+        }
+    pthread_mutex_unlock(&ts_reg_lock);
+    return po;
+}
+
 static void ts_capture(uint64_t layout, uint64_t vtable, uint32_t group, uint64_t part_va,
                        const char *part, const char *text, size_t tlen, bool from_struct,
-                       uint64_t table_va, uint32_t row) {
+                       uint64_t table_va, uint32_t row, uint64_t partobj, uint64_t partobj_vt) {
     pthread_mutex_lock(&ts_reg_lock);
     TsReg *slot = NULL;
     for (unsigned i = 0; i < ts_reg_count; i++)
@@ -461,6 +476,8 @@ static void ts_capture(uint64_t layout, uint64_t vtable, uint32_t group, uint64_
         }
         slot->layout = layout;
         slot->group = group;
+        slot->partobj = partobj;
+        slot->partobj_vt = partobj_vt;
         slot->part = strdup(part);
         if (!slot->part) {
             pthread_mutex_unlock(&ts_reg_lock);
@@ -478,6 +495,10 @@ static void ts_capture(uint64_t layout, uint64_t vtable, uint32_t group, uint64_
         slot->from_struct = from_struct;
         slot->table_va = table_va;
         slot->row = row;
+        if (!slot->partobj && partobj) {
+            slot->partobj = partobj;
+            slot->partobj_vt = partobj_vt;
+        }
     }
     pthread_mutex_unlock(&ts_reg_lock);
 }
@@ -987,6 +1008,7 @@ static TsMapLabelReg ts_maplabel_reg[8];
 static unsigned ts_maplabel_count, ts_maplabel_next;
 
 static uint64_t ts_map_lookup_part(Cpu *c, uint64_t layout, uint32_t group, uint64_t name_va) {
+    if (!layout || !LD32(layout + 0x18)) return 0;  // dead layout: the a830 child-scan can block for seconds on stale layouts
     Cpu tmp = *c;
     tmp.x[0] = layout;
     tmp.x[1] = group;
@@ -1708,7 +1730,13 @@ static void ts_setter_common(Cpu *c, bool struct_text) {
     static _Atomic bool captured_once;
     if (!atomic_exchange(&captured_once, true))
         LOG("[textswap] setter hook live: part=%s text=%s\n", part, text);
-    ts_capture(layout, LD64(layout), group, part_va, part, text, tlen, struct_text, table_va, sid);
+    uint64_t partobj_vt = 0;
+    uint64_t partobj = ts_reg_partobj(layout, group, part, &partobj_vt);
+    if (!partobj && g_settings.textswap) {
+        partobj = ts_map_lookup_part(c, layout, group, part_va);
+        partobj_vt = partobj ? LD64(partobj) : 0;
+    }
+    ts_capture(layout, LD64(layout), group, part_va, part, text, tlen, struct_text, table_va, sid, partobj, partobj_vt);
 }
 
 // Entry hooks for the lifter patches on both setters (games/xcde/patches.py):
@@ -1777,6 +1805,7 @@ typedef struct {
     bool from_struct;
     uint64_t table_va;
     uint32_t row;
+    uint64_t partobj, partobj_vt;
 } TsSnap;
 
 // After a controller replay the dialogue Msg part holds a fresh string
@@ -1889,14 +1918,12 @@ static bool ts_q_part_done(uint64_t partobj) {
 // stale snapshot layouts later, at part-stage time, can fault on dead
 // layouts and would also mark skipped entries as done).
 static void ts_q_note_set(Cpu *cpu, TsSnap *e) {
-    if (!e->layout || !e->part) return;
-    uint64_t part_va = e->part_va;
-    char check[TS_MAX_PART];
-    if (!part_va || ts_read_guest_str(part_va, check, sizeof check) != strlen(e->part) ||
-        strcmp(check, e->part))
-        part_va = ts_guest_copy(&ts_scratch_part, &ts_scratch_part_cap, e->part, strlen(e->part));
-    uint64_t partobj = ts_map_lookup_part(cpu, e->layout, e->group, part_va);
-    if (!partobj) return;
+    (void)cpu;
+    // Use the part resolved at capture instead of a fresh guest lookup here:
+    // f_700057a830 on a stale or very large layout (area map) blocked the
+    // pump for ~9.5 s inside its child-scan loop, far beyond the tick budget.
+    if (!e->partobj || !e->partobj_vt || LD64(e->partobj) != e->partobj_vt) return;
+    uint64_t partobj = e->partobj;
     if (ts_q_doneparts_n == ts_q_doneparts_cap) {
         unsigned ncap = ts_q_doneparts_cap ? ts_q_doneparts_cap * 2 : 16;
         uint64_t *np = realloc(ts_q_doneparts, ncap * sizeof *np);
@@ -2019,6 +2046,7 @@ static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
 static bool ts_exec_pill(Cpu *cpu, TsPillReg *e) {
                 if (LD64(e->obj) != e->vtable) return false;
                 if (LD64(e->obj + 0x60) != e->handle[0] || LD64(e->obj + 0x68) != e->handle[1]) return false;  // handle copy changed: widget reinitialized/reused
+                if (!e->handle[0] || !LD32(e->handle[0] + 0x18)) return false;  // layout gone: keep out of the a830 child-scan
                 Cpu tmp = *cpu;
                 tmp.x[0] = e->handle[0];
                 tmp.x[1] = (uint32_t)e->handle[1];  // group is the low word of the handle's second qword
@@ -2171,7 +2199,8 @@ static void ts_replay(Cpu *game, bool on) {
             ts_q_snap[i] = (TsSnap){ts_reg[i].layout, ts_reg[i].vtable, ts_reg[i].part_va, ts_reg[i].group,
                                ts_reg[i].part ? strdup(ts_reg[i].part) : NULL,
                                ts_reg[i].text ? strdup(ts_reg[i].text) : NULL, ts_reg[i].text_len,
-                               ts_reg[i].from_struct, ts_reg[i].table_va, ts_reg[i].row};
+                               ts_reg[i].from_struct, ts_reg[i].table_va, ts_reg[i].row,
+                               ts_reg[i].partobj, ts_reg[i].partobj_vt};
         }
     }
     pthread_mutex_unlock(&ts_reg_lock);
