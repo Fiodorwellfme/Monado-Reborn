@@ -382,6 +382,10 @@ static void mv_record_scene_draw(Prog *pr, Pipe *pp, const PipeKey *kp, bool use
     if (st.raster_discard || !pr || !pp || !pr->vi || pr->gi || pr->vi->uses_gmem_store || pr->vi->ntex > 0 || pr->vkey.xfb_n)
         return;
     if (mode != 4 && mode != 5 && mode != 6) return;  // triangles only
+    // [XCDE] #455 / #439: instanced draws (foliage/grass/cliff-batch/particles) are not skinned per-vertex
+    // objects; replaying hundreds of 1800-instance grass batches saturated the 1M-vertex SSBO every frame with
+    // 0 previous-frame matches, stalling the GPU on PCIe reads of the dynamic instance arena.
+    if (inst > 1) return;
     uint64_t fr = renderer_present_count();
     if (fr != mv_rec_frame) {
         mv_rec_frame = fr;
@@ -390,17 +394,20 @@ static void mv_record_scene_draw(Prog *pr, Pipe *pp, const PipeKey *kp, bool use
     }
     if (mv_ndraws >= MV_MAX_DRAWS) return;
 
-    // Identify if any bound vertex stream is dynamic (skinned / GPU-written / CPU-writer).
+    // Identify if any bound per-vertex stream is dynamic (skinned / GPU-written / CPU-writer).
+    // Skip instanced streams (divisor != 0): grass/prop draws bind a dynamic per-instance transform buffer
+    // in the same GPU-written arena while their mesh geometry is static.
     int dyn_s = -1;
     uint64_t dyn_addr = 0;
     uint32_t min_verts = 0;
     for (uint32_t sm = kp->used_streams & 0xffffu; sm; ) {
         int s = __builtin_ctz(sm);
         sm &= sm - 1u;
+        if (kp->divisor[s] != 0) continue;
         Range v = st.vbuf[s];
         if (!mv_stream_is_dynamic(v.addr, v.size)) continue;
         if (dyn_s < 0) { dyn_s = s; dyn_addr = v.addr; }
-        if (kp->divisor[s] == 0 && kp->stride[s] > 0 && v.size >= kp->stride[s]) {
+        if (kp->stride[s] > 0 && v.size >= kp->stride[s]) {
             uint32_t nv = (uint32_t)(v.size / kp->stride[s]);
             if (!min_verts || nv < min_verts) min_verts = nv;
         }
@@ -568,45 +575,21 @@ void vk_tmp_obj_mv_pass(VkCommandBuffer cb, VkImageView mv_view, TexBackend *dep
     int next_n = 0;
     int drawn = 0, matched = 0;
 
-    static const VkComponentMapping id = {0};
-    VkImageView dv = vk_image_view(depth, VK_IMAGE_VIEW_TYPE_2D, depth->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
-    VkDescriptorSet set1 = vk_alloc_set(mv_set1_layout);
-    VkDescriptorBufferInfo s1bi[2] = {
-        {mv_pos_buf[prev_slot], 0, (VkDeviceSize)MV_POS_CAP * 16},
-        {mv_pos_buf[cur_slot], 0, (VkDeviceSize)MV_POS_CAP * 16},
-    };
-    VkWriteDescriptorSet s1wr[2] = {
-        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set1, .dstBinding = 0, .descriptorCount = 1,
-         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &s1bi[0]},
-        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set1, .dstBinding = 1, .descriptorCount = 1,
-         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &s1bi[1]},
-    };
-    vkUpdateDescriptorSets(g_vk.dev, 2, s1wr, 0, NULL);
-
-    vk_gp_mark(cb, "post: tmp_obj_mv (%d draws)", mv_ndraws);
-    VkRenderingAttachmentInfo ca = {
-        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-        .imageView = mv_view,
-        .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
-        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-    };
-    VkRenderingAttachmentInfo da = {
-        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-        .imageView = dv,
-        .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
-        .storeOp = VK_ATTACHMENT_STORE_OP_NONE,
-    };
-    VkRenderingInfo ri = {
-        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-        .renderArea = {{0, 0}, {rw, rh}},
-        .layerCount = 1,
-        .colorAttachmentCount = 1,
-        .pColorAttachments = &ca,
-        .pDepthAttachment = &da,
-    };
-    vkCmdBeginRendering(cb, &ri);
+    // [XCDE] #455 / #439: resolve shaders, pipelines, index/vertex buffers and transient copies BEFORE
+    // vkCmdBeginRendering so vcache_lookup / vkm_buffer / vkCreateGraphicsPipelines never run inside an
+    // open render pass, and skip the render pass + full barrier entirely if no draws are ready.
+    typedef struct {
+        const MvDrawRec *d;
+        MvVsEntry *ve;
+        VkPipeline pipe;
+        VkSpan ib;
+        uint32_t icount;
+        VkIndexType itype_vk;
+        VkBuffer vb_bufs[17];
+        VkDeviceSize vb_offs[17], vb_szs[17];
+    } MvReadyDraw;
+    static MvReadyDraw mv_ready[MV_MAX_DRAWS];
+    int nready = 0;
 
     for (int i = 0; i < mv_ndraws; i++) {
         const MvDrawRec *d = &mv_draws[i];
@@ -647,8 +630,7 @@ void vk_tmp_obj_mv_pass(VkCommandBuffer cb, VkImageView mv_view, TexBackend *dep
         }
 
         // Resolve vertex streams
-        VkBuffer vb_bufs[17];
-        VkDeviceSize vb_offs[17], vb_szs[17];
+        MvReadyDraw *rd = &mv_ready[nready];
         bool vb_ok = true;
         for (uint32_t sm = d->used_streams & 0x1ffffu; sm; ) {
             int s = __builtin_ctz(sm);
@@ -656,7 +638,7 @@ void vk_tmp_obj_mv_pass(VkCommandBuffer cb, VkImageView mv_view, TexBackend *dep
             if (s == ZERO_BINDING) {
                 static const float zero[4] = {0, 0, 0, 1};
                 VkSpan sp = vk_transient_copy(zero, 16, 16);
-                vb_bufs[s] = sp.buf; vb_offs[s] = sp.off; vb_szs[s] = g_vk.robust2 ? 16 : VK_WHOLE_SIZE;
+                rd->vb_bufs[s] = sp.buf; rd->vb_offs[s] = sp.off; rd->vb_szs[s] = g_vk.robust2 ? 16 : VK_WHOLE_SIZE;
             } else {
                 Range v = d->vbuf[s];
                 VkBuffer dbuf;
@@ -664,7 +646,7 @@ void vk_tmp_obj_mv_pass(VkCommandBuffer cb, VkImageView mv_view, TexBackend *dep
                 if (v.addr && v.size && guest_direct(v.addr, v.size, &dbuf, &doff)) {
                     VkDeviceSize vsz = g_vk.robust2 ? v.size : VK_WHOLE_SIZE;
                     if (g_direct_limit != ~0ull && (vsz == VK_WHOLE_SIZE || vsz > g_direct_limit)) vsz = g_direct_limit;
-                    vb_bufs[s] = dbuf; vb_offs[s] = doff; vb_szs[s] = vsz;
+                    rd->vb_bufs[s] = dbuf; rd->vb_offs[s] = doff; rd->vb_szs[s] = vsz;
                 } else {
                     vb_ok = false;
                     break;
@@ -673,10 +655,71 @@ void vk_tmp_obj_mv_pass(VkCommandBuffer cb, VkImageView mv_view, TexBackend *dep
         }
         if (!vb_ok) continue;
 
-        if (!mv_bind_vset(cb, d, ve->layout)) continue;
-
-        uint32_t cur_off = pos_used;
+        rd->d = d;
+        rd->ve = ve;
+        rd->pipe = pipe;
+        rd->ib = ib;
+        rd->icount = icount;
+        rd->itype_vk = itype_vk;
         pos_used += d->slots;
+        nready++;
+    }
+
+    int total_rec = mv_ndraws;
+    if (nready == 0) {
+        if (reset) mv_prev_n = 0;
+        mv_ndraws = 0;
+        return;
+    }
+
+    static const VkComponentMapping id = {0};
+    VkImageView dv = vk_image_view(depth, VK_IMAGE_VIEW_TYPE_2D, depth->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
+    VkDescriptorSet set1 = vk_alloc_set(mv_set1_layout);
+    VkDescriptorBufferInfo s1bi[2] = {
+        {mv_pos_buf[prev_slot], 0, (VkDeviceSize)MV_POS_CAP * 16},
+        {mv_pos_buf[cur_slot], 0, (VkDeviceSize)MV_POS_CAP * 16},
+    };
+    VkWriteDescriptorSet s1wr[2] = {
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set1, .dstBinding = 0, .descriptorCount = 1,
+         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &s1bi[0]},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set1, .dstBinding = 1, .descriptorCount = 1,
+         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &s1bi[1]},
+    };
+    vkUpdateDescriptorSets(g_vk.dev, 2, s1wr, 0, NULL);
+
+    vk_gp_mark(cb, "post: tmp_obj_mv (%d draws)", nready);
+    VkRenderingAttachmentInfo ca = {
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+        .imageView = mv_view,
+        .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+    };
+    VkRenderingAttachmentInfo da = {
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+        .imageView = dv,
+        .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+        .storeOp = VK_ATTACHMENT_STORE_OP_NONE,
+    };
+    VkRenderingInfo ri = {
+        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+        .renderArea = {{0, 0}, {rw, rh}},
+        .layerCount = 1,
+        .colorAttachmentCount = 1,
+        .pColorAttachments = &ca,
+        .pDepthAttachment = &da,
+    };
+    vkCmdBeginRendering(cb, &ri);
+
+    uint32_t cur_pos = 0;
+    for (int i = 0; i < nready; i++) {
+        const MvReadyDraw *rd = &mv_ready[i];
+        const MvDrawRec *d = rd->d;
+        if (!mv_bind_vset(cb, d, rd->ve->layout)) continue;
+
+        uint32_t cur_off = cur_pos;
+        cur_pos += d->slots;
         uint32_t prev_off = 0, prev_count = 0, flags = 0;
         if (have_prev && !reset) {
             for (int p = 0; p < mv_prev_n; p++) {
@@ -693,9 +736,9 @@ void vk_tmp_obj_mv_pass(VkCommandBuffer cb, VkImageView mv_view, TexBackend *dep
             mv_next_map[next_n++] = (MvPrevSlot){d->key, cur_off, d->slots};
 
         uint32_t pc[8] = {cur_off, d->slots, prev_off, prev_count, d->base_vert, d->base_inst, d->vert_stride, flags};
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, ve->layout, 1, 1, &set1, 0, NULL);
-        vkCmdPushConstants(cb, ve->layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, rd->pipe);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, rd->ve->layout, 1, 1, &set1, 0, NULL);
+        vkCmdPushConstants(cb, rd->ve->layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
         vkCmdSetViewport(cb, 0, 1, &d->vp);
         vkCmdSetScissor(cb, 0, 1, &d->sc);
         vkCmdSetCullMode(cb, d->cull);
@@ -707,13 +750,13 @@ void vk_tmp_obj_mv_pass(VkCommandBuffer cb, VkImageView mv_view, TexBackend *dep
         for (uint32_t sm = d->used_streams & 0x1ffffu; sm; ) {
             int s = __builtin_ctz(sm);
             sm &= sm - 1u;
-            vkCmdBindVertexBuffers2(cb, (uint32_t)s, 1, &vb_bufs[s], &vb_offs[s], &vb_szs[s], NULL);
+            vkCmdBindVertexBuffers2(cb, (uint32_t)s, 1, &rd->vb_bufs[s], &rd->vb_offs[s], &rd->vb_szs[s], NULL);
         }
         if (!d->use_index) {
             vkCmdDraw(cb, d->count, d->inst, d->first, d->base_inst);
         } else {
-            vkCmdBindIndexBuffer(cb, ib.buf, ib.off, itype_vk);
-            vkCmdDrawIndexed(cb, icount, d->inst, 0, d->base_vertex, d->base_inst);
+            vkCmdBindIndexBuffer(cb, rd->ib.buf, rd->ib.off, rd->itype_vk);
+            vkCmdDrawIndexed(cb, rd->icount, d->inst, 0, d->base_vertex, d->base_inst);
         }
         drawn++;
     }
@@ -722,7 +765,6 @@ void vk_tmp_obj_mv_pass(VkCommandBuffer cb, VkImageView mv_view, TexBackend *dep
     vk_full_barrier(cb);
     vk_external_state_changed();
 
-    int total_rec = mv_ndraws;
     if (next_n > 0) memcpy(mv_prev_map, mv_next_map, (size_t)next_n * sizeof mv_prev_map[0]);
     mv_prev_n = next_n;
     mv_slot ^= 1;
@@ -731,6 +773,6 @@ void vk_tmp_obj_mv_pass(VkCommandBuffer cb, VkImageView mv_view, TexBackend *dep
     static int log_on = -1;
     if (log_on < 0) log_on = getenv("XCDE_TMP_LOG") != NULL || getenv("XCDE_TMP_OBJ_MV_LOG") != NULL;
     if (log_on && (fr % 120) == 0) {
-        LOG("[tmp] T228 object MV: %d/%d drawn, %d matched prev, %u verts\n", drawn, total_rec, matched, pos_used);
+        LOG("[tmp] T228 object MV: %d/%d drawn, %d matched prev, %u verts\n", drawn, total_rec, matched, cur_pos);
     }
 }

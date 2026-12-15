@@ -420,6 +420,26 @@ class VulkanSourceContracts(unittest.TestCase):
         self.assertIn("hw_need(st.xfb_buf[0].addr, st.xfb_buf[0].size)", draw)
         self.assertIn("hw_need(HEAP_BASE + top - CW_SLACK, CW_SLACK)", draw)
 
+    def test_obj_mv_skips_instanced_draws_and_preresolves_before_rendering(self):
+        """#455 / #439: T228 object MV must only record non-instanced per-vertex dynamic draws and resolve before vkCmdBeginRendering."""
+        mv = (ROOT / "runtime/nvn/vulkan/obj_mv.inc").read_text(encoding="utf-8")
+        rec = mv.split("static void mv_record_scene_draw(", 1)[1].split("static bool mv_bind_vset(", 1)[0]
+        self.assertIn("if (inst > 1) return;", rec)
+        self.assertLess(rec.index("if (kp->divisor[s] != 0) continue;"), rec.index("mv_stream_is_dynamic("))
+        pass_fn = mv.split("void vk_tmp_obj_mv_pass(", 1)[1]
+        begin = pass_fn.index("vkCmdBeginRendering(cb, &ri);")
+        self.assertLess(pass_fn.index("mv_get_vs("), begin)
+        self.assertLess(pass_fn.index("mv_get_pipe("), begin)
+        self.assertLess(pass_fn.index("guest_direct("), begin)
+        self.assertLess(pass_fn.index("if (nready == 0)"), begin)
+
+    def test_dlss_suppresses_undefined_format_log_spam(self):
+        """#455: Streamline's per-frame 'Cannot have undefined format' log must be suppressed after the first line."""
+        dlss = (ROOT / "runtime/nvn/vulkan/dlss.cpp").read_text(encoding="utf-8")
+        sl_log = dlss.split("static void sl_log(", 1)[1].split("extern \"C\" bool dlss_init_early(", 1)[0]
+        self.assertIn("Cannot have undefined format", sl_log)
+        self.assertIn("if (++undef_count > 1) return;", sl_log)
+
 
 if __name__ == "__main__":
     unittest.main()
