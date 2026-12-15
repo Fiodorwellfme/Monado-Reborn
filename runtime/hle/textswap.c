@@ -39,7 +39,7 @@
 #define TS_SETTER2 0x70001b45e0ull  // sibling overload ({table*, row} struct)
 #define TS_MAX_TEXT 8192
 #define TS_MAX_PART 256
-#define TS_REGISTRY 1024
+#define TS_REGISTRY 8192  // round-robin eviction at 1024 overwrote live menu slots during submenu spam (entries then skipped as not-current and stayed frozen)
 
 // Every *_ms.bdat in romfs/bdat/<lang>/ on the 2.0.0 dump, sorted.
 static const char *const ts_files[] = {
@@ -212,6 +212,17 @@ static char *ts_translate_copy(const char *s, size_t n, uint32_t *out_len) {
     return copy;
 }
 
+// Stock target-language rows the game itself hides ([ML:undisp ]): the same
+// (table, row) has no displayed text in the target language (its content is
+// carried by a neighbouring merged row). The pair map repeats that
+// row for this beat; the resolve hook points the hidden
+// row's cell in our guest table copy at that repeated line, so fresh lines and
+// replays (be50, struct setter, controller) all resolve to it.
+static bool ts_is_undisp(const char *s, size_t n) {
+    static const char marker[] = "[ML:undisp ]";
+    return s && n == sizeof marker - 1 && !memcmp(s, marker, n);
+}
+
 static bool ts_map_has(const char *s, size_t n) {
     pthread_mutex_lock(&ts_map_lock);
     bool hit = ts_map_find(s, n, ts_hash(s, n)) != NULL;
@@ -284,6 +295,20 @@ static TsTableInfo *ts_tables;
 static size_t ts_tables_n, ts_tables_cap;
 static uint8_t *ts_gb_bufs[sizeof ts_files / sizeof *ts_files];
 
+// Pair insertion shared by the plain pairing loop and undisp synthesis below.
+static void ts_add_pair(const char *sa, const char *sb) {
+    if (!strcmp(sa, sb)) ts_pairs_append(sa, strlen(sa), sb, strlen(sb));  // identical in both languages: keep for whole-string reverse hits
+    else ts_map_insert(sa, strlen(sa), sb, strlen(sb));
+}
+
+// Flush one run: every beat in the run pairs with the full merged target
+// text. Skipped ([ML:undisp ]) beats repeat the neighbouring line whole -
+// proportional fragments ("really helped.") read as broken lines.
+static void ts_flush_undisp_run(const int *run, size_t n, const char **sas, const char *leader_sb) {
+    if (!n || !leader_sb) return;
+    for (size_t i = 0; i < n; i++) ts_add_pair(sas[run[i]], leader_sb);
+}
+
 // Pairs every string cell of one file pair, by aligned (table, row, column),
 // and records the target file's tables for struct-setter substitution.
 static void ts_add_file(const char *boot_folder, const char *target_folder, const char *name, int file_idx) {
@@ -351,8 +376,14 @@ static void ts_add_file(const char *boot_folder, const char *target_folder, cons
                     int off = xbdat_u16(ta.meta + ia + 2);
                     int count = kind == 2 ? xbdat_u16(ta.meta + ia + 4) : 1;
                     if (off != xbdat_u16(tb.meta + ib + 2)) continue;
-                    for (int r = 0; r < ta.nrows; r++) {
-                        for (int k = 0; k < count; k++) {
+                    for (int k = 0; k < count; k++) {
+                        const char **sas = calloc(ta.nrows ? ta.nrows : 1, sizeof *sas);
+                        const char **sbs = calloc(ta.nrows ? ta.nrows : 1, sizeof *sbs);
+                        int *run = malloc((ta.nrows ? ta.nrows : 1) * sizeof *run);
+                        size_t run_n = 0;
+                        const char *leader_sb = NULL;
+                        if (!sas || !sbs || !run) { free(sas); free(sbs); free(run); continue; }
+                        for (int r = 0; r < ta.nrows; r++) {
                             size_t ca = (size_t)ta.rows_off + (size_t)r * ta.row_size + (size_t)off + 4u * (size_t)k;
                             size_t cb = (size_t)tb.rows_off + (size_t)r * tb.row_size + (size_t)off + 4u * (size_t)k;
                             if (ca + 4 > ta.limit || cb + 4 > tb.limit) continue;
@@ -362,9 +393,26 @@ static void ts_add_file(const char *boot_folder, const char *target_folder, cons
                             if (ra >= sla || rb >= slb) continue;
                             const char *sa = ba + ra, *sb = bb + rb;
                             if (!*sa || !memchr(sa, 0, sla - ra) || !memchr(sb, 0, slb - rb)) continue;
-                            if (!strcmp(sa, sb)) { ts_pairs_append(sa, strlen(sa), sb, strlen(sb)); continue; }  // identical in both languages (e.g. title strings): keep for whole-string reverse hits, or capture canonicalization substring-mangles them ("Button" -> JP for "Butt")
-                            ts_map_insert(sa, strlen(sa), sb, strlen(sb));
+                            sas[r] = sa;
+                            sbs[r] = sb;
                         }
+                        for (int r = 0; r < ta.nrows; r++) {
+                            const char *sa = sas[r], *sb = sbs[r];
+                            if (!sa) continue;  // empty/invalid boot row: not a beat, and does not break a run (pause rows sit between beats of a run)
+                            if (ts_is_undisp(sb, strlen(sb))) {
+                                if (!leader_sb) { ts_add_pair(sa, sb); continue; }  // no preceding merged row to repeat: keep the marker pair as before
+                                run[run_n++] = r;
+                                continue;
+                            }
+                            ts_flush_undisp_run(run, run_n, sas, leader_sb);
+                            run_n = 0;
+                            leader_sb = NULL;
+                            if (!*sb) { ts_add_pair(sa, sb); continue; }  // boot beat with empty target text
+                            leader_sb = sb;
+                            run[run_n++] = r;
+                        }
+                        ts_flush_undisp_run(run, run_n, sas, leader_sb);
+                        free(sas); free(sbs); free(run);
                     }
                 }
             }
@@ -387,6 +435,9 @@ static unsigned ts_va_next;
 typedef struct { uint64_t va; uint32_t row; char *boot, *target; } TsPairCache;
 static TsPairCache ts_pair_cache[1024];
 static unsigned ts_pair_next;
+typedef struct { uint64_t gb; uint32_t row; uint64_t synth_va; } TsSynthCache;
+static TsSynthCache ts_synth_cache[512];
+static unsigned ts_synth_next;
 
 static void ts_rescache_clear(void) {  // caller holds ts_map_lock
     memset(ts_va_cache, 0, sizeof ts_va_cache);
@@ -394,6 +445,8 @@ static void ts_rescache_clear(void) {  // caller holds ts_map_lock
     for (unsigned i = 0; i < 1024; i++) free(ts_pair_cache[i].boot), free(ts_pair_cache[i].target);
     memset(ts_pair_cache, 0, sizeof ts_pair_cache);
     ts_pair_next = 0;
+    memset(ts_synth_cache, 0, sizeof ts_synth_cache);
+    ts_synth_next = 0;
 }
 
 static void ts_ensure_map(int target) {
@@ -435,6 +488,9 @@ typedef struct {
     uint64_t table_va;  // struct overload only: BDAT table (for style-correct replay)
     uint32_t row;       // struct overload only: row id in table_va
     uint64_t partobj, partobj_vt;  // part resolved once at capture (the replay pump must not guest-call lookups)
+    uint64_t cap_owner;  // caption show-dispatch stamp (owner, generation): cleared beats must not replay
+    uint32_t cap_gen;
+    bool cap_stamped;
 } TsReg;
 
 static TsReg ts_reg[TS_REGISTRY];
@@ -453,6 +509,50 @@ static uint64_t ts_reg_partobj(uint64_t layout, uint32_t group, const char *part
         }
     pthread_mutex_unlock(&ts_reg_lock);
     return po;
+}
+
+// Caption/message show-clear lifecycle, from RE of the guest dispatchers
+// f_7000162960 (show) / f_7000162b80 (clear): the cutscene caption tick
+// (f_70004fa740) finds the current BDAT row by time (f_70004fa800) and shows
+// it through the show dispatcher, clearing (row 0) through the clear one.
+// Captures made while a show dispatch is on the stack are stamped with
+// (owner, generation); replay only re-sets a stamped part while its owner
+// is still visible at that generation, so a finished beat is never
+// resurrected after its clear (the stuck-subtitle bug).
+typedef struct { uint64_t owner; bool visible; uint32_t gen; } TsCaptionState;
+static TsCaptionState ts_caption_state[16];
+typedef struct { uint64_t owner; uint32_t gen; bool is_clear; } TsDispFrame;
+static TsDispFrame ts_disp_stack[16];
+static unsigned ts_disp_depth;
+
+static void ts_caption_stamp_locked(uint64_t *owner, uint32_t *gen, bool *stamped) {
+    *owner = 0, *gen = 0, *stamped = false;
+    if (!ts_disp_depth) return;
+    TsDispFrame *f = &ts_disp_stack[ts_disp_depth - 1];
+    if (!f->is_clear) *owner = f->owner, *gen = f->gen, *stamped = true;
+}
+
+static void ts_caption_set_state_locked(uint64_t owner, bool visible, uint32_t gen) {
+    for (unsigned i = 0; i < 16; i++)
+        if (ts_caption_state[i].owner == owner) {
+            ts_caption_state[i].visible = visible, ts_caption_state[i].gen = gen;
+            return;
+        }
+    for (unsigned i = 0; i < 16; i++)
+        if (!ts_caption_state[i].owner) {
+            ts_caption_state[i] = (TsCaptionState){owner, visible, gen};
+            return;
+        }
+}
+
+static bool ts_caption_entry_current(uint64_t owner, uint32_t gen) {
+    bool cur = false;
+    pthread_mutex_lock(&ts_reg_lock);
+    for (unsigned i = 0; i < 16; i++)
+        if (ts_caption_state[i].owner == owner)
+            cur = ts_caption_state[i].visible && ts_caption_state[i].gen == gen;
+    pthread_mutex_unlock(&ts_reg_lock);
+    return cur;
 }
 
 static void ts_capture(uint64_t layout, uint64_t vtable, uint32_t group, uint64_t part_va,
@@ -495,6 +595,7 @@ static void ts_capture(uint64_t layout, uint64_t vtable, uint32_t group, uint64_
         slot->from_struct = from_struct;
         slot->table_va = table_va;
         slot->row = row;
+        ts_caption_stamp_locked(&slot->cap_owner, &slot->cap_gen, &slot->cap_stamped);
         if (!slot->partobj && partobj) {
             slot->partobj = partobj;
             slot->partobj_vt = partobj_vt;
@@ -590,6 +691,14 @@ static bool ts_is_active(void) { return atomic_load(&ts_active); }
 static uint64_t ts_scratch_struct;
 static uint64_t ts_scratch_be50;
 static size_t ts_scratch_be50_cap;
+static uint64_t ts_scratch_evhandle;
+static size_t ts_scratch_evhandle_cap;
+// Pending event-setter (f_70003b36a0) capture: the entry hook records the
+// layout (owner+0x18 -> +0x40) and request (table,row); the be50 capture
+// inside the same synchronous setter call attaches it to the part entry.
+static uint64_t ts_evpend_layout, ts_evpend_table;
+static uint32_t ts_evpend_row;
+static bool ts_evpend_valid;
 static uint64_t ts_scratch_itemname;
 static size_t ts_scratch_itemname_cap;
 
@@ -614,7 +723,11 @@ typedef struct {
     uint32_t be50_row;
     uint8_t be50_param[64];
     bool has_be50;
-    uint64_t be50_layout;  // setter layout object (x19 at be50 entry): subtitle anchor adjustment target
+    uint64_t ev_layout;  // event dialogue layout (via f_70003b36a0 owner): replay redoes the wrapper's layout-shift/Button_mc positioning that be50 alone skips
+    uint64_t cap_owner;  // caption show-dispatch stamp (owner, generation): cleared beats must not replay
+    uint32_t cap_gen;
+    bool cap_stamped;
+    uint32_t reg_idx;  // snapshot only: registry slot index for O(1) currency checks
 } TsPartReg;
 
 static TsPartReg ts_part_reg[TS_REGISTRY];
@@ -658,6 +771,12 @@ static void ts_part_capture(uint64_t partobj, uint64_t vtable, const char *text,
         }
         slot->partobj = partobj;
     }
+    if (have_args && sink == 0x700057c810ull && slot->text &&
+        ((slot->sink == 0x700057bb60ull && slot->text_len == tlen && !memcmp(slot->text, text, tlen)) ||
+         slot->has_be50)) {  // be50 echo: on an event-dialogue part c810 only ever forwards the bf20 set (its text can differ from bf20's capture by tags/trailing bytes); keep the be50 form
+        pthread_mutex_unlock(&ts_reg_lock);  // c810 is the broadcast echo of the bb60/bf20 set just made: keep the genuine form/args for replay (c810 capture zeroed x5/x6 and cleared has_be50, losing event-line positioning on later toggles)
+        return;
+    }
     char *copy = malloc(tlen + 1);
     if (copy) {
         memcpy(copy, text, tlen + 1);
@@ -665,12 +784,15 @@ static void ts_part_capture(uint64_t partobj, uint64_t vtable, const char *text,
         slot->text = copy;
         slot->text_len = (uint32_t)tlen;
         slot->vtable = vtable;
+        ts_caption_stamp_locked(&slot->cap_owner, &slot->cap_gen, &slot->cap_stamped);
         if (have_args) {  // keep earlier style args when a wrapper-level capture has none
             slot->x2 = x2, slot->x3 = x3, slot->x4 = x4, slot->x5 = x5;
             slot->x6 = x6, slot->sink = sink;
             slot->have_args = true;
         }
         if (!(have_args && sink == 0x700057bf20ull)) slot->has_be50 = false;  // a non-bf20 set supersedes any be50 form
+        if (have_args && sink == 0x700057bf20ull && !slot->has_be50)
+            LOG("[textswap] bf20 capture without be50 form (mid-line toggle cannot replay): %.48s\n", slot->text ? slot->text : "?");
     }
     pthread_mutex_unlock(&ts_reg_lock);
 }
@@ -678,7 +800,7 @@ static void ts_part_capture(uint64_t partobj, uint64_t vtable, const char *text,
 // be50 entry capture (event-script lines): remember (table, row) and the
 // param struct bytes for replay through be50 itself. The verbatim text/args
 // still arrive moments later at the bf20 sink capture below.
-static void ts_part_capture_be50(uint64_t partobj, uint64_t table, uint32_t row, uint64_t param_va, uint64_t layout) {
+static void ts_part_capture_be50(uint64_t partobj, uint64_t table, uint32_t row, uint64_t param_va) {
     uint8_t param[64];
     for (unsigned i = 0; i < sizeof param; i++) param[i] = LD8(param_va + i);
     pthread_mutex_lock(&ts_reg_lock);
@@ -706,7 +828,11 @@ static void ts_part_capture_be50(uint64_t partobj, uint64_t table, uint32_t row,
     slot->be50_row = row;
     memcpy(slot->be50_param, param, sizeof param);
     slot->has_be50 = true;
-    slot->be50_layout = layout;
+    slot->ev_layout = 0;
+    if (ts_evpend_valid && ts_evpend_table == table && ts_evpend_row == row) {
+        slot->ev_layout = ts_evpend_layout;
+        ts_evpend_valid = false;
+    }
     pthread_mutex_unlock(&ts_reg_lock);
 }
 
@@ -1075,7 +1201,7 @@ void textswap_maplabel_enter(Cpu *c) {
 }
 
 typedef struct {
-    uint64_t obj, vtable, inner;
+    uint64_t obj, vtable, inner, inner_vt;
     uint64_t handle[3];  // widget handle struct copied from arg1 (24 bytes: owner, layout, group)
     uint64_t index;      // arg2 (landmark index)
 } TsMapToolReg;
@@ -1108,6 +1234,7 @@ void textswap_maptooltip_enter(Cpu *c) {
     }
     slot->vtable = LD64(obj);
     slot->inner = inner;
+    slot->inner_vt = LD64(inner);
     slot->handle[0] = LD64(c->x[1]);
     slot->handle[1] = LD64(c->x[1] + 8);
     slot->handle[2] = LD64(c->x[1] + 16);
@@ -1231,6 +1358,15 @@ static void ts_final_substitute(const char *text, size_t tlen, uint64_t *arg_slo
     free(other);
 }
 
+// Fresh guest allocation per replay text (never reused): bb60's descriptor
+// cache keys on the text pointer, so a reused scratch VA makes later
+// replays look unchanged and the glyphs stay in the previous language.
+static uint64_t ts_fresh_text_va(const char *txt, uint32_t tlen) {
+    uint64_t va = (uint64_t)(uintptr_t)hle_alloc(tlen + 1);
+    memcpy((void *)(uintptr_t)va, txt, tlen);
+    return va;
+}
+
 void textswap_final_plain_enter(Cpu *c) {  // f_700057c210: (part, char*)
     if (!ts_is_active()) return;  // boot-disabled: inert
     if (atomic_load(&ts_replaying)) return;
@@ -1261,6 +1397,54 @@ void textswap_final_plain_enter(Cpu *c) {  // f_700057c210: (part, char*)
     free(canon_owned);
 }
 
+void textswap_c810_enter(Cpu *c) {  // f_700057c810: (part, char* text, styleA, styleB, len) broadcast setter (forwards to children)
+    if (!ts_is_active()) return;  // boot-disabled: inert
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t part = c->x[0], text_va = c->x[1];
+    if (!part || !text_va) return;
+    char text[TS_MAX_TEXT];
+    size_t tlen = ts_read_guest_str(text_va, text, sizeof text);
+    if (!ts_plausible_text(text, tlen)) return;
+    bool on = atomic_load(&ts_on);
+    if (on) ts_ensure_map(ts_target_index());
+    const char *cap_text = text;
+    size_t cap_len = tlen;
+    char *canon_owned = NULL;
+    if ((on || ts_map_built()) && !ts_map_has(text, tlen) && ts_from_swap_copy(text_va)) {
+        canon_owned = ts_canonicalize(text, tlen);  // as in textswap_final_plain_enter
+        if (!canon_owned && on) { ts_part_invalidate(part); return; }
+        if (canon_owned) {
+            cap_text = canon_owned;
+            cap_len = strlen(canon_owned);
+        }
+    }
+    if (!canon_owned && !ts_map_has(text, tlen)) {
+        // bb60-internal copy: the pointer gate misses, but a whole-string
+        // reverse pair is unambiguous (native/host strings like "Monado
+        // Options" plural miss whole-string and stay untouched).
+        char *rv = ts_rev_lookup(text);
+        if (rv) { canon_owned = rv; cap_text = rv; cap_len = strlen(rv); }
+    }
+    ts_part_capture(part, LD64(part), cap_text, cap_len, c->x[2], c->x[3], (uint32_t)c->x[4], 0, 0, true, 0x700057c810ull);
+    if (!on && canon_owned)  // cached target-language text while off: display the boot string
+        c->x[1] = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, cap_text, cap_len);
+    ts_final_substitute(cap_text, cap_len, &c->x[1], NULL);
+    free(canon_owned);
+}
+
+void textswap_event_setter_enter(Cpu *c) {  // f_70003b36a0 entry: (owner, req{table@+0x10, row@+0x18, nameTable@+0x20, nameRow@+0x28})
+    if (!ts_is_active()) return;
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t owner = c->x[0], req = c->x[1];
+    if (!owner || !req) return;
+    uint64_t mid = LD64(owner + 0x18);
+    uint64_t layout = mid ? LD64(mid + 0x40) : 0;
+    ts_evpend_layout = layout;
+    ts_evpend_table = LD64(req + 0x10);
+    ts_evpend_row = (uint32_t)LD16(req + 0x18);
+    ts_evpend_valid = layout != 0 && ts_evpend_table != 0;
+}
+
 void textswap_final_struct_enter(Cpu *c) {  // f_700057be50/f_700057d000 entries: (part, char* text, len in bytes)
     if (!ts_is_active()) return;  // boot-disabled: inert
     if (atomic_load(&ts_replaying)) return;
@@ -1270,8 +1454,7 @@ void textswap_final_struct_enter(Cpu *c) {  // f_700057be50/f_700057d000 entries
         // capture the resolution form so the queued replay can re-set the current
         // autoplay line through be50 on toggle (only the next line, resolved
         // fresh, would otherwise pick up the new language).
-        // x19 still holds the setter's layout object (be50's prologue has not saved it yet)
-        ts_part_capture_be50(c->x[0], c->x[1], (uint32_t)c->x[2] & 0xffff, c->x[3], c->x[19]);
+        ts_part_capture_be50(c->x[0], c->x[1], (uint32_t)c->x[2] & 0xffff, c->x[3]);
         return;
     }
     uint64_t part = c->x[0], text_va = c->x[1];
@@ -1314,6 +1497,9 @@ static char *ts_resolve_guest_table(uint64_t table_va, uint32_t id, char *name_o
     uint16_t row_size = LD16(table_va + 8), key = LD16(table_va + 22);
     uint16_t mem_off = LD16(table_va + 32), nmem = LD16(table_va + 34);
     uint32_t str_off = LD32(table_va + 24), str_len = LD32(table_va + 28);
+    uint16_t base = LD16(table_va + 0x12);  // row ids are absolute: the guest resolver subtracts base_id (menu tables: 21569) - without this every struct capture on such tables silently failed to resolve
+    if (id < base) return NULL;
+    id -= base;
     if (id >= nrows) return NULL;
     size_t meta_end = hash_off > rows_off ? hash_off : rows_off;
     uint8_t *meta = malloc(meta_end ? meta_end : 1);
@@ -1545,6 +1731,68 @@ static bool ts_table_name(uint64_t table_va, char *name_out, size_t name_cap) {
 // language's table so every downstream consumer (including the dialogue
 // controller's bubble measuring) sees the target string. The (text, len)
 // form of the overload is untouched (first arg is not a BDAT table).
+// Point a hidden ([ML:undisp ]) row's string cell in our guest copy of the
+// target table at the neighbouring merged row repeated for this
+// beat (pair map), allocated just
+// past the copy (the resolver returns table + cell offset unchecked). Runs on
+// the resolve pair-cache miss only; the patched cell then serves fresh lines
+// and be50/controller replays alike, with their own fresh argument setup.
+static void ts_patch_undisp_cell(uint64_t boot_va, uint64_t gb, uint32_t row) {
+    uint16_t base = LD16(gb + 0x12);
+    if (row < base) return;
+    uint32_t idx = row - base;  // the guest resolver subtracts base_id
+    if (idx >= LD16(gb + 0x10)) return;
+    uint16_t row_size = LD16(gb + 8), rows_off = LD16(gb + 14), mem_off = LD16(gb + 32), nmem = LD16(gb + 34);
+    char tag[64];
+    ts_read_guest_str(0x70009ab7eaull, tag, sizeof tag);  // column-name tag f_70005108e0 resolves by
+    int coloff = -1, fallback = -1;
+    for (int m = 0; m < nmem; m++) {
+        uint16_t info = LD16(gb + mem_off + 6u * (unsigned)m);
+        uint16_t nameo = LD16(gb + mem_off + 6u * (unsigned)m + 4);
+        int kind = LD8(gb + info), vt = LD8(gb + info + 1);
+        if (vt != XBDAT_VT_STR || kind != 1) continue;  // the resolver only reads kind-1 string cells
+        int off = LD16(gb + info + 2);
+        if (fallback < 0) fallback = off;
+        if (tag[0] && nameo && !strcmp((const char *)(uintptr_t)(gb + nameo), tag)) { coloff = off; break; }
+    }
+    if (coloff < 0) coloff = fallback;
+    if (coloff < 0) return;
+    // Read the cell's current string directly: our guest copy is already
+    // descrambled, so ts_resolve_guest_table on it would descramble a second
+    // time and read garbage (the marker check could never match).
+    uint64_t cell_va = gb + rows_off + (size_t)idx * row_size + coloff;
+    char cur[64];
+    size_t curlen = ts_read_guest_str(gb + LD32(cell_va), cur, sizeof cur);
+    if (!ts_is_undisp(cur, curlen)) {
+        if (strstr(cur, "undisp")) LOG("[textswap] undisp row %u: cell reads \"%s\" (not the marker)\n", row, cur);
+        return;
+    }
+    char *jp = ts_resolve_guest_table(boot_va, row, NULL, 0);  // row id (resolver subtracts base_id itself)
+    if (!jp) { LOG("[textswap] undisp row %u: boot row resolve failed\n", row); return; }
+    uint32_t synth_len = 0;
+    char *synth = ts_translate_copy(jp, strlen(jp), &synth_len);
+    free(jp);
+    if (!synth || ts_is_undisp(synth, strlen(synth))) { LOG("[textswap] undisp row %u: no repeated line\n", row); free(synth); return; }
+    LOG("[textswap] undisp row %u: repeated line \"%s\"\n", row, synth);
+    uint64_t synth_va = 0;
+    pthread_mutex_lock(&ts_map_lock);
+    for (unsigned i = 0; i < 512; i++)
+        if (ts_synth_cache[i].gb == gb && ts_synth_cache[i].row == row) { synth_va = ts_synth_cache[i].synth_va; break; }
+    if (!synth_va) {
+        synth_va = (uint64_t)(uintptr_t)hle_alloc(strlen(synth) + 1);
+        memcpy((void *)(uintptr_t)synth_va, synth, strlen(synth) + 1);
+        TsSynthCache *slot = &ts_synth_cache[ts_synth_next];
+        ts_synth_next = (ts_synth_next + 1) & 511;
+        slot->gb = gb;
+        slot->row = row;
+        slot->synth_va = synth_va;
+    }
+    pthread_mutex_unlock(&ts_map_lock);
+    free(synth);
+    if (synth_va < gb || synth_va - gb > 0xffffff00ull) { LOG("[textswap] undisp row %u: synth VA out of cell range\n", row); return; }  // cell offset is 32-bit from the table base
+    ST32(cell_va, (uint32_t)(synth_va - gb));
+}
+
 void textswap_resolve_enter(Cpu *c) {
     if (!ts_is_active()) return;  // boot-disabled: fully inert, exactly as if no textswap code existed
     if (!atomic_load(&ts_on)) return;  // (also during replay: controller replays re-resolve)
@@ -1599,17 +1847,12 @@ void textswap_resolve_enter(Cpu *c) {
             slot->row = row;
             pthread_mutex_unlock(&ts_map_lock);
         }
+        ts_patch_undisp_cell(va, gb, row);  // hidden target row: point its cell at the repeated merged line in our guest copy
     } else if (jp && en) {
         ts_rev_insert(en, jp);  // pair-cache hit: refresh the reverse entry too (it may have been evicted; without this the sink/setter capture misses and invalidates the label, so restore cannot replay it)
     }
     free(jp), free(en);
 }
-
-// Length resolution f_70005108f0(table, row) -> UTF-16 length has the same
-// argument convention as the text resolver, so the same table swap applies.
-// Without it, be50/bf20 sets carry the boot length alongside target text and
-// the string builder's segment/layout math overflows on longer lines.
-void textswap_len_enter(Cpu *c) { textswap_resolve_enter(c); }
 
 // Drop a part's registry entry (stale text must never survive to replay):
 // called when a set arrives whose target text has no known boot pair, so the
@@ -1648,6 +1891,52 @@ static void ts_reg_invalidate(uint64_t layout, uint32_t group, const char *part)
 // resolution hook above and take the canonicalize-and-return path, so the
 // adjustment does not distort them, and capx4 is always stored verbatim.)
 
+// Caption show/clear dispatch entries (f_7000162960 / f_7000162b80), patched
+// in games/xcde/patches.py: track the synchronous dispatch stack so sink
+// captures stamp the (owner, generation) being shown; a completed clear
+// dispatch marks its owner hidden.
+void textswap_caption_show_enter(Cpu *c) {
+    if (!ts_is_active() || atomic_load(&ts_replaying)) return;
+    uint64_t owner = c->x[0];
+    if (!owner) return;
+    pthread_mutex_lock(&ts_reg_lock);
+    uint32_t gen = 1;
+    for (unsigned i = 0; i < 16; i++)
+        if (ts_caption_state[i].owner == owner) gen = ts_caption_state[i].gen + 1;
+    ts_caption_set_state_locked(owner, true, gen);
+    if (ts_disp_depth < 16)
+        ts_disp_stack[ts_disp_depth++] = (TsDispFrame){owner, gen, false};
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+void textswap_caption_show_exit(Cpu *c) {
+    (void)c;
+    if (!ts_is_active() || atomic_load(&ts_replaying)) return;
+    pthread_mutex_lock(&ts_reg_lock);
+    if (ts_disp_depth && !ts_disp_stack[ts_disp_depth - 1].is_clear) ts_disp_depth--;
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+void textswap_caption_clear_enter(Cpu *c) {
+    if (!ts_is_active() || atomic_load(&ts_replaying)) return;
+    if (!c->x[0]) return;
+    pthread_mutex_lock(&ts_reg_lock);
+    if (ts_disp_depth < 16)
+        ts_disp_stack[ts_disp_depth++] = (TsDispFrame){c->x[0], 0, true};
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+void textswap_caption_clear_exit(Cpu *c) {
+    (void)c;
+    if (!ts_is_active() || atomic_load(&ts_replaying)) return;
+    pthread_mutex_lock(&ts_reg_lock);
+    if (ts_disp_depth && ts_disp_stack[ts_disp_depth - 1].is_clear) {
+        ts_caption_set_state_locked(ts_disp_stack[ts_disp_depth - 1].owner, false, 0);
+        ts_disp_depth--;
+    }
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
 static void ts_sink_common(Cpu *c, uint64_t sink) {
     if (!ts_is_active()) return;  // boot-disabled: inert
     if (atomic_load(&ts_replaying)) return;
@@ -1667,7 +1956,7 @@ static void ts_sink_common(Cpu *c, uint64_t sink) {
     uint32_t capx4 = (uint32_t)c->x[4];
     if ((on || ts_map_built()) && !ts_map_has(text, tlen) && ts_from_swap_copy(text_va)) {  // canonicalize only substituted text (pointers into swapped guest copies); natively-EN boot strings (title/host labels) stay as captured
         canon_owned = ts_canonicalize(text, tlen);
-        if (!canon_owned && on) { ts_part_invalidate(part); return; }  // unknown pair while swapped: drop the stale entry so replay cannot resurrect old text on this part
+        if (!canon_owned && on) { LOG("[textswap] unpaired swapped text at sink (entry dropped): %.48s\n", text); ts_part_invalidate(part); return; }  // unknown pair while swapped: drop the stale entry so replay cannot resurrect old text on this part
         if (canon_owned) canon = canon_owned;
         // capx4 kept verbatim: it is a style parameter for direct bb60 labels
     }
@@ -1797,6 +2086,9 @@ RT_ON_RESET(textswap_reset) {
         memset(&ts_part_reg[i], 0, sizeof ts_part_reg[i]);
     }
     ts_part_count = ts_part_next = 0;
+    memset(ts_caption_state, 0, sizeof ts_caption_state);
+    memset(ts_disp_stack, 0, sizeof ts_disp_stack);
+    ts_disp_depth = 0;
     for (unsigned i = 0; i < ts_rev_count; i++) {
         free(ts_rev[i].en), free(ts_rev[i].jp);
         memset(&ts_rev[i], 0, sizeof ts_rev[i]);
@@ -1844,6 +2136,10 @@ typedef struct {
     uint64_t table_va;
     uint32_t row;
     uint64_t partobj, partobj_vt;
+    uint64_t cap_owner;
+    uint32_t cap_gen;
+    bool cap_stamped;
+    uint32_t reg_idx;  // snapshot only: registry slot index for O(1) currency checks
 } TsSnap;
 
 // After a controller replay the dialogue Msg part holds a fresh string
@@ -1889,6 +2185,8 @@ static TsPartReg *ts_q_part;
 static unsigned ts_q_part_n;
 static uint64_t *ts_q_doneparts;
 static unsigned ts_q_doneparts_n, ts_q_doneparts_cap;
+static uint64_t *ts_q_be50parts;  // partobjs with a be50-form stage-2 entry this toggle (stage 0 must not repaint them)
+static unsigned ts_q_be50parts_n, ts_q_be50parts_cap;
 static int ts_q_stage;  // 0 setters, 1 pill tails, 2 final sinks, 3 done
 static unsigned ts_q_idx;
 static bool ts_q_active, ts_q_on;
@@ -1909,6 +2207,8 @@ static void ts_q_free_all(void) {
     }
     free(ts_q_doneparts);
     ts_q_doneparts = NULL, ts_q_doneparts_n = ts_q_doneparts_cap = 0;
+    free(ts_q_be50parts);
+    ts_q_be50parts = NULL, ts_q_be50parts_n = ts_q_be50parts_cap = 0;
     ts_q_active = false;
     ts_q_stage = 0;
     ts_q_idx = 0;
@@ -1917,6 +2217,13 @@ static void ts_q_free_all(void) {
 static bool ts_q_setter_current(TsSnap *e) {
     pthread_mutex_lock(&ts_reg_lock);
     bool ok = false;
+    if (e->reg_idx < ts_reg_count) {  // O(1) slot check (linear scan over 8192 slots per entry made toggles crawl)
+        TsReg *r = &ts_reg[e->reg_idx];
+        if (r->layout == e->layout && r->group == e->group && r->part && e->part && !strcmp(r->part, e->part))
+            ok = r->text && e->text && !strcmp(r->text, e->text) && r->from_struct == e->from_struct &&
+                 r->table_va == e->table_va && r->row == e->row;
+        if (ok || (r->layout == e->layout && r->group == e->group)) { pthread_mutex_unlock(&ts_reg_lock); return ok; }
+    }
     for (unsigned i = 0; i < ts_reg_count; i++) {
         TsReg *r = &ts_reg[i];
         if (r->layout == e->layout && r->group == e->group && r->part && e->part && !strcmp(r->part, e->part)) {
@@ -1932,6 +2239,14 @@ static bool ts_q_setter_current(TsSnap *e) {
 static bool ts_q_part_current(TsPartReg *e) {
     pthread_mutex_lock(&ts_reg_lock);
     bool ok = false;
+    if (e->reg_idx < ts_part_count && ts_part_reg[e->reg_idx].partobj == e->partobj) {  // O(1) slot check
+        TsPartReg *r = &ts_part_reg[e->reg_idx];
+        ok = r->text && e->text && !strcmp(r->text, e->text) && r->have_args == e->have_args &&
+             r->sink == e->sink && r->x2 == e->x2 && r->x3 == e->x3 && r->x4 == e->x4 &&
+             r->x5 == e->x5 && r->x6 == e->x6;
+        pthread_mutex_unlock(&ts_reg_lock);
+        return ok;
+    }
     for (unsigned i = 0; i < ts_part_count; i++) {
         TsPartReg *r = &ts_part_reg[i];
         if (r->partobj == e->partobj) {
@@ -1974,6 +2289,8 @@ static void ts_q_note_set(Cpu *cpu, TsSnap *e) {
 static bool ts_exec_setter(Cpu *cpu, TsSnap *e, bool on) {
         if (!e->layout || !e->part || !e->text) return false;
         if (!LD32(e->layout + 0x18) || LD64(e->layout) != e->vtable) return false;  // layout gone
+        if (e->partobj && e->partobj_vt && LD64(e->partobj) != e->partobj_vt) return false;  // part gone/reused since capture: replaying can block ~9.5s in the guest part scan (f_700057a830) on a stale layout
+        if (e->cap_stamped && !ts_caption_entry_current(e->cap_owner, e->cap_gen)) return false;  // caption beat cleared since capture: do not re-show it (stuck subtitle)
         if (ts_is_digit_text(e->text, e->text_len)) return false;  // digit debug/formatted text: never replay (descriptor remnant risk)
         if (e->from_struct && e->table_va &&
             !memcmp((const void *)(uintptr_t)e->table_va, "BDAT", 4)) {
@@ -1986,87 +2303,105 @@ static bool ts_exec_setter(Cpu *cpu, TsSnap *e, bool on) {
             if (!part_va || ts_read_guest_str(part_va, check, sizeof check) != strlen(e->part) ||
                 strcmp(check, e->part))
                 part_va = ts_guest_copy(&ts_scratch_part, &ts_scratch_part_cap, e->part, strlen(e->part));
-            ST64(ts_scratch_handle, e->layout);
-            ST32(ts_scratch_handle + 8, e->group);
             ST64(ts_scratch_struct, e->table_va);
             ST32(ts_scratch_struct + 8, e->row);
-            cpu->x[0] = ts_scratch_handle;
-            cpu->x[1] = part_va;
-            cpu->x[2] = ts_scratch_struct;
-            guest_call(cpu, TS_SETTER2);
+            if (e->partobj) {  // resolved at capture (validity checked above): call c160 directly, bypassing setter2's a830 name scan (loops forever on dying layouts - freeze under F6 spam)
+                cpu->x[0] = e->partobj;
+                cpu->x[1] = ts_scratch_struct;
+                guest_call(cpu, 0x700057c160ull);
+            } else {
+                ST64(ts_scratch_handle, e->layout);
+                ST32(ts_scratch_handle + 8, e->group);
+                cpu->x[0] = ts_scratch_handle;
+                cpu->x[1] = part_va;
+                cpu->x[2] = ts_scratch_struct;
+                guest_call(cpu, TS_SETTER2);
+            }
             return true;
         }
         if (!on && ts_is_numeric(e->text, e->text_len) && !ts_map_has(e->text, e->text_len)) return false;  // formatted number: never substituted, replay only risks scratch over-reads
         char *owned = NULL;
         const char *txt = e->text;
         uint32_t tlen = e->text_len;
+        if (!on && ts_map_built() && !ts_map_has(txt, tlen)) {
+            owned = ts_rev_lookup(txt);  // stored text is the target string (capture raced a toggle spam): restore its boot pair
+            if (owned) { LOG("[textswap] setter replay: target-captured label restored to boot text: %.40s\n", owned); txt = owned; tlen = (uint32_t)strlen(owned); }
+        }
         if (on) {
             owned = ts_translate_copy(e->text, e->text_len, &tlen);
+            if (!owned && ts_map_built() && !ts_map_has(e->text, e->text_len)) {
+                char *can = ts_canonicalize(e->text, e->text_len);  // stored text is already the target string: translate its boot pair instead
+                if (can) { owned = ts_translate_copy(can, strlen(can), &tlen); free(can); }
+            }
             if (!owned) owned = ts_may_substitute(e->text, e->text_len) ? ts_substitute_dir(e->text, e->text_len, true) : NULL;  // composed label: swap its parts
             if (!owned) return false;  // no pair: the label stays in the boot language
+            if (ts_is_undisp(owned, strlen(owned))) { free(owned); return false; }  // hidden in target language: leave the on-screen label as-is
             tlen = (uint32_t)strlen(owned);
             txt = owned;
         }
-        uint64_t text_va = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, txt, tlen);
+        uint64_t text_va = ts_fresh_text_va(txt, tlen);  // fresh VA per replay: bb60's descriptor cache keys on the text pointer and skips the glyph rebuild for a reused scratch VA
         free(owned);
         uint64_t part_va = e->part_va;
         char check[TS_MAX_PART];
         if (!part_va || ts_read_guest_str(part_va, check, sizeof check) != strlen(e->part) ||
             strcmp(check, e->part))
             part_va = ts_guest_copy(&ts_scratch_part, &ts_scratch_part_cap, e->part, strlen(e->part));
-        ST64(ts_scratch_handle, e->layout);
-        ST32(ts_scratch_handle + 8, e->group);
-        cpu->x[0] = ts_scratch_handle;
-        cpu->x[1] = part_va;
-        cpu->x[2] = text_va;
-        guest_call(cpu, TS_SETTER);
+        if (e->partobj) {  // resolved at capture: call c210 directly, bypassing setter1's a830 name scan (freeze on dying layouts, see struct branch)
+            cpu->x[0] = e->partobj;
+            cpu->x[1] = text_va;
+            guest_call(cpu, 0x700057c210ull);
+        } else {
+            ST64(ts_scratch_handle, e->layout);
+            ST32(ts_scratch_handle + 8, e->group);
+            cpu->x[0] = ts_scratch_handle;
+            cpu->x[1] = part_va;
+            cpu->x[2] = text_va;
+            guest_call(cpu, TS_SETTER);
+        }
         return true;
     return false;
 }
 
+static uint64_t ts_evpos_part, ts_evpos_layout, ts_evpos_vt;
+static float ts_evpos_v8, ts_evpos_meas;
+static int ts_evpos_frames;
 
-
-
-
-static bool ts_guest_sane(uint64_t p) { return p >= 0x7000000000ull && p < 0x8000000000ull; }
-
-// Subtitle block X placement comes from the layout-animated node offset
-// (+0xd0 on the layout canvas node; the setter's own f_7000579a10 store is
-// transient - its measured layout-canvas width reads 0). JP and EN layouts
-// anchor the block differently (~140px apart in stock screenshots), and the
-// boot-language layout is what a swapped session has, so a swapped line sits
-// ~140px off its stock position. Nudge the stored offset toward the target
-// layout's anchor by a constant derived from stock-vs-swapped screenshots
-// (~90 canvas units at ~1.48px/unit, measured), signed by boot folder and direction.
-static void ts_event_anchor_adjust(Cpu *cpu, uint64_t layout, bool on) {
-    if (!ts_guest_sane(layout)) return;
-    uint64_t lcan = LD64(layout + 0x38);
-    if (!ts_guest_sane(lcan)) return;
-    uint64_t sing = LD64(0x7000b949b8ull);
-    if (!ts_guest_sane(sing)) return;
-    int32_t idx = (int32_t)LD32(sing);
-    if (idx < -100 || idx >= 100000) return;
-    uint64_t node = lcan + (uint64_t)(int64_t)idx * 0x3cull;
-    if (!ts_guest_sane(node)) return;
-    uint32_t bx = LD32(node + 0xd0);
-    float cur;
-    memcpy(&cur, &bx, 4);
-    if (!(cur > -100000.0f && cur < 100000.0f)) return;
-    const char *bf = ts_boot_folder();
-    bool boot_jp = bf && !strcmp(bf, "jp");
-    float delta = (boot_jp ? -90.0f : 90.0f) * (on ? 1.0f : -1.0f);
-    float want = cur + delta;
-    uint32_t bw;
-    memcpy(&bw, &want, 4);
-    cpu->v[0] = bw;
-    cpu->v[1] = 0;
-    cpu->x[0] = layout;
-    guest_call(cpu, 0x7000579a10ull);  // stores s0 to node+0xd0 (see f_700074e6a0)
+// The GFx position setter (f_700074e6a0, via f_7000579a10 / f_70001b5080)
+// writes obj+idx*0x3c+0xd0 with idx from a global that alternates 0/1 per
+// frame: a single call lands in one slot only, leaving the other slot with
+// the previous language's layout shift / Button_mc position (traces showed
+// read-back alternating between the replay value and the boot value). The
+// native setter runs at a deterministic frame phase; our replay does not.
+// Re-apply on following frames until both slots have been written.
+static void ts_ev_apply_pos(Cpu *cpu, uint64_t layout, float v8, bool play) {
+    float shift = -0.5f * v8;
+    Cpu tmp = *cpu;
+    tmp.x[0] = layout;
+    memcpy(&tmp.v[0], &shift, sizeof shift);
+    tmp.v[1] = 0;
+    guest_call(&tmp, 0x7000579a10ull);  // layout position (shift, 0)
+    uint64_t hbuf[2] = {layout, 0};
+    uint64_t handle_va = ts_guest_copy(&ts_scratch_evhandle, &ts_scratch_evhandle_cap, (const char *)hbuf, sizeof hbuf);
+    float bx = v8 + 2.0f;
+    tmp = *cpu;
+    tmp.x[0] = handle_va;
+    tmp.x[1] = 0x70009b8698ull;  // "Button_mc"
+    memcpy(&tmp.v[0], &bx, sizeof bx);
+    tmp.v[1] = 0;
+    guest_call(&tmp, 0x70001b5080ull);  // set Button_mc position (bx, 0)
+    if (play) {
+        tmp = *cpu;
+        tmp.x[0] = handle_va;
+        tmp.x[1] = 0x70009b8698ull;
+        tmp.x[2] = 0x70009b6095ull;  // "on_loop"
+        guest_call(&tmp, 0x70001b49b0ull);  // play Button_mc "on_loop"
+    }
 }
 
 static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                 if (!e->text || !e->have_args) return false;
                 if (LD64(e->partobj) != e->vtable) return false;  // part gone or reused
+                if (e->cap_stamped && !ts_caption_entry_current(e->cap_owner, e->cap_gen)) return false;  // caption beat cleared since capture: do not re-show it (stuck subtitle)
                 if (ts_is_digit_text(e->text, e->text_len)) return false;  // digit debug/formatted text: never replay (descriptor remnant risk)
                 if (e->sink == 0x700057bf20ull) {
                     // Dialogue sink: controller-owned lines replay synchronously
@@ -2082,13 +2417,36 @@ static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                     cpu->x[2] = e->be50_row;
                     cpu->x[3] = param_va;
                     guest_call(cpu, 0x700057be50ull);
-                    ts_event_anchor_adjust(cpu, e->be50_layout, on);
                     ts_force_reveal_part(e->partobj);  // the re-set restarts the typewriter; show the line complete
+                    // The setter wrapper (f_70003b36a0) recomputes the layout
+                    // shift and Button_mc position from the measured text
+                    // after be50; replaying be50 alone kept the boot
+                    // language's values (A prompt overlapping the EN text).
+                    if (e->ev_layout && LD64(e->ev_layout) && LD64(e->ev_layout + 0x38) && LD64(e->partobj + 0x38)) {
+                        Cpu tmp = *cpu;
+                        tmp.x[0] = e->partobj;
+                        guest_call(&tmp, 0x700057d0e0ull);  // measured text length as float (s0)
+                        uint32_t mbits = (uint32_t)tmp.v[0];
+                        float meas, floor_v;
+                        memcpy(&meas, &mbits, sizeof meas);
+                        uint32_t fbits = LD32(0x70009d3c2cull);
+                        memcpy(&floor_v, &fbits, sizeof floor_v);
+                        float v8 = meas * 1.25f;
+                        if (v8 < floor_v) v8 = floor_v;
+                        LOG("[textswap] event replay positioning: meas=%.1f v8=%.1f\n", meas, v8);
+                        ts_ev_apply_pos(cpu, e->ev_layout, v8, true);
+                        // Re-apply on the next frames so both GFx slots (frame-parity indexed) receive the shift/button values; see ts_ev_apply_pos.
+                        ts_evpos_part = e->partobj; ts_evpos_layout = e->ev_layout; ts_evpos_vt = e->vtable;
+                        ts_evpos_v8 = v8; ts_evpos_meas = meas; ts_evpos_frames = 3;
+                    }
                     return true;
                 }
+                char *owned = NULL;
+                const char *txt = e->text;
+                uint32_t tlen = e->text_len;
                 if (!on && !ts_map_has(e->text, e->text_len)) {
-                    char *rv = ts_rev_lookup(e->text);
-                    if (!rv) {
+                    owned = ts_rev_lookup(e->text);  // stored text is the target string (capture raced a toggle spam): restore its boot pair instead of replaying it as-is
+                    if (!owned) {
                         // Composed canonical text (e.g. art name + description) is in neither
                         // whole-string map: when it contains boot-language parts it was
                         // canonicalized at capture and must replay as-is on restore.
@@ -2096,19 +2454,21 @@ static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                         char *sub = ts_substitute_dir(e->text, e->text_len, true);
                         if (!sub) return false;  // no pair in either cache: never substituted
                         free(sub);
-                    } else free(rv);
+                    } else { txt = owned; tlen = (uint32_t)strlen(owned); }
                 }
-                char *owned = NULL;
-                const char *txt = e->text;
-                uint32_t tlen = e->text_len;
                 if (on) {
                     owned = ts_translate_copy(e->text, e->text_len, &tlen);
+                    if (!owned && ts_map_built() && !ts_map_has(e->text, e->text_len)) {
+                        char *can = ts_canonicalize(e->text, e->text_len);  // stored text is already the target string: translate its boot pair instead
+                        if (can) { owned = ts_translate_copy(can, strlen(can), &tlen); free(can); }
+                    }
                     if (!owned) owned = ts_may_substitute(e->text, e->text_len) ? ts_substitute_dir(e->text, e->text_len, true) : NULL;  // composed label: swap its parts
                     if (!owned) return false;  // no pair: stays in the boot language
+                    if (ts_is_undisp(owned, strlen(owned))) { free(owned); return false; }  // hidden in target language: leave the on-screen line as-is
                     tlen = (uint32_t)strlen(owned);
                     txt = owned;
                 }
-                uint64_t text_va = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, txt, tlen);
+                uint64_t text_va = ts_fresh_text_va(txt, tlen);  // fresh VA per replay: bb60's descriptor cache keys on the text pointer and skips the glyph rebuild for a reused scratch VA
                 free(owned);
                 cpu->x[0] = e->partobj;
                 cpu->x[1] = text_va;
@@ -2117,6 +2477,16 @@ static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                 cpu->x[4] = e->x4;  // captured verbatim: for direct bb60 labels x4 is a style parameter, not a text length (adjusting it by the length delta produced oversized fonts)
                 cpu->x[5] = e->x5;
                 cpu->x[6] = e->x6;
+                if (e->sink == 0x700057c810ull) {
+                    guest_call(cpu, 0x700057bb60ull);  // guest set order is bb60 then c810 broadcast; bb60 carries the displayed text, c810 alone did not move it
+                    cpu->x[0] = e->partobj;
+                    cpu->x[1] = text_va;
+                    cpu->x[2] = e->x2;
+                    cpu->x[3] = e->x3;
+                    cpu->x[4] = e->x4;
+                    guest_call(cpu, 0x700057c810ull);
+                    return true;
+                }
                 guest_call(cpu, 0x700057bb60ull);
                 return true;
     return false;
@@ -2202,6 +2572,18 @@ static bool ts_exec_pill(Cpu *cpu, TsPillReg *e) {
 }
 
 static void ts_replay_pump(Cpu *game) {
+    if (ts_evpos_frames > 0) {  // re-apply event positioning into the other GFx slot (see ts_ev_apply_pos)
+        ts_evpos_frames--;
+        uint64_t o38 = ts_evpos_part ? LD64(ts_evpos_part + 0x38) : 0;
+        bool valid = ts_evpos_part && LD64(ts_evpos_part) == ts_evpos_vt && o38 &&
+                     (float)LD16(o38 + 0x2d6) == ts_evpos_meas && ts_evpos_layout && LD64(ts_evpos_layout + 0x38);
+        if (!valid) ts_evpos_frames = 0;  // line advanced: native setter owns positioning now
+        else {
+            Cpu tmp = *game;
+            tmp.sp = (tmp.sp - 0x400) & ~15ull;
+            ts_ev_apply_pos(&tmp, ts_evpos_layout, ts_evpos_v8, false);
+        }
+    }
     if (!ts_q_active) return;
     Cpu cpu = *game;
     cpu.sp = (cpu.sp - 0x400) & ~15ull;
@@ -2215,7 +2597,11 @@ static void ts_replay_pump(Cpu *game) {
             while (ts_q_idx < ts_q_snap_n) {
                 if (done_now && plat_now_ns() / 1000000ull >= deadline) { atomic_store(&ts_replaying, false); return; }
                 TsSnap *se = &ts_q_snap[ts_q_idx];
-                if (ts_q_setter_current(se) && ts_exec_setter(&cpu, se, ts_q_on)) {
+                bool skip_setter = false;  // be50-form parts (event dialogue) repaint through be50 (synchronously in ts_replay): a setter-stage repaint here substitutes composed text partially and its echo can invalidate the slot, breaking the repair (mixed-language lines)
+                if (se->partobj)
+                    for (unsigned pi = 0; pi < ts_q_be50parts_n; pi++)
+                        if (ts_q_be50parts[pi] == se->partobj) { skip_setter = true; break; }
+                if (!skip_setter && ts_q_setter_current(se) && ts_exec_setter(&cpu, se, ts_q_on)) {
                     ts_q_replayed++;
                     ts_q_note_set(&cpu, se);
                 }
@@ -2241,9 +2627,12 @@ static void ts_replay_pump(Cpu *game) {
         if (ts_q_stage == 2) {
             while (ts_q_idx < ts_q_part_n) {
                 if (done_now && plat_now_ns() / 1000000ull >= deadline) { atomic_store(&ts_replaying, false); return; }
-                TsPartReg *e = &ts_q_part[ts_q_idx];
-                if (!ts_q_part_done(e->partobj) && ts_q_part_current(e) && ts_exec_part(&cpu, e, ts_q_on))
+                TsPartReg *e = &ts_q_part[ts_q_part_n - 1 - ts_q_idx];  // reverse order: most recently captured (menu entries) replay first, so spam supersession cannot starve them
+                bool cur = ts_q_part_current(e) && (!ts_q_part_done(e->partobj) || (e->sink == 0x700057bf20ull && e->has_be50));  // be50 entries always exec when current: stage0 may already have repainted the part, but the event layout-shift/Button positioning lives only in this branch
+                if (cur && ts_exec_part(&cpu, e, ts_q_on))
                     ts_q_replayed++;
+                else if (e->sink == 0x700057bf20ull && e->text)
+                    LOG("[textswap] bf20 part replay skipped (current=%d): %.48s\n", cur ? 1 : 0, e->text);
                 ts_q_idx++;
                 done_now++;
             }
@@ -2269,17 +2658,25 @@ static void *ts_map_thread(void *arg) {
 
 static void ts_replay(Cpu *game, bool on) {
     ts_q_free_all();  // a fresh toggle supersedes any in-flight spread
+    ts_evpos_frames = 0;  // superseded: the new toggle's exec re-arms if needed
     // Deferred stage 0 snapshot: setter-registry labels (pumped per tick).
     pthread_mutex_lock(&ts_reg_lock);
-    ts_q_snap_n = ts_reg_count;
-    ts_q_snap = malloc((ts_q_snap_n ? ts_q_snap_n : 1) * sizeof *ts_q_snap);
+    unsigned reg_cap = ts_reg_count;
+    ts_q_snap = malloc((reg_cap ? reg_cap : 1) * sizeof *ts_q_snap);
+    ts_q_snap_n = 0;
     if (ts_q_snap) {
-        for (unsigned i = 0; i < ts_q_snap_n; i++) {
-            ts_q_snap[i] = (TsSnap){ts_reg[i].layout, ts_reg[i].vtable, ts_reg[i].part_va, ts_reg[i].group,
+        for (unsigned i = 0; i < reg_cap; i++) {
+            // Live entries only: snapshot/pump cost must stay proportional to
+            // visible labels, not the (8192-slot) registry history.
+            if (!ts_reg[i].text || !ts_reg[i].layout || !LD32(ts_reg[i].layout + 0x18) ||
+                LD64(ts_reg[i].layout) != ts_reg[i].vtable ||
+                ts_is_digit_text(ts_reg[i].text, ts_reg[i].text_len)) continue;
+            ts_q_snap[ts_q_snap_n++] = (TsSnap){ts_reg[i].layout, ts_reg[i].vtable, ts_reg[i].part_va, ts_reg[i].group,
                                ts_reg[i].part ? strdup(ts_reg[i].part) : NULL,
-                               ts_reg[i].text ? strdup(ts_reg[i].text) : NULL, ts_reg[i].text_len,
+                               strdup(ts_reg[i].text), ts_reg[i].text_len,
                                ts_reg[i].from_struct, ts_reg[i].table_va, ts_reg[i].row,
-                               ts_reg[i].partobj, ts_reg[i].partobj_vt};
+                               ts_reg[i].partobj, ts_reg[i].partobj_vt, ts_reg[i].cap_owner, ts_reg[i].cap_gen,
+                               ts_reg[i].cap_stamped, i};
         }
     }
     pthread_mutex_unlock(&ts_reg_lock);
@@ -2326,6 +2723,7 @@ static void ts_replay(Cpu *game, bool on) {
                     uint32_t olen = 0;
                     owned = ts_translate_copy(e->text, strlen(e->text), &olen);
                     if (!owned) continue;
+                    if (ts_is_undisp(owned, olen)) { free(owned); continue; }  // hidden in target language: leave the on-screen line as-is
                     txt = owned;
                     tlen = olen;
                 }
@@ -2370,6 +2768,7 @@ static void ts_replay(Cpu *game, bool on) {
                         owned = ts_translate_copy(e->text, tlen, &tlen);
                         if (!owned) owned = ts_may_substitute(e->text, strlen(e->text)) ? ts_substitute_dir(e->text, strlen(e->text), true) : NULL;
                         if (!owned) continue;  // no pair: the name stays in the boot language
+                        if (ts_is_undisp(owned, strlen(owned))) { free(owned); continue; }  // hidden in target language: leave the on-screen name as-is
                         tlen = (uint32_t)strlen(owned);
                         txt = owned;
                     }
@@ -2481,6 +2880,19 @@ static void ts_replay(Cpu *game, bool on) {
                 TsMapToolReg *e = &tsnap[i];
                 if (LD64(e->obj) != e->vtable) continue;
                 if (LD64(e->obj + 8) != e->inner) continue;
+                // The wrapper dereferences the inner object and the handle's layout:
+                // a reused inner or dead layout reached a vcall through a null slot
+                // (FATAL: no function at 0 via f_7000579860). Same plausibility
+                // checks as ts_map_lookup_part, minus its guest-call lookup.
+                if (LD64(e->inner) != e->inner_vt) continue;
+                uint64_t layout = e->handle[1];
+                if (layout < 0x7000000000ull || layout >= 0x8000000000ull) continue;
+                uint64_t lvt = LD64(layout);
+                if (lvt < 0x7000000000ull || lvt >= 0x7100000000ull) continue;
+                uint32_t alive = LD32(layout + 0x18);
+                if (!alive || alive == 0xFFFFFFFFu) continue;
+                uint64_t sess = LD64(layout + 0x38);
+                if (sess < 0x7000000000ull || sess >= 0x8000000000ull) continue;
                 uint64_t h_va = ts_guest_copy(&ts_scratch_map, &ts_scratch_map_cap, (const char *)e->handle, 24);
                 cpu.x[0] = e->obj;
                 cpu.x[1] = h_va;
@@ -2557,16 +2969,50 @@ static void ts_replay(Cpu *game, bool on) {
     if (!ts_q_pill) ts_q_pill_n = 0;
     // Deferred stage 2 snapshot: final-sink (bb60) labels.
     pthread_mutex_lock(&ts_reg_lock);
-    ts_q_part_n = ts_part_count;
-    ts_q_part = malloc((ts_q_part_n ? ts_q_part_n : 1) * sizeof *ts_q_part);
+    unsigned part_cap = ts_part_count;
+    ts_q_part = malloc((part_cap ? part_cap : 1) * sizeof *ts_q_part);
+    ts_q_part_n = 0;
     if (ts_q_part) {
-        for (unsigned i = 0; i < ts_q_part_n; i++) {
-            ts_q_part[i] = ts_part_reg[i];
-            ts_q_part[i].text = ts_part_reg[i].text ? strdup(ts_part_reg[i].text) : NULL;
+        for (unsigned i = 0; i < part_cap; i++) {
+            // Live entries only (see stage 0): dead/digit/no-arg slots would
+            // fail exec validation anyway and only slow the pump spread.
+            if (!ts_part_reg[i].text || !ts_part_reg[i].have_args || !ts_part_reg[i].partobj ||
+                LD64(ts_part_reg[i].partobj) != ts_part_reg[i].vtable ||
+                ts_is_digit_text(ts_part_reg[i].text, ts_part_reg[i].text_len)) continue;
+            ts_q_part[ts_q_part_n] = ts_part_reg[i];
+            ts_q_part[ts_q_part_n].text = strdup(ts_part_reg[i].text);
+            ts_q_part[ts_q_part_n].reg_idx = i;
+            ts_q_part_n++;
+            if (ts_part_reg[i].has_be50 && ts_part_reg[i].sink == 0x700057bf20ull) {
+                if (ts_q_be50parts_n == ts_q_be50parts_cap) {
+                    unsigned ncap = ts_q_be50parts_cap ? ts_q_be50parts_cap * 2 : 16;
+                    uint64_t *np = realloc(ts_q_be50parts, ncap * sizeof *np);
+                    if (np) { ts_q_be50parts = np; ts_q_be50parts_cap = ncap; }
+                }
+                if (ts_q_be50parts_n < ts_q_be50parts_cap) ts_q_be50parts[ts_q_be50parts_n++] = ts_part_reg[i].partobj;
+            }
         }
     }
     pthread_mutex_unlock(&ts_reg_lock);
     if (!ts_q_part) ts_q_part_n = 0;
+
+    {  // Event-dialogue (be50-form) lines replay synchronously, like the
+       // controller stage above: during cutscenes they are the visible text,
+       // and waiting for the deferred stage-2 spread left seconds of
+       // mixed-language frames (name swapped, body still in the boot language).
+        unsigned kept = 0;
+        for (unsigned i = 0; i < ts_q_part_n; i++) {
+            TsPartReg *e = &ts_q_part[i];
+            if (e->has_be50 && e->sink == 0x700057bf20ull && ts_q_part_current(e) && ts_exec_part(&cpu, e, on)) {
+                replayed++;
+                free(e->text);
+                continue;  // consumed: drop from the deferred snapshot
+            }
+            if (kept != i) ts_q_part[kept] = *e;
+            kept++;
+        }
+        ts_q_part_n = kept;
+    }
 
     ts_q_on = on;
     ts_q_replayed_sync = replayed;

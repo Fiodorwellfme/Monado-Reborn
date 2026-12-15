@@ -2054,10 +2054,35 @@ PATCHES[0x700057d000] = SyncedOpPatch(0xf81b0ff9, 'textswap_final_struct_enter',
                                       'f_700057d000 entry: live text swap final capture/substitute')
 PATCHES[0x700057bf20] = SyncedOpPatch(0xd10203ff, 'textswap_bf20_enter', 'T-TEXTSWAP',
                                       'f_700057bf20 entry: live text swap final sink (dialogue)')
+PATCHES[0x700057c810] = SyncedOpPatch(0xd10183ff, 'textswap_c810_enter', 'T-TEXTSWAP',
+                                      'f_700057c810 entry: live text swap broadcast-sink capture/substitute')
+PATCHES[0x70003b36a0] = SyncedOpPatch(0xd10243ff, 'textswap_event_setter_enter', 'T-TEXTSWAP',
+                                      'f_70003b36a0 entry: event dialogue setter (layout capture for Button_mc replay positioning)')
+
+# Caption/message show-clear dispatchers (RE: f_70004fa740 tick -> f_7000162170
+# -> f_7000162960 show, f_7000162210 -> f_7000162b80 clear). Entry hooks push
+# the synchronous dispatch frame; ret hooks pop it / publish the clear, so
+# sink captures stamp (owner, generation) and replay never resurrects a
+# cleared caption beat (stuck subtitles in gameplay after a cutscene).
+def _caption_dispatch_exit(handler):
+    def emit(gen, addr):
+        ins = gen.lift(addr)
+        if ins.kind not in ('op', 'ret'):
+            raise ValueError(f'{addr:#x}: caption dispatch exit requires a plain instruction, got {ins.kind}')
+        return '{ extern void %s(Cpu *); %s(c); } ' % (handler, handler) + (ins.code or 'return;')
+    return emit
+
+
+PATCHES[0x7000162960] = SyncedOpPatch(0xa9bd57f6, 'textswap_caption_show_enter', 'T-TEXTSWAP',
+                                      'f_7000162960 entry: message/caption show dispatch (stuck-subtitle gate)')
+PATCHES[0x7000162ab0] = Patch(0xd65f03c0, _caption_dispatch_exit('textswap_caption_show_exit'), 'T-TEXTSWAP',
+                              'f_7000162960 ret: caption show dispatch exit')
+PATCHES[0x7000162b80] = SyncedOpPatch(0xa9bd57f6, 'textswap_caption_clear_enter', 'T-TEXTSWAP',
+                                      'f_7000162b80 entry: message/caption clear dispatch (stuck-subtitle gate)')
+PATCHES[0x7000162cd0] = Patch(0xd65f03c0, _caption_dispatch_exit('textswap_caption_clear_exit'), 'T-TEXTSWAP',
+                              'f_7000162b80 ret: caption clear dispatch exit')
 PATCHES[0x70005108e0] = SyncedOpPatch(0x2a0103e2, 'textswap_resolve_enter', 'T-TEXTSWAP',
                                       'f_70005108e0 entry: live text swap BDAT resolution substitution')
-PATCHES[0x70005108f0] = SyncedOpPatch(0xa9bf7bfd, 'textswap_len_enter', 'T-TEXTSWAP',
-                                      'f_70005108f0 entry: live text swap BDAT length resolution (partner of 5108e0)')
 PATCHES[0x7000295740] = SyncedOpPatch(0xd10303ff, 'textswap_ctrl_enter', 'T-TEXTSWAP',
                                       'f_7000295740 entry: live text swap dialogue controller capture')
 PATCHES[0x7000295370] = SyncedOpPatch(0xd10103ff, 'textswap_name_enter', 'T-TEXTSWAP',
