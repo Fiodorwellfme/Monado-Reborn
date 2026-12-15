@@ -1,0 +1,26 @@
+# xcde input v1
+# #449: 60 FPS, deterministic, XCDE_OCCLUSION=1, story save with Arts fourth on the Main Menu (tested in Chapter 4).
+# At 2910 Arts is highlighted. At 3100 the list, level bars and details must be visible under the header.
+1 0 0 0 0 0
+400 1 0 0 0 0
+406 0 0 0 0 0
+610 1 0 0 0 0
+616 0 0 0 0 0
+850 1 0 0 0 0
+856 0 0 0 0 0
+1100 1 0 0 0 0
+1106 0 0 0 0 0
+1400 1 0 0 0 0
+1406 0 0 0 0 0
+1750 1 0 0 0 0
+1756 0 0 0 0 0
+2700 4 0 0 0 0
+2706 0 0 0 0 0
+2800 8000 0 0 0 0
+2806 0 0 0 0 0
+2840 8000 0 0 0 0
+2846 0 0 0 0 0
+2880 8000 0 0 0 0
+2886 0 0 0 0 0
+2920 1 0 0 0 0
+2926 0 0 0 0 0

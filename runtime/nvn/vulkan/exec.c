@@ -4505,22 +4505,24 @@ static VkFormat vertex_format(uint32_t f) {
 
 // 3-component 8/16-bit vertex formats aren't universally supported: read 4 components instead.
 static VkFormat vertex_format_supported(VkFormat f) {
-    static uint8_t known[256];  // 1 ok, 2 not
-    uint32_t i = f < 256 ? f : 0;
-    if (!known[i]) {
+    // Offline variant compilation can query the same format on several workers.
+    static _Atomic uint8_t known[256];  // 1 supported, 2 needs expansion
+    if ((uint32_t)f >= 256) return VK_FORMAT_R32G32B32A32_SFLOAT;
+    uint8_t support = atomic_load_explicit(&known[f], memory_order_relaxed);
+    if (!support) {
         VkFormatProperties p;
         vkGetPhysicalDeviceFormatProperties(g_vk.phys, f, &p);
-        known[i] = (p.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) ? 1 : 2;
-        // [XCDE] spec_lowend_gpu N2: XCDE_VFMT_SIM=amd treats the 3-component 8 / 16-bit formats AMD's drivers lack as
-        // unsupported, to test the fallback on another GPU
-        static int sim = -1;
-        if (sim < 0) sim = getenv("XCDE_VFMT_SIM") && !strcmp(getenv("XCDE_VFMT_SIM"), "amd");
-        if (sim && ((f >= VK_FORMAT_R8G8B8_UNORM && f <= VK_FORMAT_R8G8B8_SRGB) || (f >= VK_FORMAT_R16G16B16_UNORM && f <= VK_FORMAT_R16G16B16_SFLOAT)))
-            known[i] = 2;
-        LOG("[vk] vertex format %d in use%s\n", f, known[i] == 1 ? "" : " (not supported)");
+        support = (p.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) ? 1 : 2;
+        // XCDE_VFMT_SIM=amd exercises the fallback on a GPU with native RGB support.
+        const char *sim = (getenv)("XCDE_VFMT_SIM");
+        if (sim && !strcmp(sim, "amd") &&
+            ((f >= VK_FORMAT_R8G8B8_UNORM && f <= VK_FORMAT_R8G8B8_SRGB) ||
+             (f >= VK_FORMAT_R16G16B16_UNORM && f <= VK_FORMAT_R16G16B16_SFLOAT)))
+            support = 2;
+        if (!atomic_exchange_explicit(&known[f], support, memory_order_relaxed))
+            LOG("[vk] vertex format %d in use%s\n", f, support == 1 ? "" : " (unsupported: read as 4 components)");
     }
-    if (known[i] == 1) return f;
-    { static uint8_t told[256]; if (!told[i]++) LOG("[vk] vertex format %d unsupported: read as 4 components\n", f); }
+    if (support == 1) return f;
     switch (f) {
     case VK_FORMAT_R8G8B8_UNORM: return VK_FORMAT_R8G8B8A8_UNORM;
     case VK_FORMAT_R8G8B8_SNORM: return VK_FORMAT_R8G8B8A8_SNORM;
@@ -5539,6 +5541,19 @@ typedef struct {
     ShaderKey vkey, fkey;
     PipeKey k;  // (k.prog is NULL in the file)
 } Variant;
+// #449: the seed and cache contain the recording GPU's Vulkan formats. Adapt
+// the local key before hashing or building it, leaving the shared record intact.
+static void variant_device_formats(PipeKey *k, VkFormat d24) {
+    if (k->depth == VK_FORMAT_D24_UNORM_S8_UINT) k->depth = d24;
+    if (k->stencil == VK_FORMAT_D24_UNORM_S8_UINT) k->stencil = d24;
+    for (uint32_t mask = k->attr_mask; mask; mask &= mask - 1) {
+        unsigned i = __builtin_ctz(mask);
+        k->attr_fmt[i] = vertex_format_supported((VkFormat)k->attr_fmt[i]);
+    }
+}
+
+extern VkFormat vk_depth24_stencil8(void);
+
 // [review] A variant file is cache input, not a trusted program. Validate the fields that index fixed arrays before
 // the record can reach pipeline_whole(): ncolor is written into cba[8] and read from write_mask[8], and the shader
 // keys index translator state. The game's prewarm reads the same records, so this protects both paths.
@@ -5553,7 +5568,8 @@ static bool variant_valid(const Variant *v) {
     }
     if (k->used_streams & ~((1u << 17) - 1)) return false;
     for (uint32_t i = 0; i < 32; i++)
-        if ((k->attr_mask & (1u << i)) && k->attr_bind[i] >= 17) return false;
+        if ((k->attr_mask & (1u << i)) && (k->attr_bind[i] >= 17 || !k->attr_fmt[i] ||
+            k->attr_fmt[i] > VK_FORMAT_E5B9G9R9_UFLOAT_PACK32)) return false;
     for (int i = 0; i < 32; i++) if (v->vkey.attr_kind[i] > 2) return false;
     for (int i = 0; i < 8; i++) if (v->fkey.rt_kind[i] > 2) return false;
     if (v->vkey.xfb_n > 16 || v->fkey.xfb_n > 16) return false;
@@ -5818,6 +5834,7 @@ static void prewarm_drain(void) {  // (render thread, start of each draw)
             if (!pr) continue;
             any = true;
             PipeKey k = vr->k;
+            variant_device_formats(&k, vk_depth24_stencil8());
             k.prog = pr;
             pipe_key_canon(&k);  // [XCDE] T195 (variants recorded before it)
             if (prebuild_libs_on()) {  // [XCDE] T212: its shader libraries too, once per fill mode / samples / a2c
@@ -6008,16 +6025,12 @@ int vk_precompile_variant(const NvnProgram *np, const void *rec, size_t rec_size
         // the recorded depth / stencil format is this machine's choice for NVN's D24S8 (textures.c depth24_stencil8):
         // D24_UNORM_S8 where the GPU has it with every feature used (NVIDIA), else D32_SFLOAT_S8 (AMD, Intel). A list
         // recorded on one maps to the other here; a D32_SFLOAT_S8 record may also be NVN's own D32S8: built both ways.
-        extern VkFormat vk_depth24_stencil8(void);
         VkFormat d24 = vk_depth24_stencil8();
         PipeKey k = v.k;
         k.prog = p;
-        bool both = false;
-        for (int i = 0; i < 2; i++) {
-            VkFormat *f = i ? &k.stencil : &k.depth;
-            if (*f == VK_FORMAT_D24_UNORM_S8_UINT && d24 != VK_FORMAT_D24_UNORM_S8_UINT) *f = d24;
-            else if (*f == VK_FORMAT_D32_SFLOAT_S8_UINT && d24 == VK_FORMAT_D24_UNORM_S8_UINT) both = true;
-        }
+        bool both = d24 == VK_FORMAT_D24_UNORM_S8_UINT &&
+                    (k.depth == VK_FORMAT_D32_SFLOAT_S8_UINT || k.stencil == VK_FORMAT_D32_SFLOAT_S8_UINT);
+        variant_device_formats(&k, d24);
         for (int pass = 0; pass < (both ? 2 : 1) && ok; pass++) {
             if (pass) {
                 if (k.depth == VK_FORMAT_D32_SFLOAT_S8_UINT) k.depth = d24;
@@ -13720,6 +13733,28 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
                 vk_end_pass(); st.rt_dirty = true;
                 vk_tex_add_storage(t, vk_cmd());
             }
+    }
+    // #449: Arts draws its list before the menu blur and its header afterwards.
+    // At zero opacity the composite just samples the current target back onto
+    // itself. Keep those pixels in place instead of depending on a feedback
+    // snapshot. HDR still needs its colour conversion and layer handoff.
+    if (!g_vk.hdr_output && st.program->stages[1].code_hash == 0x6800de7120f4d600ull &&
+        st.program->stages[0].code_hash == 0x667acba11fccef3full &&
+        indexed && mode == 7 && r->x[2] == 4 && r->x[6] == 1 && pr->fi->ntex == 2 &&
+        !st.xfb_on && !(st.color_state[0] & 1) && !st.ds[0] && !st.ds[3] &&
+        st.rt.ncolor == 1 && st.rt.color[0] && st.rt.color[0]->format == 0x25 &&
+        st.rt.color[0]->width == 1280 && st.rt.color[0]->height == 720 &&
+        st.viewport[0][0] == 0 && st.viewport[0][1] == 0 &&
+        st.viewport[0][2] == 1280 && st.viewport[0][3] == 720) {
+        NvnTexture *blur = shader_texture_object(1, &pr->fi->tex[0]);
+        NvnTexture *base = shader_texture_object(1, &pr->fi->tex[1]);
+        if (base == st.rt.color[0] && blur && blur->width == 640 && blur->height == 360 &&
+            blur->format == 0x29 && menu_blur_vertex_opacity(r, &menu_blur_opacity) &&
+            menu_blur_opacity == 0.0f) {
+            if (oq_counting) oq_skipped = true;  // A fullscreen quad would have passed the samples query.
+            ui_scale_menu_feedback_frame = renderer_present_count();
+            return;
+        }
     }
     // [XCDE] Perf: when consecutive draws in the same open pass use the exact same program and bound textures
     // (e.g. UBO/transform-only changes between material-sorted meshes), skip resolve_feedback() and the per-draw
