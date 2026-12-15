@@ -92,8 +92,9 @@ fi
 if echo '#include <vk_mem_alloc.h>' | "$CC" $INC -x c -E - >/dev/null 2>&1 && pkg-config --exists sdl3 2>/dev/null; then
   SDL_CFLAGS="$(pkg-config --cflags sdl3)"
   run_test test_texture_index -std=gnu11 -w $SDL_CFLAGS -ffunction-sections -fdata-sections -Wl,--gc-sections tests/native/test_texture_index.c
+  run_test test_variant_formats -std=gnu11 -D_GNU_SOURCE -w $SDL_CFLAGS -ffunction-sections -fdata-sections -Wl,--gc-sections tests/native/test_variant_formats.c -lpthread -lm
 else
-  echo "=== test_texture_index: SKIPPED (vk_mem_alloc.h or sdl3 missing) ==="
+  echo "=== test_texture_index and test_variant_formats: SKIPPED (vk_mem_alloc.h or sdl3 missing) ==="
 fi
 
 if pkg-config --exists sdl3 2>/dev/null; then
