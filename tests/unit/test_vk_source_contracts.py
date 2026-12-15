@@ -7,6 +7,12 @@ DEVICE = (ROOT / "runtime/nvn/vulkan/device.c").read_text(encoding="utf-8")
 
 
 class VulkanSourceContracts(unittest.TestCase):
+    def test_object_motion_vectors_queue_push_descriptors(self):
+        # A direct driver call can race the vk-record thread or overtake a previous draw.
+        replay = (ROOT / "runtime/nvn/vulkan/obj_mv.inc").read_text(encoding="utf-8")
+        self.assertIn("q_vkCmdPushDescriptorSetKHR(g_vk.cmd_push_descriptor_set,", replay)
+        self.assertNotRegex(replay, r"g_vk\.cmd_push_descriptor_set\s*\(")
+
     def test_early_exec_is_default_on_and_keeps_queue_order(self):
         # T-EARLY-EXEC: the list the game finished recording is queued when its frame-limiter wait begins (default on,
         # XCDE_EARLY_EXEC=0 turns it off); the game's own submit of that list is then skipped, and a wrong guess turns
