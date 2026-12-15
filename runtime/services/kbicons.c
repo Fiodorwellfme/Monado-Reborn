@@ -45,15 +45,21 @@ static const Layout k_plain = {16, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 1
 static const Layout k_glow = {17, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, -1, -1, -1, -1, 28, 29, 0};
 
 static const char *const k_files[] = {"icon_button.wilay", "icon_button_hud.wilay", "button.wilay", "icon_button_deco.wilay"};
-// Single button glyphs inside the screens' own layout files (found by what GameBanana's Xbox pack redraws): the
+// Single button glyphs inside the screens' own layout files, including dialogue and battle prompts (#463): the
 // file, the texture's index in its LAHD table, the Switch button (BIND_*). Each is its own key template.
 static const struct { const char *file; int tex, slot; } k_single[] = {
     {"mnu001_btn.wilay", 0, BIND_PLUS},
+    {"mnu009_cont02.wilay", 0, BIND_A}, {"mnu009_cont02.wilay", 1, BIND_A},
+    {"mnu012_cont01.wilay", 1, BIND_A},
     {"mnu013_cont01.wilay", 4, BIND_LSTICK},
+    {"mnu017_cont01.wilay", 5, BIND_A},
+    {"mnu025_cont01.wilay", 4, BIND_B},  // Battle timing ring
     {"mnu038_cont01.wilay", 92, BIND_ZR}, {"mnu038_cont01.wilay", 93, BIND_ZL},
+    {"mnu040_cont01.wilay", 14, BIND_A},
     {"mnu040_cont02.wilay", 16, BIND_ZR}, {"mnu040_cont02.wilay", 17, BIND_ZL},
     {"mnu043_cont01.wilay", 7, BIND_ZL}, {"mnu043_cont01.wilay", 8, BIND_ZR},
     {"mnu053_cont01.wilay", 5, BIND_ZR}, {"mnu053_cont01.wilay", 27, BIND_ZR},  // (27: the field's "Mission" prompt)
+    {"mnu058_cont01.wilay", 1, BIND_A},  // Talk / interact
     {"mnu061_cont01.wilay", 4, BIND_Y}, {"mnu061_cont02.wilay", 4, BIND_Y}, {"mnu061_cont03.wilay", 4, BIND_Y},
     {"mnu069_cont01.wilay", 5, BIND_R},
     {"mnu073_cont03.wilay", 2, BIND_ZR},
