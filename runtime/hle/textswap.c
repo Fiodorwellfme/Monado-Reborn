@@ -583,6 +583,9 @@ static size_t ts_scratch_text_cap, ts_scratch_part_cap;
 
 static _Atomic bool ts_on;
 static _Atomic bool ts_replaying;
+static _Atomic bool ts_active;         // boot-time master snapshot (settings.textswap at first tick/guest reset)
+static _Atomic bool ts_active_ready;
+static bool ts_is_active(void) { return atomic_load(&ts_active); }
 
 static uint64_t ts_scratch_struct;
 static uint64_t ts_scratch_be50;
@@ -729,6 +732,7 @@ static char *ts_canonicalize(const char *text, size_t tlen);
 static void ts_part_invalidate(uint64_t partobj);
 
 void textswap_ctrl_enter(Cpu *c) {
+    if (!ts_is_active()) return;  // boot-disabled: inert
     if (atomic_load(&ts_replaying)) return;
     uint64_t widget = c->x[0];
     if (!widget) return;
@@ -804,6 +808,7 @@ static TsNameReg ts_name_reg[16];
 static unsigned ts_name_count, ts_name_next;
 
 void textswap_name_enter(Cpu *c) {
+    if (!ts_is_active()) return;  // boot-disabled: inert
     if (atomic_load(&ts_replaying)) return;
     uint64_t widget = c->x[0];
     if (!widget) return;
@@ -862,6 +867,7 @@ static TsArtReg ts_art_reg[8];
 static unsigned ts_art_count, ts_art_next;
 
 void textswap_art_enter(Cpu *c) {
+    if (!ts_is_active()) return;  // boot-disabled: inert
     if (atomic_load(&ts_replaying)) return;
     uint64_t obj = c->x[0];
     if (!obj) return;
@@ -908,7 +914,7 @@ static TsItemNameReg ts_itemname_reg[8];
 static unsigned ts_itemname_count, ts_itemname_next;
 
 void textswap_itemname_enter(Cpu *c) {
-    if (!g_settings.textswap) return;  // master off: fully inert (no capture, no guest-call lookups, no substitution)
+    if (!ts_is_active()) return;  // boot-disabled: fully inert, exactly as if no textswap code existed
     if (atomic_load(&ts_replaying)) return;
     uint64_t obj = c->x[0], arg1 = c->x[1], arg2 = c->x[2];
     if (!obj || !arg1 || !arg2) return;
@@ -958,7 +964,7 @@ static uint64_t ts_scratch_pill_sess;
 static size_t ts_scratch_pill_sess_cap;
 
 void textswap_pill_enter(Cpu *c) {
-    if (!g_settings.textswap) return;  // master off: fully inert (no capture, no guest-call lookups, no substitution)
+    if (!ts_is_active()) return;  // boot-disabled: fully inert, exactly as if no textswap code existed
     if (atomic_load(&ts_replaying)) return;
     uint64_t obj = c->x[0];
     if (!obj || !c->x[2]) return;
@@ -1032,7 +1038,7 @@ static uint64_t ts_map_lookup_part(Cpu *c, uint64_t layout, uint32_t group, uint
 }
 
 void textswap_maplabel_enter(Cpu *c) {
-    if (!g_settings.textswap) return;  // master off: fully inert (no capture, no guest-call lookups, no substitution)
+    if (!ts_is_active()) return;  // boot-disabled: fully inert, exactly as if no textswap code existed
     if (atomic_load(&ts_replaying)) return;
     if (!c->x[0] || !c->x[1]) return;
     uint64_t layout = LD64(c->x[0]);
@@ -1078,6 +1084,7 @@ static TsMapToolReg ts_maptool_reg[8];
 static unsigned ts_maptool_count, ts_maptool_next;
 
 void textswap_maptooltip_enter(Cpu *c) {
+    if (!ts_is_active()) return;  // boot-disabled: inert
     if (atomic_load(&ts_replaying)) return;
     uint64_t obj = c->x[0];
     if (!obj || !c->x[1]) return;
@@ -1139,6 +1146,7 @@ static TsSortBarReg ts_sortbar_reg[8];
 static unsigned ts_sortbar_count, ts_sortbar_next;
 
 void textswap_sortbar_enter(Cpu *c) {
+    if (!ts_is_active()) return;  // boot-disabled: inert
     if (atomic_load(&ts_replaying)) return;
     uint64_t obj = c->x[0];
     if (!obj) return;
@@ -1172,6 +1180,7 @@ void textswap_sortbar_enter(Cpu *c) {
 }
 
 void textswap_helpbar_enter(Cpu *c) {
+    if (!ts_is_active()) return;  // boot-disabled: inert
     if (atomic_load(&ts_replaying)) return;
     uint64_t obj = c->x[0];
     if (!obj) return;
@@ -1223,6 +1232,7 @@ static void ts_final_substitute(const char *text, size_t tlen, uint64_t *arg_slo
 }
 
 void textswap_final_plain_enter(Cpu *c) {  // f_700057c210: (part, char*)
+    if (!ts_is_active()) return;  // boot-disabled: inert
     if (atomic_load(&ts_replaying)) return;
     uint64_t part = c->x[0], text_va = c->x[1];
     if (!part || !text_va) return;
@@ -1252,6 +1262,7 @@ void textswap_final_plain_enter(Cpu *c) {  // f_700057c210: (part, char*)
 }
 
 void textswap_final_struct_enter(Cpu *c) {  // f_700057be50/f_700057d000 entries: (part, char* text, len in bytes)
+    if (!ts_is_active()) return;  // boot-disabled: inert
     if (atomic_load(&ts_replaying)) return;
     if (c->x[30] == 0x70003b37acull && c->x[0] && c->x[1] && c->x[3] &&
         !memcmp((const void *)(uintptr_t)c->x[1], "BDAT", 4)) {
@@ -1535,7 +1546,7 @@ static bool ts_table_name(uint64_t table_va, char *name_out, size_t name_cap) {
 // controller's bubble measuring) sees the target string. The (text, len)
 // form of the overload is untouched (first arg is not a BDAT table).
 void textswap_resolve_enter(Cpu *c) {
-    if (!g_settings.textswap) return;  // master off: fully inert (no capture, no guest-call lookups, no substitution)
+    if (!ts_is_active()) return;  // boot-disabled: fully inert, exactly as if no textswap code existed
     if (!atomic_load(&ts_on)) return;  // (also during replay: controller replays re-resolve)
     uint64_t va = c->x[0];
     if (!va || memcmp((const void *)(uintptr_t)va, "BDAT", 4)) return;
@@ -1638,6 +1649,7 @@ static void ts_reg_invalidate(uint64_t layout, uint32_t group, const char *part)
 // adjustment does not distort them, and capx4 is always stored verbatim.)
 
 static void ts_sink_common(Cpu *c, uint64_t sink) {
+    if (!ts_is_active()) return;  // boot-disabled: inert
     if (atomic_load(&ts_replaying)) return;
     uint64_t part = c->x[0], text_va = c->x[1];
     if (!part || !text_va) return;
@@ -1693,6 +1705,7 @@ void textswap_bb60_enter(Cpu *c) { ts_sink_common(c, 0x700057bb60ull); }
 void textswap_bf20_enter(Cpu *c) { ts_sink_common(c, 0x700057bf20ull); }
 
 static void ts_setter_common(Cpu *c, bool struct_text) {
+    if (!ts_is_active()) return;  // boot-disabled: inert
     if (atomic_load(&ts_replaying)) return;
     uint64_t handle = c->x[0], part_va = c->x[1], text_va = c->x[2];
     if (!handle || !part_va || !text_va) return;
@@ -1755,7 +1768,7 @@ static void ts_setter_common(Cpu *c, bool struct_text) {
         LOG("[textswap] setter hook live: part=%s text=%s\n", part, text);
     uint64_t partobj_vt = 0;
     uint64_t partobj = ts_reg_partobj(layout, group, part, &partobj_vt);
-    if (!partobj && g_settings.textswap) {
+    if (!partobj && ts_is_active()) {
         partobj = ts_map_lookup_part(c, layout, group, part_va);
         partobj_vt = partobj ? LD64(partobj) : 0;
     }
@@ -1771,6 +1784,8 @@ void textswap_setter_enter(Cpu *c) { ts_setter_common(c, false); }
 void textswap_setter2_enter(Cpu *c) { ts_setter_common(c, true); }
 
 RT_ON_RESET(textswap_reset) {
+    atomic_store(&ts_active, g_settings.textswap);  // boot/guest-reset snapshot: mid-session settings changes apply at restart
+    atomic_store(&ts_active_ready, true);
     pthread_mutex_lock(&ts_reg_lock);
     for (unsigned i = 0; i < ts_reg_count; i++) {
         free(ts_reg[i].part), free(ts_reg[i].text);
@@ -2569,15 +2584,17 @@ static void ts_replay(Cpu *game, bool on) {
 // ---- public API -------------------------------------------------------------------------
 
 void textswap_set_enabled(bool enabled) {
-    enabled &= g_settings.textswap;  // [XCDE] master off: the latch can never turn on (turning it off still restores boot text)
+    if (!ts_is_active()) return;  // [XCDE] boot-disabled: the latch can never turn on
     atomic_store(&ts_on, enabled);
     g_settings.text_swap = enabled;
 }
 
-bool textswap_enabled(void) { return atomic_load(&ts_on); }
+bool textswap_enabled(void) { return ts_is_active() && atomic_load(&ts_on); }
+
+bool textswap_is_active(void) { return ts_is_active(); }
 
 bool textswap_toggle(void) {
-    if (!g_settings.textswap) return false;  // [XCDE] feature disabled: the toggle/hotkey is inert and the latch stays off
+    if (!ts_is_active()) return false;  // [XCDE] boot-disabled: the toggle/hotkey is inert and the latch stays off
     bool on = !atomic_load(&ts_on);
     textswap_set_enabled(on);
     return on;
@@ -2595,21 +2612,17 @@ const char *textswap_target_language(void) {
 
 void textswap_tick(Cpu *c, uint64_t frame) {
     (void)frame;
-    static bool init_done, applied_on, prev_master;
+    static bool applied_on;
     static int applied_target = -1;
-    if (!init_done) {
-        init_done = true;  // the swap latch is session-only: a restart shows the boot language
-        if (g_settings.textswap)
+    if (!atomic_exchange(&ts_active_ready, true)) {
+        atomic_store(&ts_active, g_settings.textswap);  // boot-time snapshot: settings changes apply at restart only
+        if (g_settings.textswap) {
             LOG("[textswap] active: %s -> %s\n", ts_boot_folder(),
                 ts_folder_for_code(g_language_codes[ts_target_index()]));
-        if (g_settings.textswap) { pthread_t th; if (!pthread_create(&th, NULL, ts_map_thread, NULL)) pthread_detach(th); }  // build the pair map in the background: the first F6 otherwise hitches ~100 ms
-        else
-            LOG("[textswap] disabled by settings (textswap = 0)\n");
+            pthread_t th; if (!pthread_create(&th, NULL, ts_map_thread, NULL)) pthread_detach(th);  // build the pair map in the background: the first F6 otherwise hitches ~100 ms
+        }
     }
-    if (init_done && g_settings.textswap && !prev_master) { pthread_t th; if (!pthread_create(&th, NULL, ts_map_thread, NULL)) pthread_detach(th); }  // enabled mid-session: build the pair map in the background too
-    prev_master = g_settings.textswap;
-    if (!g_settings.textswap && atomic_load(&ts_on))
-        textswap_set_enabled(false);  // [XCDE] turned off mid-swap: restore the boot language (replay below)
+    if (!ts_is_active()) return;  // boot-disabled: exactly as if no textswap code existed
     bool on = atomic_load(&ts_on);
     int target = ts_target_index();
     if (on) ts_ensure_map(target);

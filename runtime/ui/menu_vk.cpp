@@ -1210,8 +1210,8 @@ static void ui(void) {
             overlay_checkbox(T("Video sound (after a restart)"), &g_settings.movie_audio);
             if (overlay_checkbox(T("Battle/Overworld subtitles"), &g_settings.battle_overworld_subtitles))
                 voice_subtitles_set_enabled(g_settings.battle_overworld_subtitles);
-            if (overlay_checkbox(T("Enable text language swap"), &g_settings.textswap) && !g_settings.textswap)
-                textswap_set_enabled(false);  // [XCDE] master off: boot text restores next tick, latch/hotkey stay inert
+            overlay_checkbox(T("Enable text language swap"), &g_settings.textswap);
+            ImGui::SetItemTooltip("%s", T("Takes effect after a restart."));
             ImGui::BeginDisabled(!g_settings.textswap);
             { int l2 = g_settings.language2; if (overlay_choices(T("Second language"), &l2, g_language_names, N_LANGUAGES)) g_settings.language2 = l2; }
             ImGui::EndDisabled();

@@ -560,7 +560,7 @@ void input_handle_event(const SDL_Event *e) {
                 : (xcde_ui_text(g_settings.ui_lang, "HUD visible")), k);
             menu_toast(msg);
         }
-        if (e->type == SDL_EVENT_KEY_DOWN && g_settings.textswap && g_settings.hotkey_textswap != XCDE_KEY_NONE &&
+        if (e->type == SDL_EVENT_KEY_DOWN && textswap_is_active() && g_settings.hotkey_textswap != XCDE_KEY_NONE &&
             (int)e->key.scancode == g_settings.hotkey_textswap && !e->key.repeat) {  // [XCDE] live text-language swap
             extern void menu_toast(const char *msg);  // (ui/menu.h; local extern, as in device.c)
             const bool swapped = textswap_toggle();

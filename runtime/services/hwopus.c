@@ -271,7 +271,7 @@ static void voice_load(void) {
         if (file) voice_read_dub_catalog(file, caption_count);
         {   // [XCDE] target-language lines, matched by media ID, for live subtitle swapping
             const char *target = voice_locale_for(textswap_target_language());
-            if (strcmp(target, locale)) {
+            if (textswap_is_active() && strcmp(target, locale)) {  // [XCDE] boot-disabled: no alt catalogs, exactly as if unimplemented
                 snprintf(name, sizeof name, "%s-subtitles.tsv", voice_catalog_language(target));
                 file = voice_catalog_open(name, NULL);
                 if (file) voice_read_alt_catalog(file);
