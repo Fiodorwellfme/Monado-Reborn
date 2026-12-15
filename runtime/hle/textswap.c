@@ -1249,6 +1249,11 @@ const char *textswap_target_name(void) {
     return target > 0 && target < N_LANGUAGES ? g_language_names[target] : settings_language_name();
 }
 
+const char *textswap_target_language(void) {
+    int target = ts_target_index();
+    return target > 0 && target < N_LANGUAGES ? g_language_codes[target] : "en-US";
+}
+
 void textswap_tick(Cpu *c, uint64_t frame) {
     (void)frame;
     static bool init_done, applied_on;
