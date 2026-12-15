@@ -488,6 +488,9 @@ typedef struct {
     uint64_t table_va;  // struct overload only: BDAT table (for style-correct replay)
     uint32_t row;       // struct overload only: row id in table_va
     uint64_t partobj, partobj_vt;  // part resolved once at capture (the replay pump must not guest-call lookups)
+    uint64_t cap_owner;  // caption show-dispatch stamp (owner, generation): cleared beats must not replay
+    uint32_t cap_gen;
+    bool cap_stamped;
 } TsReg;
 
 static TsReg ts_reg[TS_REGISTRY];
@@ -506,6 +509,50 @@ static uint64_t ts_reg_partobj(uint64_t layout, uint32_t group, const char *part
         }
     pthread_mutex_unlock(&ts_reg_lock);
     return po;
+}
+
+// Caption/message show-clear lifecycle, from RE of the guest dispatchers
+// f_7000162960 (show) / f_7000162b80 (clear): the cutscene caption tick
+// (f_70004fa740) finds the current BDAT row by time (f_70004fa800) and shows
+// it through the show dispatcher, clearing (row 0) through the clear one.
+// Captures made while a show dispatch is on the stack are stamped with
+// (owner, generation); replay only re-sets a stamped part while its owner
+// is still visible at that generation, so a finished beat is never
+// resurrected after its clear (the stuck-subtitle bug).
+typedef struct { uint64_t owner; bool visible; uint32_t gen; } TsCaptionState;
+static TsCaptionState ts_caption_state[16];
+typedef struct { uint64_t owner; uint32_t gen; bool is_clear; } TsDispFrame;
+static TsDispFrame ts_disp_stack[16];
+static unsigned ts_disp_depth;
+
+static void ts_caption_stamp_locked(uint64_t *owner, uint32_t *gen, bool *stamped) {
+    *owner = 0, *gen = 0, *stamped = false;
+    if (!ts_disp_depth) return;
+    TsDispFrame *f = &ts_disp_stack[ts_disp_depth - 1];
+    if (!f->is_clear) *owner = f->owner, *gen = f->gen, *stamped = true;
+}
+
+static void ts_caption_set_state_locked(uint64_t owner, bool visible, uint32_t gen) {
+    for (unsigned i = 0; i < 16; i++)
+        if (ts_caption_state[i].owner == owner) {
+            ts_caption_state[i].visible = visible, ts_caption_state[i].gen = gen;
+            return;
+        }
+    for (unsigned i = 0; i < 16; i++)
+        if (!ts_caption_state[i].owner) {
+            ts_caption_state[i] = (TsCaptionState){owner, visible, gen};
+            return;
+        }
+}
+
+static bool ts_caption_entry_current(uint64_t owner, uint32_t gen) {
+    bool cur = false;
+    pthread_mutex_lock(&ts_reg_lock);
+    for (unsigned i = 0; i < 16; i++)
+        if (ts_caption_state[i].owner == owner)
+            cur = ts_caption_state[i].visible && ts_caption_state[i].gen == gen;
+    pthread_mutex_unlock(&ts_reg_lock);
+    return cur;
 }
 
 static void ts_capture(uint64_t layout, uint64_t vtable, uint32_t group, uint64_t part_va,
@@ -548,6 +595,7 @@ static void ts_capture(uint64_t layout, uint64_t vtable, uint32_t group, uint64_
         slot->from_struct = from_struct;
         slot->table_va = table_va;
         slot->row = row;
+        ts_caption_stamp_locked(&slot->cap_owner, &slot->cap_gen, &slot->cap_stamped);
         if (!slot->partobj && partobj) {
             slot->partobj = partobj;
             slot->partobj_vt = partobj_vt;
@@ -667,6 +715,9 @@ typedef struct {
     uint32_t be50_row;
     uint8_t be50_param[64];
     bool has_be50;
+    uint64_t cap_owner;  // caption show-dispatch stamp (owner, generation): cleared beats must not replay
+    uint32_t cap_gen;
+    bool cap_stamped;
 } TsPartReg;
 
 static TsPartReg ts_part_reg[TS_REGISTRY];
@@ -717,12 +768,15 @@ static void ts_part_capture(uint64_t partobj, uint64_t vtable, const char *text,
         slot->text = copy;
         slot->text_len = (uint32_t)tlen;
         slot->vtable = vtable;
+        ts_caption_stamp_locked(&slot->cap_owner, &slot->cap_gen, &slot->cap_stamped);
         if (have_args) {  // keep earlier style args when a wrapper-level capture has none
             slot->x2 = x2, slot->x3 = x3, slot->x4 = x4, slot->x5 = x5;
             slot->x6 = x6, slot->sink = sink;
             slot->have_args = true;
         }
         if (!(have_args && sink == 0x700057bf20ull)) slot->has_be50 = false;  // a non-bf20 set supersedes any be50 form
+        if (have_args && sink == 0x700057bf20ull && !slot->has_be50)
+            LOG("[textswap] bf20 capture without be50 form (mid-line toggle cannot replay): %.48s\n", slot->text ? slot->text : "?");
     }
     pthread_mutex_unlock(&ts_reg_lock);
 }
@@ -1628,9 +1682,12 @@ static void ts_patch_undisp_cell(uint64_t boot_va, uint64_t gb, uint32_t row) {
     uint64_t cell_va = gb + rows_off + (size_t)idx * row_size + coloff;
     char cur[64];
     size_t curlen = ts_read_guest_str(gb + LD32(cell_va), cur, sizeof cur);
-    if (!ts_is_undisp(cur, curlen)) return;
+    if (!ts_is_undisp(cur, curlen)) {
+        if (strstr(cur, "undisp")) LOG("[textswap] undisp row %u: cell reads \"%s\" (not the marker)\n", row, cur);
+        return;
+    }
     char *jp = ts_resolve_guest_table(boot_va, idx, NULL, 0);
-    if (!jp) return;
+    if (!jp) { LOG("[textswap] undisp row %u: boot row resolve failed\n", row); return; }
     uint32_t synth_len = 0;
     char *synth = ts_translate_copy(jp, strlen(jp), &synth_len);
     free(jp);
@@ -1651,7 +1708,7 @@ static void ts_patch_undisp_cell(uint64_t boot_va, uint64_t gb, uint32_t row) {
     }
     pthread_mutex_unlock(&ts_map_lock);
     free(synth);
-    if (synth_va < gb || synth_va - gb > 0xffffff00ull) return;  // cell offset is 32-bit from the table base
+    if (synth_va < gb || synth_va - gb > 0xffffff00ull) { LOG("[textswap] undisp row %u: synth VA out of cell range\n", row); return; }  // cell offset is 32-bit from the table base
     ST32(cell_va, (uint32_t)(synth_va - gb));
 }
 
@@ -1753,6 +1810,52 @@ static void ts_reg_invalidate(uint64_t layout, uint32_t group, const char *part)
 // resolution hook above and take the canonicalize-and-return path, so the
 // adjustment does not distort them, and capx4 is always stored verbatim.)
 
+// Caption show/clear dispatch entries (f_7000162960 / f_7000162b80), patched
+// in games/xcde/patches.py: track the synchronous dispatch stack so sink
+// captures stamp the (owner, generation) being shown; a completed clear
+// dispatch marks its owner hidden.
+void textswap_caption_show_enter(Cpu *c) {
+    if (!ts_is_active() || atomic_load(&ts_replaying)) return;
+    uint64_t owner = c->x[0];
+    if (!owner) return;
+    pthread_mutex_lock(&ts_reg_lock);
+    uint32_t gen = 1;
+    for (unsigned i = 0; i < 16; i++)
+        if (ts_caption_state[i].owner == owner) gen = ts_caption_state[i].gen + 1;
+    ts_caption_set_state_locked(owner, true, gen);
+    if (ts_disp_depth < 16)
+        ts_disp_stack[ts_disp_depth++] = (TsDispFrame){owner, gen, false};
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+void textswap_caption_show_exit(Cpu *c) {
+    (void)c;
+    if (!ts_is_active() || atomic_load(&ts_replaying)) return;
+    pthread_mutex_lock(&ts_reg_lock);
+    if (ts_disp_depth && !ts_disp_stack[ts_disp_depth - 1].is_clear) ts_disp_depth--;
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+void textswap_caption_clear_enter(Cpu *c) {
+    if (!ts_is_active() || atomic_load(&ts_replaying)) return;
+    if (!c->x[0]) return;
+    pthread_mutex_lock(&ts_reg_lock);
+    if (ts_disp_depth < 16)
+        ts_disp_stack[ts_disp_depth++] = (TsDispFrame){c->x[0], 0, true};
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
+void textswap_caption_clear_exit(Cpu *c) {
+    (void)c;
+    if (!ts_is_active() || atomic_load(&ts_replaying)) return;
+    pthread_mutex_lock(&ts_reg_lock);
+    if (ts_disp_depth && ts_disp_stack[ts_disp_depth - 1].is_clear) {
+        ts_caption_set_state_locked(ts_disp_stack[ts_disp_depth - 1].owner, false, 0);
+        ts_disp_depth--;
+    }
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
 static void ts_sink_common(Cpu *c, uint64_t sink) {
     if (!ts_is_active()) return;  // boot-disabled: inert
     if (atomic_load(&ts_replaying)) return;
@@ -1772,7 +1875,7 @@ static void ts_sink_common(Cpu *c, uint64_t sink) {
     uint32_t capx4 = (uint32_t)c->x[4];
     if ((on || ts_map_built()) && !ts_map_has(text, tlen) && ts_from_swap_copy(text_va)) {  // canonicalize only substituted text (pointers into swapped guest copies); natively-EN boot strings (title/host labels) stay as captured
         canon_owned = ts_canonicalize(text, tlen);
-        if (!canon_owned && on) { ts_part_invalidate(part); return; }  // unknown pair while swapped: drop the stale entry so replay cannot resurrect old text on this part
+        if (!canon_owned && on) { LOG("[textswap] unpaired swapped text at sink (entry dropped): %.48s\n", text); ts_part_invalidate(part); return; }  // unknown pair while swapped: drop the stale entry so replay cannot resurrect old text on this part
         if (canon_owned) canon = canon_owned;
         // capx4 kept verbatim: it is a style parameter for direct bb60 labels
     }
@@ -1902,6 +2005,9 @@ RT_ON_RESET(textswap_reset) {
         memset(&ts_part_reg[i], 0, sizeof ts_part_reg[i]);
     }
     ts_part_count = ts_part_next = 0;
+    memset(ts_caption_state, 0, sizeof ts_caption_state);
+    memset(ts_disp_stack, 0, sizeof ts_disp_stack);
+    ts_disp_depth = 0;
     for (unsigned i = 0; i < ts_rev_count; i++) {
         free(ts_rev[i].en), free(ts_rev[i].jp);
         memset(&ts_rev[i], 0, sizeof ts_rev[i]);
@@ -1949,6 +2055,9 @@ typedef struct {
     uint64_t table_va;
     uint32_t row;
     uint64_t partobj, partobj_vt;
+    uint64_t cap_owner;
+    uint32_t cap_gen;
+    bool cap_stamped;
 } TsSnap;
 
 // After a controller replay the dialogue Msg part holds a fresh string
@@ -2080,6 +2189,7 @@ static bool ts_exec_setter(Cpu *cpu, TsSnap *e, bool on) {
         if (!e->layout || !e->part || !e->text) return false;
         if (!LD32(e->layout + 0x18) || LD64(e->layout) != e->vtable) return false;  // layout gone
         if (e->partobj && e->partobj_vt && LD64(e->partobj) != e->partobj_vt) return false;  // part gone/reused since capture: replaying can block ~9.5s in the guest part scan (f_700057a830) on a stale layout
+        if (e->cap_stamped && !ts_caption_entry_current(e->cap_owner, e->cap_gen)) return false;  // caption beat cleared since capture: do not re-show it (stuck subtitle)
         if (ts_is_digit_text(e->text, e->text_len)) return false;  // digit debug/formatted text: never replay (descriptor remnant risk)
         if (e->from_struct && e->table_va &&
             !memcmp((const void *)(uintptr_t)e->table_va, "BDAT", 4)) {
@@ -2134,6 +2244,7 @@ static bool ts_exec_setter(Cpu *cpu, TsSnap *e, bool on) {
 static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                 if (!e->text || !e->have_args) return false;
                 if (LD64(e->partobj) != e->vtable) return false;  // part gone or reused
+                if (e->cap_stamped && !ts_caption_entry_current(e->cap_owner, e->cap_gen)) return false;  // caption beat cleared since capture: do not re-show it (stuck subtitle)
                 if (ts_is_digit_text(e->text, e->text_len)) return false;  // digit debug/formatted text: never replay (descriptor remnant risk)
                 if (e->sink == 0x700057bf20ull) {
                     // Dialogue sink: controller-owned lines replay synchronously
@@ -2309,8 +2420,11 @@ static void ts_replay_pump(Cpu *game) {
             while (ts_q_idx < ts_q_part_n) {
                 if (done_now && plat_now_ns() / 1000000ull >= deadline) { atomic_store(&ts_replaying, false); return; }
                 TsPartReg *e = &ts_q_part[ts_q_idx];
-                if (!ts_q_part_done(e->partobj) && ts_q_part_current(e) && ts_exec_part(&cpu, e, ts_q_on))
+                bool cur = !ts_q_part_done(e->partobj) && ts_q_part_current(e);
+                if (cur && ts_exec_part(&cpu, e, ts_q_on))
                     ts_q_replayed++;
+                else if (e->sink == 0x700057bf20ull && e->text)
+                    LOG("[textswap] bf20 part replay skipped (current=%d): %.48s\n", cur ? 1 : 0, e->text);
                 ts_q_idx++;
                 done_now++;
             }
@@ -2346,7 +2460,8 @@ static void ts_replay(Cpu *game, bool on) {
                                ts_reg[i].part ? strdup(ts_reg[i].part) : NULL,
                                ts_reg[i].text ? strdup(ts_reg[i].text) : NULL, ts_reg[i].text_len,
                                ts_reg[i].from_struct, ts_reg[i].table_va, ts_reg[i].row,
-                               ts_reg[i].partobj, ts_reg[i].partobj_vt};
+                               ts_reg[i].partobj, ts_reg[i].partobj_vt, ts_reg[i].cap_owner, ts_reg[i].cap_gen,
+                               ts_reg[i].cap_stamped};
         }
     }
     pthread_mutex_unlock(&ts_reg_lock);
