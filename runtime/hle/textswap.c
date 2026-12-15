@@ -614,7 +614,6 @@ typedef struct {
     uint32_t be50_row;
     uint8_t be50_param[64];
     bool has_be50;
-    uint64_t be50_layout;  // setter layout object (x19 at be50 entry): subtitle anchor adjustment target
 } TsPartReg;
 
 static TsPartReg ts_part_reg[TS_REGISTRY];
@@ -678,7 +677,7 @@ static void ts_part_capture(uint64_t partobj, uint64_t vtable, const char *text,
 // be50 entry capture (event-script lines): remember (table, row) and the
 // param struct bytes for replay through be50 itself. The verbatim text/args
 // still arrive moments later at the bf20 sink capture below.
-static void ts_part_capture_be50(uint64_t partobj, uint64_t table, uint32_t row, uint64_t param_va, uint64_t layout) {
+static void ts_part_capture_be50(uint64_t partobj, uint64_t table, uint32_t row, uint64_t param_va) {
     uint8_t param[64];
     for (unsigned i = 0; i < sizeof param; i++) param[i] = LD8(param_va + i);
     pthread_mutex_lock(&ts_reg_lock);
@@ -706,7 +705,6 @@ static void ts_part_capture_be50(uint64_t partobj, uint64_t table, uint32_t row,
     slot->be50_row = row;
     memcpy(slot->be50_param, param, sizeof param);
     slot->has_be50 = true;
-    slot->be50_layout = layout;
     pthread_mutex_unlock(&ts_reg_lock);
 }
 
@@ -1270,8 +1268,7 @@ void textswap_final_struct_enter(Cpu *c) {  // f_700057be50/f_700057d000 entries
         // capture the resolution form so the queued replay can re-set the current
         // autoplay line through be50 on toggle (only the next line, resolved
         // fresh, would otherwise pick up the new language).
-        // x19 still holds the setter's layout object (be50's prologue has not saved it yet)
-        ts_part_capture_be50(c->x[0], c->x[1], (uint32_t)c->x[2] & 0xffff, c->x[3], c->x[19]);
+        ts_part_capture_be50(c->x[0], c->x[1], (uint32_t)c->x[2] & 0xffff, c->x[3]);
         return;
     }
     uint64_t part = c->x[0], text_va = c->x[1];
@@ -1604,12 +1601,6 @@ void textswap_resolve_enter(Cpu *c) {
     }
     free(jp), free(en);
 }
-
-// Length resolution f_70005108f0(table, row) -> UTF-16 length has the same
-// argument convention as the text resolver, so the same table swap applies.
-// Without it, be50/bf20 sets carry the boot length alongside target text and
-// the string builder's segment/layout math overflows on longer lines.
-void textswap_len_enter(Cpu *c) { textswap_resolve_enter(c); }
 
 // Drop a part's registry entry (stale text must never survive to replay):
 // called when a set arrives whose target text has no known boot pair, so the
@@ -2024,46 +2015,6 @@ static bool ts_exec_setter(Cpu *cpu, TsSnap *e, bool on) {
     return false;
 }
 
-
-
-
-
-static bool ts_guest_sane(uint64_t p) { return p >= 0x7000000000ull && p < 0x8000000000ull; }
-
-// Subtitle block X placement comes from the layout-animated node offset
-// (+0xd0 on the layout canvas node; the setter's own f_7000579a10 store is
-// transient - its measured layout-canvas width reads 0). JP and EN layouts
-// anchor the block differently (~140px apart in stock screenshots), and the
-// boot-language layout is what a swapped session has, so a swapped line sits
-// ~140px off its stock position. Nudge the stored offset toward the target
-// layout's anchor by a constant derived from stock-vs-swapped screenshots
-// (~90 canvas units at ~1.48px/unit, measured), signed by boot folder and direction.
-static void ts_event_anchor_adjust(Cpu *cpu, uint64_t layout, bool on) {
-    if (!ts_guest_sane(layout)) return;
-    uint64_t lcan = LD64(layout + 0x38);
-    if (!ts_guest_sane(lcan)) return;
-    uint64_t sing = LD64(0x7000b949b8ull);
-    if (!ts_guest_sane(sing)) return;
-    int32_t idx = (int32_t)LD32(sing);
-    if (idx < -100 || idx >= 100000) return;
-    uint64_t node = lcan + (uint64_t)(int64_t)idx * 0x3cull;
-    if (!ts_guest_sane(node)) return;
-    uint32_t bx = LD32(node + 0xd0);
-    float cur;
-    memcpy(&cur, &bx, 4);
-    if (!(cur > -100000.0f && cur < 100000.0f)) return;
-    const char *bf = ts_boot_folder();
-    bool boot_jp = bf && !strcmp(bf, "jp");
-    float delta = (boot_jp ? -90.0f : 90.0f) * (on ? 1.0f : -1.0f);
-    float want = cur + delta;
-    uint32_t bw;
-    memcpy(&bw, &want, 4);
-    cpu->v[0] = bw;
-    cpu->v[1] = 0;
-    cpu->x[0] = layout;
-    guest_call(cpu, 0x7000579a10ull);  // stores s0 to node+0xd0 (see f_700074e6a0)
-}
-
 static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                 if (!e->text || !e->have_args) return false;
                 if (LD64(e->partobj) != e->vtable) return false;  // part gone or reused
@@ -2082,7 +2033,6 @@ static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                     cpu->x[2] = e->be50_row;
                     cpu->x[3] = param_va;
                     guest_call(cpu, 0x700057be50ull);
-                    ts_event_anchor_adjust(cpu, e->be50_layout, on);
                     ts_force_reveal_part(e->partobj);  // the re-set restarts the typewriter; show the line complete
                     return true;
                 }

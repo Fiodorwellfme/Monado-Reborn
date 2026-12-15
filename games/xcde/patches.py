@@ -2056,8 +2056,6 @@ PATCHES[0x700057bf20] = SyncedOpPatch(0xd10203ff, 'textswap_bf20_enter', 'T-TEXT
                                       'f_700057bf20 entry: live text swap final sink (dialogue)')
 PATCHES[0x70005108e0] = SyncedOpPatch(0x2a0103e2, 'textswap_resolve_enter', 'T-TEXTSWAP',
                                       'f_70005108e0 entry: live text swap BDAT resolution substitution')
-PATCHES[0x70005108f0] = SyncedOpPatch(0xa9bf7bfd, 'textswap_len_enter', 'T-TEXTSWAP',
-                                      'f_70005108f0 entry: live text swap BDAT length resolution (partner of 5108e0)')
 PATCHES[0x7000295740] = SyncedOpPatch(0xd10303ff, 'textswap_ctrl_enter', 'T-TEXTSWAP',
                                       'f_7000295740 entry: live text swap dialogue controller capture')
 PATCHES[0x7000295370] = SyncedOpPatch(0xd10103ff, 'textswap_name_enter', 'T-TEXTSWAP',
