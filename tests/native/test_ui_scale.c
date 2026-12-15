@@ -83,6 +83,13 @@ int main(void) {
     assert(!ui_scale_minimap_caption(map_panel, W, H));
     assert(!ui_scale_minimap_caption(auto_run_sheen, W, H));
 
+    // #405: first transform rows from the 1680x720 title replay, frames 596 and 850.
+    assert(!ui_title_text_at_right((float[]){0.4125f, 0, 0, -0.20625f})); // centered menu rows
+    assert(ui_title_text_at_right((float[]){0.68749f, 0, 0, 0.278052f})); // Press Any Button
+    assert(ui_title_text_at_right((float[]){0.1f, 0, 0, 0.771875f}));      // version
+    assert(ui_title_text_at_right((float[]){0.7f, 0, 0, 0.275f}));         // copyright
+    assert(!ui_title_text_at_right(NULL));
+
     // At native size, the 16:9 box moves without changing widget size or its authored edge margin.
     const float widths[] = {1680, 1720, 2560, 3840}; // ultrawide output widths at 720 px tall
     for (unsigned i = 0; i < sizeof widths / sizeof widths[0]; i++) {
