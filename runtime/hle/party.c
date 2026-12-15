@@ -19,6 +19,7 @@
 #include "../settings.h"
 #include "../hle.h"
 #include "../services/voice_subtitles.h"
+#include "textswap.h"  // [XCDE] live text-language swap tick
 #ifdef XCDE_GFX
 #include <SDL3/SDL_stdinc.h>
 #endif
@@ -1848,6 +1849,9 @@ void party_game_tick(Cpu *c, uint64_t frame) {
         subtitle_native_tick(c, party_subtitle_roster(c), frame);
 #endif
     }
+#ifdef XCDE_GFX
+    textswap_tick(c, frame);  // [XCDE] live text swap replays on toggle (guest thread)
+#endif
     for (int i = 0; i < nat; i++) if (at[i] == frame) { at[i] = 0; g_switch_req = 1; }
     static int probe = -1;  // (tests: XCDE_PARTY_PROBE=<n>: the deployed members' positions every n frames)
     if (probe < 0) probe = getenv("XCDE_PARTY_PROBE") ? atoi(getenv("XCDE_PARTY_PROBE")) : 0;

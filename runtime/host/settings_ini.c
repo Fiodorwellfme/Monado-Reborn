@@ -26,7 +26,7 @@ const char *const g_language_names[N_LANGUAGES] = {"Auto", "Japanese", "English"
                                                    "Chinese", "Korean", "Dutch", "Portuguese", "Russian",
                                                    "Chinese (Simplified)", "Chinese (Traditional)"};
 int g_upscaler_auto_choice = UPSCALE_FSR1;
-Settings g_settings = {.fps = 30, .fps_overlay = true, .upscaler_auto = true, .volume = 1.0f, .bg_fps = 15, .display_index = -1, .hotkey_menu = XCDE_KEY_F1, .menu_pad_combo = true, .hotkey_party = XCDE_KEY_F2, .hotkey_screenshot = XCDE_KEY_F12, .hotkey_hud_config = XCDE_KEY_F3, .hotkey_hud = XCDE_KEY_F4, .movie_audio = true, .battle_overworld_subtitles = true, .res_mode = RES_MATCH, .upscaler = UPSCALE_FSR1, .upscale_quality = UQ_QUALITY, .upscale_sharpness = -1.0f, .game_blur = false, .taa_off = true, .vsync = true, .ui_lang = XCDE_UI_EN, .gpu_index = -1, .gpu_profile = GPU_PROFILE_AUTO, .gpu_gpl = GPU_GPL_AUTO, .occlusion = OCCL_AUTO, .gpu_memory_budget = true, .input_rumble = true, .grass_lod = GRASS_DEFAULT, .environment_draw_distance = 100, .run_speed = 1.0f, .climb_speed = 1.0f, .ui_scale = 100,
+Settings g_settings = {.fps = 30, .fps_overlay = true, .upscaler_auto = true, .volume = 1.0f, .bg_fps = 15, .display_index = -1, .hotkey_menu = XCDE_KEY_F1, .menu_pad_combo = true, .hotkey_party = XCDE_KEY_F2, .hotkey_screenshot = XCDE_KEY_F12, .hotkey_hud_config = XCDE_KEY_F3, .hotkey_hud = XCDE_KEY_F4, .hotkey_textswap = XCDE_KEY_F6, .textswap = false, .textswap_notify = true, .movie_audio = true, .battle_overworld_subtitles = true, .res_mode = RES_MATCH, .upscaler = UPSCALE_FSR1, .upscale_quality = UQ_QUALITY, .upscale_sharpness = -1.0f, .game_blur = false, .taa_off = true, .vsync = true, .ui_lang = XCDE_UI_EN, .gpu_index = -1, .gpu_profile = GPU_PROFILE_AUTO, .gpu_gpl = GPU_GPL_AUTO, .occlusion = OCCL_AUTO, .gpu_memory_budget = true, .input_rumble = true, .grass_lod = GRASS_DEFAULT, .environment_draw_distance = 100, .run_speed = 1.0f, .climb_speed = 1.0f, .ui_scale = 100,
     .hdr_tonemapper = 1, .hdr_saturation_percent = 100, .hdr_gamma_percent = 120,
     .hdr_peak_nits = 1000, .hdr_ui_nits = 250, .hdr_paper_white_nits = 350,
     .cheat_damage_dealt_percent = 100, .cheat_damage_received_percent = 100, .cheat_exp_percent = 100, .cheat_ap_percent = 100,
@@ -373,12 +373,17 @@ void settings_load(void) {
         else if (!strcmp(k, "hotkey_screenshot")) g_settings.hotkey_screenshot = xcde_hotkey_parse(v, XCDE_KEY_F12, true);
         else if (!strcmp(k, "hotkey_hud_config")) g_settings.hotkey_hud_config = xcde_hotkey_parse(v, XCDE_KEY_F3, true);
         else if (!strcmp(k, "hotkey_hud")) g_settings.hotkey_hud = xcde_hotkey_parse(v, XCDE_KEY_F4, true);
+        else if (!strcmp(k, "hotkey_textswap")) g_settings.hotkey_textswap = xcde_hotkey_parse(v, XCDE_KEY_F6, true);
         else if (!strcmp(k, "movie_audio")) g_settings.movie_audio = atoi(v) != 0;
         else if (!strcmp(k, "battle_overworld_subtitles")) g_settings.battle_overworld_subtitles = atoi(v) != 0;
         else if (!strcmp(k, "show_fps")) g_settings.show_fps = atoi(v) != 0;
         else if (!strcmp(k, "fps")) g_settings.fps = xcde_fps_parse(v);
         else if (!strcmp(k, "fps_limiter")) g_settings.fps_limiter = xcde_fps_limiter_parse(v);
         else if (!strcmp(k, "language")) g_settings.language = lang_index(v);
+        else if (!strcmp(k, "language2")) g_settings.language2 = lang_index(v);
+        else if (!strcmp(k, "text_swap")) g_settings.text_swap = atoi(v) != 0;
+        else if (!strcmp(k, "textswap")) g_settings.textswap = atoi(v) != 0;
+        else if (!strcmp(k, "textswap_notify")) g_settings.textswap_notify = atoi(v) != 0;
         else if (!strcmp(k, "mod_order")) mod_order_parse(v);
         else if (!strncmp(k, "mod_", 4)) mod_set(k + 4, atoi(v) != 0);
         else if (!strcmp(k, "button_icons")) {
@@ -395,6 +400,7 @@ void settings_load(void) {
       else if (!saw_launcher_lang) g_settings.ui_lang = xcde_ui_lang_detect(); }  // (first run: follow the OS language)
     g_settings.hotkey_hud_config = xcde_hotkey_hud_config_resolve(g_settings.hotkey_hud_config, g_settings.hotkey_menu,
         g_settings.hotkey_party, g_settings.hotkey_screenshot, g_settings.hotkey_hud);
+    g_settings.text_swap = false;  // [XCDE] a restart always shows the boot language
     gfx_fold_effects_off(&g_settings.graphics, &g_settings.effects_off);  // [XCDE] old checkboxes -> the Off choices
     xcde_foliage_configure(g_settings.grass_lod);  // [XCDE] the saved grass preset
     xcde_graphics_publish(&g_settings.graphics);
@@ -512,15 +518,16 @@ void settings_save(void) {
             audio_out_ini[audio_out_valid(g_settings.audio_channels)], g_settings.audio_device,
             g_settings.mute_unfocused, g_settings.bg_fps, g_settings.movie_audio, g_settings.battle_overworld_subtitles,
             g_settings.show_fps);
-    fprintf(f, "hotkey_menu = %s\nmenu_pad_combo = %d\nhotkey_party = %s\nhotkey_screenshot = %s\nhotkey_hud_config = %s\nhotkey_hud = %s\n",
+    fprintf(f, "hotkey_menu = %s\nmenu_pad_combo = %d\nhotkey_party = %s\nhotkey_screenshot = %s\nhotkey_hud_config = %s\nhotkey_hud = %s\nhotkey_textswap = %s\n",
             xcde_hotkey_ini(g_settings.hotkey_menu, XCDE_KEY_F1), g_settings.menu_pad_combo,
             xcde_hotkey_ini(g_settings.hotkey_party, XCDE_KEY_F2),
             xcde_hotkey_ini(g_settings.hotkey_screenshot, XCDE_KEY_F12),
             xcde_hotkey_ini(g_settings.hotkey_hud_config, XCDE_KEY_F3),
-            xcde_hotkey_ini(g_settings.hotkey_hud, XCDE_KEY_F4));
+            xcde_hotkey_ini(g_settings.hotkey_hud, XCDE_KEY_F4),
+            xcde_hotkey_ini(g_settings.hotkey_textswap, XCDE_KEY_F6));
     if (g_settings.fps) fprintf(f, "fps = %d\n", g_settings.fps); else fprintf(f, "fps = unlimited\n");
     fprintf(f, "fps_limiter = %s\n", xcde_fps_limiter_ini[xcde_fps_limiter_valid(g_settings.fps_limiter)]);
-    fprintf(f, "language = %s\n", g_settings.language > 0 && g_settings.language < N_LANGUAGES ? g_language_codes[g_settings.language] : "auto");
+    fprintf(f, "language = %s\nlanguage2 = %s\ntext_swap = %d\ntextswap = %d\ntextswap_notify = %d\n", g_settings.language > 0 && g_settings.language < N_LANGUAGES ? g_language_codes[g_settings.language] : "auto", g_settings.language2 > 0 && g_settings.language2 < N_LANGUAGES ? g_language_codes[g_settings.language2] : "auto", 0, g_settings.textswap ? 1 : 0, g_settings.textswap_notify ? 1 : 0);  // [XCDE] swap latch is session-only (never persisted on)
     if (g_mod_order_n > 0) {
         fprintf(f, "mod_order = ");
         for (int i = 0; i < g_mod_order_n; i++) fprintf(f, "%s%s", i ? "," : "", g_mod_order[i]);

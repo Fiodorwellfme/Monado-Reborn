@@ -39,6 +39,7 @@ extern "C" {
 #include "../input_bind.h"
 #include "menu.h"
 #include "../services/voice_subtitles.h"
+#include "../hle/textswap.h"  // [XCDE] live text-language swap
 float vk_subtitle_portrait_opacity(void);
 const char *vk_subtitle_plate_caption(unsigned row);
 float vk_subtitle_hud_scale(void);
@@ -546,8 +547,8 @@ static void hotkey_combo(const char *label, int *scancode, int fallback, bool al
             const char *txt = i == 0 ? (T("None")) : xcde_hotkey_choices[i].label;
             bool sel = (*scancode == xcde_hotkey_choices[i].scancode);
             const int *const all[] = {&g_settings.hotkey_menu, &g_settings.hotkey_party, &g_settings.hotkey_screenshot,
-                                      &g_settings.hotkey_hud_config, &g_settings.hotkey_hud};
-            ImGui::BeginDisabled(xcde_hotkey_taken(xcde_hotkey_choices[i].scancode, scancode, all, 5));
+                                      &g_settings.hotkey_hud_config, &g_settings.hotkey_hud, &g_settings.hotkey_textswap};
+            ImGui::BeginDisabled(xcde_hotkey_taken(xcde_hotkey_choices[i].scancode, scancode, all, 6));
             if (ImGui::Selectable(txt, sel)) *scancode = xcde_hotkey_choices[i].scancode;
             ImGui::EndDisabled();
             if (sel) ImGui::SetItemDefaultFocus();
@@ -1209,6 +1210,12 @@ static void ui(void) {
             overlay_checkbox(T("Video sound (after a restart)"), &g_settings.movie_audio);
             if (overlay_checkbox(T("Battle/Overworld subtitles"), &g_settings.battle_overworld_subtitles))
                 voice_subtitles_set_enabled(g_settings.battle_overworld_subtitles);
+            if (overlay_checkbox(T("Enable text language swap"), &g_settings.textswap) && !g_settings.textswap)
+                textswap_set_enabled(false);  // [XCDE] master off: boot text restores next tick, latch/hotkey stay inert
+            ImGui::BeginDisabled(!g_settings.textswap);
+            { int l2 = g_settings.language2; if (overlay_choices(T("Second language"), &l2, g_language_names, N_LANGUAGES)) g_settings.language2 = l2; }
+            ImGui::EndDisabled();
+            overlay_checkbox(T("Show text swap notification"), &g_settings.textswap_notify);
             if (!skinned) ImGui::EndTabItem();
         }
         if (show_section(2)) {
@@ -1270,6 +1277,7 @@ static void ui(void) {
             hotkey_combo(T("Screenshot key"), &g_settings.hotkey_screenshot, XCDE_KEY_F12, true, lang);
             hotkey_combo(T("HUD Scaling menu key"), &g_settings.hotkey_hud_config, XCDE_KEY_F3, true, lang);
             hotkey_combo(T("Hide HUD"), &g_settings.hotkey_hud, XCDE_KEY_F4, true, lang);
+            hotkey_combo(T("Text swap key"), &g_settings.hotkey_textswap, XCDE_KEY_F6, true, lang);
             ImGui::SeparatorText(T("Controller buttons"));
             {   // [XCDE] GitHub #387
                 const int layout = bind_pad_face_layout();

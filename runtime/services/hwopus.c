@@ -11,6 +11,7 @@
 // The Wwise Switch Opus stream reaches hwopus with its packet bytes intact.
 // Match two consecutive packet prefixes from the start of a localized clip.
 #include "voice_subtitles.h"
+#include "../hle/textswap.h"  // [XCDE] effective swap state + target language, for swapped subtitle lines
 #include "../host/utf8_path.h"
 #include "../platform.h"
 #include "../settings.h"
@@ -23,6 +24,7 @@ typedef struct {
     uint64_t first, second;
     uint32_t media_id, duration_ms;
     char *text;
+    char *alt_text;  // [XCDE] swap-target language line for the same media (NULL = none)
     bool has_dub_text;
 } VoiceCaption;
 
@@ -43,14 +45,15 @@ static int voice_compare(const void *a, const void *b) {
     return (left->second > right->second) - (left->second < right->second);
 }
 
-static const char *voice_subtitle_locale(void) {
-    const char *language = settings_language();
+static const char *voice_locale_for(const char *language) {
     if (!strcmp(language, "zh-CN")) return "zh-Hans";
     const char *const localized[] = {"ja", "es", "fr", "de", "it", "ko", "zh-Hans", "zh-Hant"};
     for (unsigned i = 0; i < sizeof localized / sizeof *localized; ++i)
         if (!strcmp(language, localized[i])) return localized[i];
     return "en-US";
 }
+
+static const char *voice_subtitle_locale(void) { return voice_locale_for(settings_language()); }  // [XCDE]
 
 const char *voice_subtitle_standard_font(void) {
     const char *locale = voice_subtitle_locale();
@@ -209,6 +212,37 @@ static void voice_read_dub_catalog(FILE *file, size_t caption_count) {
     fclose(file);
 }
 
+// [XCDE] Swap-target lines keyed by media ID: while the text-swap latch is
+// effective, voice_subtitles_active returns these instead of the boot lines.
+static void voice_read_alt_catalog(FILE *file) {
+    char line[2048];
+    while (fgets(line, sizeof line, file)) {
+        size_t length = strcspn(line, "\r\n");
+        if (length == sizeof line - 1) {
+            int ch;
+            while ((ch = fgetc(file)) != EOF && ch != '\n') {}
+            continue;
+        }
+        line[length] = '\0';
+        uint64_t first, second;
+        uint32_t media_id, duration_ms;
+        int end = 0;
+        if (sscanf(line, " %" SCNx64 "\t%" SCNx64 "\t%" SCNu32 "\t%" SCNu32 "%n",
+                   &first, &second, &media_id, &duration_ms, &end) != 4 ||
+            line[end] != '\t' || !line[end + 1] || !duration_ms || duration_ms > 60000)
+            continue;
+        (void)first; (void)second;
+        for (size_t i = 0; i < voice_count; ++i) {
+            VoiceCaption *entry = &voice_catalog[i];
+            if (entry->media_id != media_id || entry->alt_text) continue;
+            entry->alt_text = strdup(line + end + 1);
+            if (!entry->alt_text) break;
+            voice_record_glyphs(entry->alt_text);
+        }
+    }
+    fclose(file);
+}
+
 static void voice_load(void) {
     const char *locale = voice_subtitle_locale();
     const bool is_english = !strcmp(locale, "en-US");
@@ -235,6 +269,14 @@ static void voice_load(void) {
         }
         file = voice_catalog_open("english-dub-subtitles.tsv", NULL);
         if (file) voice_read_dub_catalog(file, caption_count);
+        {   // [XCDE] target-language lines, matched by media ID, for live subtitle swapping
+            const char *target = voice_locale_for(textswap_target_language());
+            if (strcmp(target, locale)) {
+                snprintf(name, sizeof name, "%s-subtitles.tsv", voice_catalog_language(target));
+                file = voice_catalog_open(name, NULL);
+                if (file) voice_read_alt_catalog(file);
+            }
+        }
         qsort(voice_catalog, voice_count, sizeof *voice_catalog, voice_compare);
         LOG("[voice-subtitles] Loaded %zu clips (%s) and %zu English voice matches\n",
             caption_count, locale, voice_count - caption_count);
@@ -308,7 +350,7 @@ int voice_subtitles_active(const char *text[VOICE_SUBTITLE_ROWS], float opacity[
         const typeof(voice_active[0]) *voice = &voice_active[i];
         if (!voice->caption || now >= voice->expires + fade_ns) continue;
         const float t = now <= voice->expires ? 0.f : (float)(now - voice->expires) / fade_ns;
-        text[count] = voice->caption->text;
+        text[count] = textswap_enabled() && voice->caption->alt_text ? voice->caption->alt_text : voice->caption->text;  // [XCDE] swapped language while the latch is effective
         opacity[count++] = 1.f - t * t * (3.f - 2.f * t);
     }
     pthread_mutex_unlock(&voice_lock);

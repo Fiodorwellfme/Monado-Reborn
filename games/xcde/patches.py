@@ -2030,3 +2030,47 @@ def _bdat_pool_size(gen, addr):
 
 PATCHES[0x700014de28] = LocalOpPatch(0x320a07e1, _bdat_pool_size, 'GH-391',
                                      'GM_MEM_BDAT pool size 12 MiB -> 16 MiB (localization mods)')
+
+# Live text-language swap (runtime/hle/textswap.c): the layout text setter is
+# called with direct BLs by menu/dialogue code, which recompilation turns into
+# direct C calls that hle_override's dispatch interception never sees, so sync-
+# hook its entry instead. The helper records the label and, with the swap latch
+# on, points x2 at the paired string from the second language's BDAT tables.
+PATCHES[0x70001b4570] = SyncedOpPatch(0xf81d0ff5, 'textswap_setter_enter', 'T-TEXTSWAP',
+                                      'f_70001b4570 entry: live text swap capture/substitute')
+PATCHES[0x70001b45e0] = SyncedOpPatch(0xf81d0ff5, 'textswap_setter2_enter', 'T-TEXTSWAP',
+                                      'f_70001b45e0 entry: live text swap capture (overload)')
+# Final sinks: paths that bypass both wrappers (e.g. the system menu's list
+# widgets) still converge here, keyed by the text part object.
+# f_700057baa0 is not hooked: its x1 is a BDAT table pointer on the c160 path
+# (only a char* on the c2a0 path), and bb60 below covers every path.
+PATCHES[0x700057c210] = SyncedOpPatch(0xf81d0ff5, 'textswap_final_plain_enter', 'T-TEXTSWAP',
+                                      'f_700057c210 entry: live text swap final capture/substitute')
+PATCHES[0x700057bb60] = SyncedOpPatch(0xd10243ff, 'textswap_bb60_enter', 'T-TEXTSWAP',
+                                      'f_700057bb60 entry: live text swap final sink (dialogue path)')
+PATCHES[0x700057be50] = SyncedOpPatch(0xa9bc5ff8, 'textswap_final_struct_enter', 'T-TEXTSWAP',
+                                      'f_700057be50 entry: live text swap final capture/substitute')
+PATCHES[0x700057d000] = SyncedOpPatch(0xf81b0ff9, 'textswap_final_struct_enter', 'T-TEXTSWAP',
+                                      'f_700057d000 entry: live text swap final capture/substitute')
+PATCHES[0x700057bf20] = SyncedOpPatch(0xd10203ff, 'textswap_bf20_enter', 'T-TEXTSWAP',
+                                      'f_700057bf20 entry: live text swap final sink (dialogue)')
+PATCHES[0x70005108e0] = SyncedOpPatch(0x2a0103e2, 'textswap_resolve_enter', 'T-TEXTSWAP',
+                                      'f_70005108e0 entry: live text swap BDAT resolution substitution')
+PATCHES[0x7000295740] = SyncedOpPatch(0xd10303ff, 'textswap_ctrl_enter', 'T-TEXTSWAP',
+                                      'f_7000295740 entry: live text swap dialogue controller capture')
+PATCHES[0x7000295370] = SyncedOpPatch(0xd10103ff, 'textswap_name_enter', 'T-TEXTSWAP',
+                                      'f_7000295370 entry: live text swap name-tab wrapper capture (set + measure + tab scale)')
+PATCHES[0x70001e7ed0] = SyncedOpPatch(0xd10143ff, 'textswap_art_enter', 'T-TEXTSWAP',
+                                      'f_70001e7ed0 entry: live text swap battle art name/description wrapper capture')
+PATCHES[0x700020c620] = SyncedOpPatch(0xd10183ff, 'textswap_pill_enter', 'T-TEXTSWAP',
+                                      'f_700020c620 entry: live text swap shop compare pill wrapper capture')
+PATCHES[0x70001dc720] = SyncedOpPatch(0xfc1c0fea, 'textswap_maplabel_enter', 'T-TEXTSWAP',
+                                      'f_70001dc720 entry: live text swap map label wrapper capture (set + measure + scale)')
+PATCHES[0x70001de230] = SyncedOpPatch(0xd10103ff, 'textswap_maptooltip_enter', 'T-TEXTSWAP',
+                                      'f_70001de230 entry: live text swap map tooltip/list wrapper capture')
+PATCHES[0x70002660e0] = SyncedOpPatch(0xd10683ff, 'textswap_helpbar_enter', 'T-TEXTSWAP',
+                                      'f_70002660e0 entry: live text swap help-bar layout capture (set + measure + position)')
+PATCHES[0x70002990a0] = SyncedOpPatch(0xd10283ff, 'textswap_itemname_enter', 'T-TEXTSWAP',
+                                      'f_70002990a0 entry: live text swap item-name box wrapper capture (set + icon position)')
+PATCHES[0x70002925d0] = SyncedOpPatch(0xd10303ff, 'textswap_sortbar_enter', 'T-TEXTSWAP',
+                                      'f_70002925d0 entry: live text swap sort/filter bar layout capture (measure + pill scale)')
