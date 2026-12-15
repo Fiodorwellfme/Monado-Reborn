@@ -771,9 +771,10 @@ static void ts_part_capture(uint64_t partobj, uint64_t vtable, const char *text,
         }
         slot->partobj = partobj;
     }
-    if (have_args && sink == 0x700057c810ull && slot->sink == 0x700057bb60ull && slot->text &&
-        slot->text_len == tlen && !memcmp(slot->text, text, tlen)) {
-        pthread_mutex_unlock(&ts_reg_lock);  // c810 is bb60's broadcast echo of the same set: keep the genuine bb60 form/args for replay (c810 capture zeroed x5/x6)
+    if (have_args && sink == 0x700057c810ull && slot->text &&
+        ((slot->sink == 0x700057bb60ull && slot->text_len == tlen && !memcmp(slot->text, text, tlen)) ||
+         slot->has_be50)) {  // be50 echo: on an event-dialogue part c810 only ever forwards the bf20 set (its text can differ from bf20's capture by tags/trailing bytes); keep the be50 form
+        pthread_mutex_unlock(&ts_reg_lock);  // c810 is the broadcast echo of the bb60/bf20 set just made: keep the genuine form/args for replay (c810 capture zeroed x5/x6 and cleared has_be50, losing event-line positioning on later toggles)
         return;
     }
     char *copy = malloc(tlen + 1);
@@ -2184,6 +2185,8 @@ static TsPartReg *ts_q_part;
 static unsigned ts_q_part_n;
 static uint64_t *ts_q_doneparts;
 static unsigned ts_q_doneparts_n, ts_q_doneparts_cap;
+static uint64_t *ts_q_be50parts;  // partobjs with a be50-form stage-2 entry this toggle (stage 0 must not repaint them)
+static unsigned ts_q_be50parts_n, ts_q_be50parts_cap;
 static int ts_q_stage;  // 0 setters, 1 pill tails, 2 final sinks, 3 done
 static unsigned ts_q_idx;
 static bool ts_q_active, ts_q_on;
@@ -2204,6 +2207,8 @@ static void ts_q_free_all(void) {
     }
     free(ts_q_doneparts);
     ts_q_doneparts = NULL, ts_q_doneparts_n = ts_q_doneparts_cap = 0;
+    free(ts_q_be50parts);
+    ts_q_be50parts = NULL, ts_q_be50parts_n = ts_q_be50parts_cap = 0;
     ts_q_active = false;
     ts_q_stage = 0;
     ts_q_idx = 0;
@@ -2357,6 +2362,42 @@ static bool ts_exec_setter(Cpu *cpu, TsSnap *e, bool on) {
     return false;
 }
 
+static uint64_t ts_evpos_part, ts_evpos_layout, ts_evpos_vt;
+static float ts_evpos_v8, ts_evpos_meas;
+static int ts_evpos_frames;
+
+// The GFx position setter (f_700074e6a0, via f_7000579a10 / f_70001b5080)
+// writes obj+idx*0x3c+0xd0 with idx from a global that alternates 0/1 per
+// frame: a single call lands in one slot only, leaving the other slot with
+// the previous language's layout shift / Button_mc position (traces showed
+// read-back alternating between the replay value and the boot value). The
+// native setter runs at a deterministic frame phase; our replay does not.
+// Re-apply on following frames until both slots have been written.
+static void ts_ev_apply_pos(Cpu *cpu, uint64_t layout, float v8, bool play) {
+    float shift = -0.5f * v8;
+    Cpu tmp = *cpu;
+    tmp.x[0] = layout;
+    memcpy(&tmp.v[0], &shift, sizeof shift);
+    tmp.v[1] = 0;
+    guest_call(&tmp, 0x7000579a10ull);  // layout position (shift, 0)
+    uint64_t hbuf[2] = {layout, 0};
+    uint64_t handle_va = ts_guest_copy(&ts_scratch_evhandle, &ts_scratch_evhandle_cap, (const char *)hbuf, sizeof hbuf);
+    float bx = v8 + 2.0f;
+    tmp = *cpu;
+    tmp.x[0] = handle_va;
+    tmp.x[1] = 0x70009b8698ull;  // "Button_mc"
+    memcpy(&tmp.v[0], &bx, sizeof bx);
+    tmp.v[1] = 0;
+    guest_call(&tmp, 0x70001b5080ull);  // set Button_mc position (bx, 0)
+    if (play) {
+        tmp = *cpu;
+        tmp.x[0] = handle_va;
+        tmp.x[1] = 0x70009b8698ull;
+        tmp.x[2] = 0x70009b6095ull;  // "on_loop"
+        guest_call(&tmp, 0x70001b49b0ull);  // play Button_mc "on_loop"
+    }
+}
+
 static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                 if (!e->text || !e->have_args) return false;
                 if (LD64(e->partobj) != e->vtable) return false;  // part gone or reused
@@ -2393,26 +2434,10 @@ static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                         float v8 = meas * 1.25f;
                         if (v8 < floor_v) v8 = floor_v;
                         LOG("[textswap] event replay positioning: meas=%.1f v8=%.1f\n", meas, v8);
-                        float shift = -0.5f * v8;
-                        tmp = *cpu;
-                        tmp.x[0] = e->ev_layout;
-                        memcpy(&tmp.v[0], &shift, sizeof shift);
-                        tmp.v[1] = 0;
-                        guest_call(&tmp, 0x7000579a10ull);  // layout position (shift, 0)
-                        uint64_t hbuf[2] = {e->ev_layout, 0};
-                        uint64_t handle_va = ts_guest_copy(&ts_scratch_evhandle, &ts_scratch_evhandle_cap, (const char *)hbuf, sizeof hbuf);
-                        float bx = v8 + 2.0f;
-                        tmp = *cpu;
-                        tmp.x[0] = handle_va;
-                        tmp.x[1] = 0x70009b8698ull;  // "Button_mc"
-                        memcpy(&tmp.v[0], &bx, sizeof bx);
-                        tmp.v[1] = 0;
-                        guest_call(&tmp, 0x70001b5080ull);  // set Button_mc position (bx, 0)
-                        tmp = *cpu;
-                        tmp.x[0] = handle_va;
-                        tmp.x[1] = 0x70009b8698ull;  // "Button_mc"
-                        tmp.x[2] = 0x70009b6095ull;  // "on_loop"
-                        guest_call(&tmp, 0x70001b49b0ull);  // play Button_mc "on_loop"
+                        ts_ev_apply_pos(cpu, e->ev_layout, v8, true);
+                        // Re-apply on the next frames so both GFx slots (frame-parity indexed) receive the shift/button values; see ts_ev_apply_pos.
+                        ts_evpos_part = e->partobj; ts_evpos_layout = e->ev_layout; ts_evpos_vt = e->vtable;
+                        ts_evpos_v8 = v8; ts_evpos_meas = meas; ts_evpos_frames = 3;
                     }
                     return true;
                 }
@@ -2547,6 +2572,18 @@ static bool ts_exec_pill(Cpu *cpu, TsPillReg *e) {
 }
 
 static void ts_replay_pump(Cpu *game) {
+    if (ts_evpos_frames > 0) {  // re-apply event positioning into the other GFx slot (see ts_ev_apply_pos)
+        ts_evpos_frames--;
+        uint64_t o38 = ts_evpos_part ? LD64(ts_evpos_part + 0x38) : 0;
+        bool valid = ts_evpos_part && LD64(ts_evpos_part) == ts_evpos_vt && o38 &&
+                     (float)LD16(o38 + 0x2d6) == ts_evpos_meas && ts_evpos_layout && LD64(ts_evpos_layout + 0x38);
+        if (!valid) ts_evpos_frames = 0;  // line advanced: native setter owns positioning now
+        else {
+            Cpu tmp = *game;
+            tmp.sp = (tmp.sp - 0x400) & ~15ull;
+            ts_ev_apply_pos(&tmp, ts_evpos_layout, ts_evpos_v8, false);
+        }
+    }
     if (!ts_q_active) return;
     Cpu cpu = *game;
     cpu.sp = (cpu.sp - 0x400) & ~15ull;
@@ -2560,7 +2597,11 @@ static void ts_replay_pump(Cpu *game) {
             while (ts_q_idx < ts_q_snap_n) {
                 if (done_now && plat_now_ns() / 1000000ull >= deadline) { atomic_store(&ts_replaying, false); return; }
                 TsSnap *se = &ts_q_snap[ts_q_idx];
-                if (ts_q_setter_current(se) && ts_exec_setter(&cpu, se, ts_q_on)) {
+                bool skip_setter = false;  // be50-form parts (event dialogue) repaint through be50 (synchronously in ts_replay): a setter-stage repaint here substitutes composed text partially and its echo can invalidate the slot, breaking the repair (mixed-language lines)
+                if (se->partobj)
+                    for (unsigned pi = 0; pi < ts_q_be50parts_n; pi++)
+                        if (ts_q_be50parts[pi] == se->partobj) { skip_setter = true; break; }
+                if (!skip_setter && ts_q_setter_current(se) && ts_exec_setter(&cpu, se, ts_q_on)) {
                     ts_q_replayed++;
                     ts_q_note_set(&cpu, se);
                 }
@@ -2587,7 +2628,7 @@ static void ts_replay_pump(Cpu *game) {
             while (ts_q_idx < ts_q_part_n) {
                 if (done_now && plat_now_ns() / 1000000ull >= deadline) { atomic_store(&ts_replaying, false); return; }
                 TsPartReg *e = &ts_q_part[ts_q_part_n - 1 - ts_q_idx];  // reverse order: most recently captured (menu entries) replay first, so spam supersession cannot starve them
-                bool cur = !ts_q_part_done(e->partobj) && ts_q_part_current(e);
+                bool cur = ts_q_part_current(e) && (!ts_q_part_done(e->partobj) || (e->sink == 0x700057bf20ull && e->has_be50));  // be50 entries always exec when current: stage0 may already have repainted the part, but the event layout-shift/Button positioning lives only in this branch
                 if (cur && ts_exec_part(&cpu, e, ts_q_on))
                     ts_q_replayed++;
                 else if (e->sink == 0x700057bf20ull && e->text)
@@ -2617,6 +2658,7 @@ static void *ts_map_thread(void *arg) {
 
 static void ts_replay(Cpu *game, bool on) {
     ts_q_free_all();  // a fresh toggle supersedes any in-flight spread
+    ts_evpos_frames = 0;  // superseded: the new toggle's exec re-arms if needed
     // Deferred stage 0 snapshot: setter-registry labels (pumped per tick).
     pthread_mutex_lock(&ts_reg_lock);
     unsigned reg_cap = ts_reg_count;
@@ -2941,10 +2983,36 @@ static void ts_replay(Cpu *game, bool on) {
             ts_q_part[ts_q_part_n].text = strdup(ts_part_reg[i].text);
             ts_q_part[ts_q_part_n].reg_idx = i;
             ts_q_part_n++;
+            if (ts_part_reg[i].has_be50 && ts_part_reg[i].sink == 0x700057bf20ull) {
+                if (ts_q_be50parts_n == ts_q_be50parts_cap) {
+                    unsigned ncap = ts_q_be50parts_cap ? ts_q_be50parts_cap * 2 : 16;
+                    uint64_t *np = realloc(ts_q_be50parts, ncap * sizeof *np);
+                    if (np) { ts_q_be50parts = np; ts_q_be50parts_cap = ncap; }
+                }
+                if (ts_q_be50parts_n < ts_q_be50parts_cap) ts_q_be50parts[ts_q_be50parts_n++] = ts_part_reg[i].partobj;
+            }
         }
     }
     pthread_mutex_unlock(&ts_reg_lock);
     if (!ts_q_part) ts_q_part_n = 0;
+
+    {  // Event-dialogue (be50-form) lines replay synchronously, like the
+       // controller stage above: during cutscenes they are the visible text,
+       // and waiting for the deferred stage-2 spread left seconds of
+       // mixed-language frames (name swapped, body still in the boot language).
+        unsigned kept = 0;
+        for (unsigned i = 0; i < ts_q_part_n; i++) {
+            TsPartReg *e = &ts_q_part[i];
+            if (e->has_be50 && e->sink == 0x700057bf20ull && ts_q_part_current(e) && ts_exec_part(&cpu, e, on)) {
+                replayed++;
+                free(e->text);
+                continue;  // consumed: drop from the deferred snapshot
+            }
+            if (kept != i) ts_q_part[kept] = *e;
+            kept++;
+        }
+        ts_q_part_n = kept;
+    }
 
     ts_q_on = on;
     ts_q_replayed_sync = replayed;
