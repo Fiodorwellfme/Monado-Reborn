@@ -14,6 +14,7 @@ struct Cpu;
 // text swaps without reopening a menu or advancing dialogue.
 void textswap_set_enabled(bool enabled);
 bool textswap_enabled(void);
+bool textswap_is_active(void);  // boot-time master snapshot: false = feature fully inert this session
 bool textswap_toggle(void);
 const char *textswap_target_name(void);
 const char *textswap_target_language(void);  // g_language_codes entry for the swap target (e.g. "en-US")
