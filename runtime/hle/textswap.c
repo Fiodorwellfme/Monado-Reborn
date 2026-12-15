@@ -100,6 +100,8 @@ typedef struct {
 
 static TsEntry *ts_map;
 static size_t ts_map_cap, ts_map_count;
+static TsEntry *ts_pairs;  // every aligned pair, incl. duplicate boot strings (reverse/substitution lookups)
+static size_t ts_pairs_count, ts_pairs_cap;
 static int ts_map_target = -1;  // g_language_codes index the map was built for
 static pthread_mutex_t ts_map_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -137,9 +139,33 @@ static void ts_map_grow(void) {
     ts_map_cap = ncap;
 }
 
+static void ts_pairs_append(const char *k, size_t kn, const char *v, size_t vn) {
+    if (ts_pairs_count == ts_pairs_cap) {
+        size_t ncap = ts_pairs_cap ? ts_pairs_cap * 2 : 1u << 16;
+        TsEntry *fresh = realloc(ts_pairs, ncap * sizeof *fresh);
+        if (!fresh) return;
+        ts_pairs = fresh, ts_pairs_cap = ncap;
+    }
+    TsEntry *e = &ts_pairs[ts_pairs_count];
+    e->key = malloc(kn + 1);
+    e->val = malloc(vn + 1);
+    if (!e->key || !e->val) {
+        free(e->key), free(e->val);
+        e->key = e->val = NULL;
+        return;
+    }
+    memcpy(e->key, k, kn + 1);
+    memcpy(e->val, v, vn + 1);
+    e->klen = (uint32_t)kn;
+    e->vlen = (uint32_t)vn;
+    e->hash = ts_hash(k, kn);
+    ts_pairs_count++;
+}
+
 static void ts_map_insert(const char *k, size_t kn, const char *v, size_t vn) {
     if (!kn || !*k) return;
     uint64_t h = ts_hash(k, kn);
+    ts_pairs_append(k, kn, v, vn);  // kept even when the boot string is a duplicate (its target may differ by context)
     if (ts_map_find(k, kn, h)) return;
     if (!ts_map_cap || (ts_map_count + 1) * 10 > ts_map_cap * 7) ts_map_grow();
     if (!ts_map_cap) return;
@@ -191,6 +217,13 @@ static bool ts_map_has(const char *s, size_t n) {
     bool hit = ts_map_find(s, n, ts_hash(s, n)) != NULL;
     pthread_mutex_unlock(&ts_map_lock);
     return hit;
+}
+
+static bool ts_map_built(void) {
+    pthread_mutex_lock(&ts_map_lock);
+    bool built = ts_map_count != 0;
+    pthread_mutex_unlock(&ts_map_lock);
+    return built;
 }
 
 // Length in UTF-16 code units (the unit of f_700057bb60's x4 length argument).
@@ -372,6 +405,9 @@ static void ts_ensure_map(int target) {
     for (size_t i = 0; i < ts_map_cap; i++) free(ts_map[i].key), free(ts_map[i].val);
     free(ts_map);
     ts_map = NULL, ts_map_cap = ts_map_count = 0;
+    for (size_t i = 0; i < ts_pairs_count; i++) free(ts_pairs[i].key), free(ts_pairs[i].val);
+    free(ts_pairs);
+    ts_pairs = NULL, ts_pairs_cap = ts_pairs_count = 0;
     for (size_t i = 0; i < ts_tables_n; i++) free(ts_tables[i].name);
     ts_tables_n = 0;
     for (size_t i = 0; i < sizeof ts_gb_bufs / sizeof *ts_gb_bufs; i++) {
@@ -477,7 +513,7 @@ static bool ts_is_numeric(const char *s, size_t n) {
     if (!n) return false;
     for (size_t i = 0; i < n; i++) {
         char ch = s[i];
-        if (!((ch >= '0' && ch <= '9') || ch == ' ' || ch == '/' || ch == '%' || ch == '.' || ch == '-')) return false;
+        if (!((ch >= '0' && ch <= '9') || ch == ' ' || ch == '/' || ch == '%' || ch == '.' || ch == '-' || ch == ':')) return false;
     }
     return true;
 }
@@ -577,6 +613,8 @@ static TsCtrlReg ts_ctrl_reg[64];
 static unsigned ts_ctrl_count, ts_ctrl_next;
 
 static char *ts_rev_lookup(const char *en);
+static char *ts_canonicalize(const char *text, size_t tlen);
+static void ts_part_invalidate(uint64_t partobj);
 
 void textswap_ctrl_enter(Cpu *c) {
     if (atomic_load(&ts_replaying)) return;
@@ -603,10 +641,13 @@ void textswap_ctrl_enter(Cpu *c) {
         if (atomic_load(&ts_on)) {
             ts_ensure_map(ts_target_index());
             if (!ts_map_has(text, len)) {
-                canon_owned = ts_rev_lookup(text);
+                canon_owned = ts_canonicalize(text, len);
                 if (!canon_owned) canon = NULL;  // unknown pair: invalidate the stale slot below (NULL text)
                 else canon = canon_owned;
             }
+        } else if (ts_map_built() && !ts_map_has(text, len)) {
+            canon_owned = ts_canonicalize(text, len);  // cached target-language string while off: store the boot string
+            if (canon_owned) canon = canon_owned;
         }
     }
     pthread_mutex_lock(&ts_reg_lock);
@@ -659,8 +700,26 @@ void textswap_final_plain_enter(Cpu *c) {  // f_700057c210: (part, char*)
     char text[TS_MAX_TEXT];
     size_t tlen = ts_read_guest_str(text_va, text, sizeof text);
     if (!ts_plausible_text(text, tlen)) return;
-    ts_part_capture(part, LD64(part), text, tlen, 0, 0, 0, 0, 0, false, 0);
-    ts_final_substitute(text, tlen, &c->x[1], NULL);
+    bool on = atomic_load(&ts_on);
+    if (on) ts_ensure_map(ts_target_index());
+    const char *cap_text = text;
+    size_t cap_len = tlen;
+    char *canon_owned = NULL;
+    if ((on || ts_map_built()) && !ts_map_has(text, tlen)) {
+        // Already-substituted text with no boot pair must not be stored as
+        // canonical (it would poison restore replay); canonicalize or drop.
+        canon_owned = ts_canonicalize(text, tlen);
+        if (!canon_owned && on) { ts_part_invalidate(part); return; }
+        if (canon_owned) {
+            cap_text = canon_owned;
+            cap_len = strlen(canon_owned);
+        }
+    }
+    ts_part_capture(part, LD64(part), cap_text, cap_len, 0, 0, 0, 0, 0, false, 0);
+    if (!on && canon_owned)  // cached target-language text while off: display the boot string (bb60 below would also catch it)
+        c->x[1] = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, cap_text, cap_len);
+    ts_final_substitute(cap_text, cap_len, &c->x[1], NULL);
+    free(canon_owned);
 }
 
 void textswap_final_struct_enter(Cpu *c) {  // f_700057be50/f_700057d000 entries: (part, char* text, len in bytes)
@@ -672,8 +731,26 @@ void textswap_final_struct_enter(Cpu *c) {  // f_700057be50/f_700057d000 entries
     for (uint32_t i = 0; i < len; i++) text[i] = (char)LD8(text_va + i);
     text[len] = 0;
     if (!ts_plausible_text(text, len)) return;
-    ts_part_capture(part, LD64(part), text, len, 0, 0, 0, 0, 0, false, 0);
-    ts_final_substitute(text, len, &c->x[1], &c->x[2]);
+    bool on = atomic_load(&ts_on);
+    if (on) ts_ensure_map(ts_target_index());
+    const char *cap_text = text;
+    size_t cap_len = len;
+    char *canon_owned = NULL;
+    if ((on || ts_map_built()) && !ts_map_has(text, len)) {
+        canon_owned = ts_canonicalize(text, len);  // as in textswap_final_plain_enter
+        if (!canon_owned && on) { ts_part_invalidate(part); return; }
+        if (canon_owned) {
+            cap_text = canon_owned;
+            cap_len = strlen(canon_owned);
+        }
+    }
+    ts_part_capture(part, LD64(part), cap_text, cap_len, 0, 0, 0, 0, 0, false, 0);
+    if (!on && canon_owned) {  // cached target-language text while off: display the boot string (recompute measures this)
+        c->x[1] = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, cap_text, cap_len);
+        c->x[2] = (uint64_t)cap_len;
+    }
+    ts_final_substitute(cap_text, cap_len, &c->x[1], &c->x[2]);
+    free(canon_owned);
 }
 
 
@@ -768,7 +845,7 @@ static uint64_t ts_gb_table_guest_va(const char *name) {
 // 5108e0 table-swap hook so final-sink captures stay canonical even when
 // the text was already substituted at resolution time.
 typedef struct { char *en, *jp; } TsRev;
-static TsRev ts_rev[1024];
+static TsRev ts_rev[8192];
 static unsigned ts_rev_count, ts_rev_next;
 
 static void ts_rev_insert(const char *en, const char *jp) {
@@ -779,11 +856,11 @@ static void ts_rev_insert(const char *en, const char *jp) {
             return;
         }
     TsRev *slot;
-    if (ts_rev_count < 1024)
+    if (ts_rev_count < 8192)
         slot = &ts_rev[ts_rev_count++];
     else {
         slot = &ts_rev[ts_rev_next];
-        ts_rev_next = (ts_rev_next + 1) % 1024;
+        ts_rev_next = (ts_rev_next + 1) % 8192;
         free(slot->en), free(slot->jp);
         slot->en = slot->jp = NULL;
     }
@@ -798,7 +875,101 @@ static char *ts_rev_lookup(const char *en) {
     for (unsigned i = 0; i < ts_rev_count && !hit; i++)
         if (!strcmp(ts_rev[i].en, en)) hit = strdup(ts_rev[i].jp);
     pthread_mutex_unlock(&ts_reg_lock);
+    if (hit) return hit;
+    // Fallback: scan the whole pair map in reverse. The cache above is
+    // round-robin and evicts, and guest code reuses cached target-string
+    // pointers long after the resolution that produced them - a cache miss
+    // here must not lose the label's canonical boot text.
+    size_t n = strlen(en);
+    if (n < 2 || ts_is_numeric(en, n)) return NULL;  // formatted numbers are never pairs
+    pthread_mutex_lock(&ts_map_lock);
+    for (size_t i = 0; i < ts_pairs_count && !hit; i++) {
+        TsEntry *e = &ts_pairs[i];
+        if (e->val && e->vlen == n && !memcmp(e->val, en, n)) hit = strdup(e->key);
+    }
+    pthread_mutex_unlock(&ts_map_lock);
+    if (hit) ts_rev_insert(en, hit);
     return hit;
+}
+
+typedef struct { size_t off, nlen, rlen; const char *repl; } TsSubMatch;
+
+// Substring substitution over the pair map (forward: boot->target, reverse:
+// target->boot), for guest-composed labels (e.g. art name + description)
+// whose whole string is in neither language's tables. Returns a malloc'd
+// string if any replacement was made, else NULL. Non-overlapping matches,
+// longest first at each offset.
+static char *ts_substitute_dir(const char *text, size_t tlen, bool forward) {
+    TsSubMatch *m = NULL;
+    size_t nm = 0, cap = 0;
+    pthread_mutex_lock(&ts_map_lock);
+    for (size_t i = 0; i < ts_pairs_count; i++) {
+        TsEntry *e = &ts_pairs[i];
+        const char *needle = forward ? e->key : e->val;
+        size_t nlen = forward ? e->klen : e->vlen;
+        if (!needle || nlen < 4 || nlen > tlen) continue;
+        const char *p = strstr(text, needle);
+        if (!p) continue;
+        if (nm == cap) {
+            size_t ncap = cap ? cap * 2 : 16;
+            TsSubMatch *fresh = realloc(m, ncap * sizeof *fresh);
+            if (!fresh) break;
+            m = fresh, cap = ncap;
+        }
+        m[nm++] = (TsSubMatch){(size_t)(p - text), nlen, forward ? e->vlen : e->klen,
+                               forward ? e->val : e->key};
+    }
+    if (!nm) {
+        free(m);
+        pthread_mutex_unlock(&ts_map_lock);
+        return NULL;
+    }
+    for (size_t a = 1; a < nm; a++) {  // insertion sort: offset asc, length desc
+        TsSubMatch v = m[a];
+        size_t b = a;
+        while (b > 0 && (m[b - 1].off > v.off ||
+                         (m[b - 1].off == v.off && m[b - 1].nlen < v.nlen))) {
+            m[b] = m[b - 1];
+            b--;
+        }
+        m[b] = v;
+    }
+    size_t outlen = tlen, last = 0;
+    for (size_t a = 0; a < nm; a++) {
+        if (m[a].off < last) continue;
+        outlen += m[a].rlen - m[a].nlen;
+        last = m[a].off + m[a].nlen;
+    }
+    char *out = malloc(outlen + 1);
+    if (!out) {
+        free(m);
+        pthread_mutex_unlock(&ts_map_lock);
+        return NULL;
+    }
+    size_t o = 0;
+    last = 0;
+    for (size_t a = 0; a < nm; a++) {
+        if (m[a].off < last) continue;
+        memcpy(out + o, text + last, m[a].off - last);
+        o += m[a].off - last;
+        memcpy(out + o, m[a].repl, m[a].rlen);
+        o += m[a].rlen;
+        last = m[a].off + m[a].nlen;
+    }
+    memcpy(out + o, text + last, tlen - last);
+    o += tlen - last;
+    out[o] = 0;
+    free(m);
+    pthread_mutex_unlock(&ts_map_lock);
+    return out;
+}
+
+// Boot-language version of an already-substituted string: whole-string
+// reverse pair if there is one, else component-wise substitution.
+static char *ts_canonicalize(const char *text, size_t tlen) {
+    char *rev = ts_rev_lookup(text);
+    if (rev) return rev;
+    return ts_substitute_dir(text, tlen, false);
 }
 
 static bool ts_table_name(uint64_t table_va, char *name_out, size_t name_cap) {
@@ -876,6 +1047,8 @@ void textswap_resolve_enter(Cpu *c) {
             slot->row = row;
             pthread_mutex_unlock(&ts_map_lock);
         }
+    } else if (jp && en) {
+        ts_rev_insert(en, jp);  // pair-cache hit: refresh the reverse entry too (it may have been evicted; without this the sink/setter capture misses and invalidates the label, so restore cannot replay it)
     }
     free(jp), free(en);
 }
@@ -925,22 +1098,36 @@ static void ts_sink_common(Cpu *c, uint64_t sink) {
     if (!ts_plausible_text(text, tlen)) return;
     bool on = atomic_load(&ts_on);
     if (on) ts_ensure_map(ts_target_index());
-    // With the latch on, resolution may already have substituted this text
-    // (5108e0 table swap): canonicalize it back through the reverse cache
-    // so the registry always holds the boot string.
+    // Resolution may already have substituted this text (5108e0 table swap),
+    // and guest code may reuse a cached target-language string pointer even
+    // after the latch goes back off: canonicalize to the boot string whenever
+    // the pair map exists, so the registry always holds the boot string.
     const char *canon = text;
     char *canon_owned = NULL;
     uint32_t capx4 = (uint32_t)c->x[4];
-    if (on && !ts_map_has(text, tlen)) {
-        canon_owned = ts_rev_lookup(text);
-        if (!canon_owned) { ts_part_invalidate(part); return; }  // unknown pair: drop the stale entry so replay cannot resurrect old text on this part
-        canon = canon_owned;
+    if ((on || ts_map_built()) && !ts_map_has(text, tlen)) {
+        canon_owned = ts_canonicalize(text, tlen);
+        if (!canon_owned && on) { ts_part_invalidate(part); return; }  // unknown pair while swapped: drop the stale entry so replay cannot resurrect old text on this part
+        if (canon_owned) canon = canon_owned;
         // capx4 kept verbatim: it is a style parameter for direct bb60 labels
     }
     ts_part_capture(part, LD64(part), canon, strlen(canon), c->x[2], c->x[3],
                     capx4, (uint32_t)c->x[5], c->x[6], true, sink);
+    bool had_canon = canon_owned != NULL;
+    if (!on && canon_owned) {
+        // Cached target-language text while the latch is off: show the boot
+        // text instead. Length-type x4 (baa0 path) follows the new length;
+        // style-parameter x4 (direct labels) is left alone.
+        uint32_t clen = (uint32_t)strlen(canon);
+        c->x[1] = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, canon, clen);
+        if ((uint32_t)c->x[4] == ts_utf16_len(text, tlen)) {
+            int64_t d = (int64_t)ts_utf16_len(canon, clen) - (int64_t)ts_utf16_len(text, tlen);
+            int64_t nx4 = (int64_t)(uint32_t)c->x[4] + d;
+            c->x[4] = (uint64_t)(uint32_t)(nx4 < 0 ? 0 : nx4);
+        }
+    }
     free(canon_owned);
-    if (!on || canon_owned) return;  // already target text via resolution swap
+    if (!on || had_canon) return;  // already target text via resolution swap (or boot text just restored above)
     uint32_t olen = 0;
     char *other = ts_translate_copy(text, tlen, &olen);
     if (!other || olen > 0xFFF0) {
@@ -986,17 +1173,32 @@ static void ts_setter_common(Cpu *c, bool struct_text) {
         }
         memcpy(text, resolved, tlen + 1);
         free(resolved);
+        if (ts_map_built() && !ts_map_has(text, tlen)) {
+            char *rv = ts_canonicalize(text, tlen);  // guest passed a swapped guest-copy table: store the boot string
+            if (rv && strlen(rv) < TS_MAX_TEXT) {
+                memcpy(text, rv, strlen(rv) + 1);
+                tlen = strlen(rv);
+            }
+            free(rv);
+        }
     } else {
         tlen = ts_read_guest_str(text_va, text, sizeof text);
         if (atomic_load(&ts_on) && ts_plausible_text(text, tlen)) {
             ts_ensure_map(ts_target_index());
             if (!ts_map_has(text, tlen)) {  // already-substituted text: canonicalize, or drop the stale entry
-                char *rv = ts_rev_lookup(text);
+                char *rv = ts_canonicalize(text, tlen);
                 if (!rv || strlen(rv) >= TS_MAX_TEXT) { free(rv); ts_reg_invalidate(layout, group, part); return; }
                 memcpy(text, rv, strlen(rv) + 1);
                 tlen = strlen(rv);
                 free(rv);
             }
+        } else if (!atomic_load(&ts_on) && ts_plausible_text(text, tlen) && ts_map_built() && !ts_map_has(text, tlen)) {
+            char *rv = ts_canonicalize(text, tlen);  // cached target-language string reused while off: store the boot string
+            if (rv && strlen(rv) < TS_MAX_TEXT) {
+                memcpy(text, rv, strlen(rv) + 1);
+                tlen = strlen(rv);
+            }
+            free(rv);
         }
     }
     if (!ts_plausible_text(text, tlen)) return;
@@ -1109,7 +1311,9 @@ static void ts_replay(Cpu *game, bool on) {
         uint32_t tlen = e->text_len;
         if (on) {
             owned = ts_translate_copy(e->text, e->text_len, &tlen);
+            if (!owned) owned = ts_substitute_dir(e->text, e->text_len, true);  // composed label: swap its parts
             if (!owned) continue;  // no pair: the label stays in the boot language
+            tlen = (uint32_t)strlen(owned);
             txt = owned;
         }
         uint64_t text_va = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, txt, tlen);
@@ -1144,13 +1348,26 @@ static void ts_replay(Cpu *game, bool on) {
                 TsPartReg *e = &psnap[i];
                 if (!e->text || !e->have_args) continue;
                 if (LD64(e->partobj) != e->vtable) continue;  // part gone or reused
-                if (!on && !ts_map_has(e->text, e->text_len)) { char *rv = ts_rev_lookup(e->text); if (!rv) continue; free(rv); }  // no pair in either cache: never substituted; replaying it only poisons the shared descriptor (shop digit garbage)
+                if (!on && !ts_map_has(e->text, e->text_len)) {
+                    char *rv = ts_rev_lookup(e->text);
+                    if (!rv) {
+                        // Composed canonical text (e.g. art name + description) is in neither
+                        // whole-string map: when it contains boot-language parts it was
+                        // canonicalized at capture and must replay as-is on restore.
+                        if (ts_is_numeric(e->text, e->text_len)) continue;  // formatted number: never substituted (shop digit garbage guard)
+                        char *sub = ts_substitute_dir(e->text, e->text_len, true);
+                        if (!sub) continue;  // no pair in either cache: never substituted
+                        free(sub);
+                    } else free(rv);
+                }
                 char *owned = NULL;
                 const char *txt = e->text;
                 uint32_t tlen = e->text_len;
                 if (on) {
                     owned = ts_translate_copy(e->text, e->text_len, &tlen);
+                    if (!owned) owned = ts_substitute_dir(e->text, e->text_len, true);  // composed label: swap its parts
                     if (!owned) continue;  // no pair: stays in the boot language
+                    tlen = (uint32_t)strlen(owned);
                     txt = owned;
                 }
                 uint64_t text_va = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, txt, tlen);
