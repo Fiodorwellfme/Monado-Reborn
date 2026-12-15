@@ -2054,6 +2054,8 @@ PATCHES[0x700057d000] = SyncedOpPatch(0xf81b0ff9, 'textswap_final_struct_enter',
                                       'f_700057d000 entry: live text swap final capture/substitute')
 PATCHES[0x700057bf20] = SyncedOpPatch(0xd10203ff, 'textswap_bf20_enter', 'T-TEXTSWAP',
                                       'f_700057bf20 entry: live text swap final sink (dialogue)')
+PATCHES[0x70003b36a0] = SyncedOpPatch(0xd10243ff, 'textswap_event_setter_enter', 'T-TEXTSWAP',
+                                      'f_70003b36a0 entry: event dialogue setter (layout capture for Button_mc replay positioning)')
 
 # Caption/message show-clear dispatchers (RE: f_70004fa740 tick -> f_7000162170
 # -> f_7000162960 show, f_7000162210 -> f_7000162b80 clear). Entry hooks push

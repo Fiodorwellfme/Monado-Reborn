@@ -691,6 +691,14 @@ static bool ts_is_active(void) { return atomic_load(&ts_active); }
 static uint64_t ts_scratch_struct;
 static uint64_t ts_scratch_be50;
 static size_t ts_scratch_be50_cap;
+static uint64_t ts_scratch_evhandle;
+static size_t ts_scratch_evhandle_cap;
+// Pending event-setter (f_70003b36a0) capture: the entry hook records the
+// layout (owner+0x18 -> +0x40) and request (table,row); the be50 capture
+// inside the same synchronous setter call attaches it to the part entry.
+static uint64_t ts_evpend_layout, ts_evpend_table;
+static uint32_t ts_evpend_row;
+static bool ts_evpend_valid;
 static uint64_t ts_scratch_itemname;
 static size_t ts_scratch_itemname_cap;
 
@@ -715,6 +723,7 @@ typedef struct {
     uint32_t be50_row;
     uint8_t be50_param[64];
     bool has_be50;
+    uint64_t ev_layout;  // event dialogue layout (via f_70003b36a0 owner): replay redoes the wrapper's layout-shift/Button_mc positioning that be50 alone skips
     uint64_t cap_owner;  // caption show-dispatch stamp (owner, generation): cleared beats must not replay
     uint32_t cap_gen;
     bool cap_stamped;
@@ -812,6 +821,11 @@ static void ts_part_capture_be50(uint64_t partobj, uint64_t table, uint32_t row,
     slot->be50_row = row;
     memcpy(slot->be50_param, param, sizeof param);
     slot->has_be50 = true;
+    slot->ev_layout = 0;
+    if (ts_evpend_valid && ts_evpend_table == table && ts_evpend_row == row) {
+        slot->ev_layout = ts_evpend_layout;
+        ts_evpend_valid = false;
+    }
     pthread_mutex_unlock(&ts_reg_lock);
 }
 
@@ -1365,6 +1379,19 @@ void textswap_final_plain_enter(Cpu *c) {  // f_700057c210: (part, char*)
         c->x[1] = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, cap_text, cap_len);
     ts_final_substitute(cap_text, cap_len, &c->x[1], NULL);
     free(canon_owned);
+}
+
+void textswap_event_setter_enter(Cpu *c) {  // f_70003b36a0 entry: (owner, req{table@+0x10, row@+0x18, nameTable@+0x20, nameRow@+0x28})
+    if (!ts_is_active()) return;
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t owner = c->x[0], req = c->x[1];
+    if (!owner || !req) return;
+    uint64_t mid = LD64(owner + 0x18);
+    uint64_t layout = mid ? LD64(mid + 0x40) : 0;
+    ts_evpend_layout = layout;
+    ts_evpend_table = LD64(req + 0x10);
+    ts_evpend_row = (uint32_t)LD16(req + 0x18);
+    ts_evpend_valid = layout != 0 && ts_evpend_table != 0;
 }
 
 void textswap_final_struct_enter(Cpu *c) {  // f_700057be50/f_700057d000 entries: (part, char* text, len in bytes)
@@ -2261,6 +2288,43 @@ static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                     cpu->x[3] = param_va;
                     guest_call(cpu, 0x700057be50ull);
                     ts_force_reveal_part(e->partobj);  // the re-set restarts the typewriter; show the line complete
+                    // The setter wrapper (f_70003b36a0) recomputes the layout
+                    // shift and Button_mc position from the measured text
+                    // after be50; replaying be50 alone kept the boot
+                    // language's values (A prompt overlapping the EN text).
+                    if (e->ev_layout && LD64(e->ev_layout) && LD64(e->ev_layout + 0x38) && LD64(e->partobj + 0x38)) {
+                        Cpu tmp = *cpu;
+                        tmp.x[0] = e->partobj;
+                        guest_call(&tmp, 0x700057d0e0ull);  // measured text length as float (s0)
+                        uint32_t mbits = (uint32_t)tmp.v[0];
+                        float meas, floor_v;
+                        memcpy(&meas, &mbits, sizeof meas);
+                        uint32_t fbits = LD32(0x70009d3c2cull);
+                        memcpy(&floor_v, &fbits, sizeof floor_v);
+                        float v8 = meas * 1.25f;
+                        if (v8 < floor_v) v8 = floor_v;
+                        LOG("[textswap] event replay positioning: meas=%.1f v8=%.1f\n", meas, v8);
+                        float shift = -0.5f * v8;
+                        tmp = *cpu;
+                        tmp.x[0] = e->ev_layout;
+                        memcpy(&tmp.v[0], &shift, sizeof shift);
+                        tmp.v[1] = 0;
+                        guest_call(&tmp, 0x7000579a10ull);  // layout position (shift, 0)
+                        uint64_t hbuf[2] = {e->ev_layout, 0};
+                        uint64_t handle_va = ts_guest_copy(&ts_scratch_evhandle, &ts_scratch_evhandle_cap, (const char *)hbuf, sizeof hbuf);
+                        float bx = v8 + 2.0f;
+                        tmp = *cpu;
+                        tmp.x[0] = handle_va;
+                        tmp.x[1] = 0x70009b8698ull;  // "Button_mc"
+                        memcpy(&tmp.v[0], &bx, sizeof bx);
+                        tmp.v[1] = 0;
+                        guest_call(&tmp, 0x70001b5080ull);  // set Button_mc position (bx, 0)
+                        tmp = *cpu;
+                        tmp.x[0] = handle_va;
+                        tmp.x[1] = 0x70009b8698ull;  // "Button_mc"
+                        tmp.x[2] = 0x70009b6095ull;  // "on_loop"
+                        guest_call(&tmp, 0x70001b49b0ull);  // play Button_mc "on_loop"
+                    }
                     return true;
                 }
                 if (!on && !ts_map_has(e->text, e->text_len)) {
