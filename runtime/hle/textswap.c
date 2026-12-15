@@ -39,7 +39,7 @@
 #define TS_SETTER2 0x70001b45e0ull  // sibling overload ({table*, row} struct)
 #define TS_MAX_TEXT 8192
 #define TS_MAX_PART 256
-#define TS_REGISTRY 1024
+#define TS_REGISTRY 8192  // round-robin eviction at 1024 overwrote live menu slots during submenu spam (entries then skipped as not-current and stayed frozen)
 
 // Every *_ms.bdat in romfs/bdat/<lang>/ on the 2.0.0 dump, sorted.
 static const char *const ts_files[] = {
@@ -727,6 +727,7 @@ typedef struct {
     uint64_t cap_owner;  // caption show-dispatch stamp (owner, generation): cleared beats must not replay
     uint32_t cap_gen;
     bool cap_stamped;
+    uint32_t reg_idx;  // snapshot only: registry slot index for O(1) currency checks
 } TsPartReg;
 
 static TsPartReg ts_part_reg[TS_REGISTRY];
@@ -769,6 +770,11 @@ static void ts_part_capture(uint64_t partobj, uint64_t vtable, const char *text,
             slot->has_be50 = false;
         }
         slot->partobj = partobj;
+    }
+    if (have_args && sink == 0x700057c810ull && slot->sink == 0x700057bb60ull && slot->text &&
+        slot->text_len == tlen && !memcmp(slot->text, text, tlen)) {
+        pthread_mutex_unlock(&ts_reg_lock);  // c810 is bb60's broadcast echo of the same set: keep the genuine bb60 form/args for replay (c810 capture zeroed x5/x6)
+        return;
     }
     char *copy = malloc(tlen + 1);
     if (copy) {
@@ -1351,6 +1357,15 @@ static void ts_final_substitute(const char *text, size_t tlen, uint64_t *arg_slo
     free(other);
 }
 
+// Fresh guest allocation per replay text (never reused): bb60's descriptor
+// cache keys on the text pointer, so a reused scratch VA makes later
+// replays look unchanged and the glyphs stay in the previous language.
+static uint64_t ts_fresh_text_va(const char *txt, uint32_t tlen) {
+    uint64_t va = (uint64_t)(uintptr_t)hle_alloc(tlen + 1);
+    memcpy((void *)(uintptr_t)va, txt, tlen);
+    return va;
+}
+
 void textswap_final_plain_enter(Cpu *c) {  // f_700057c210: (part, char*)
     if (!ts_is_active()) return;  // boot-disabled: inert
     if (atomic_load(&ts_replaying)) return;
@@ -1401,6 +1416,13 @@ void textswap_c810_enter(Cpu *c) {  // f_700057c810: (part, char* text, styleA, 
             cap_text = canon_owned;
             cap_len = strlen(canon_owned);
         }
+    }
+    if (!canon_owned && !ts_map_has(text, tlen)) {
+        // bb60-internal copy: the pointer gate misses, but a whole-string
+        // reverse pair is unambiguous (native/host strings like "Monado
+        // Options" plural miss whole-string and stay untouched).
+        char *rv = ts_rev_lookup(text);
+        if (rv) { canon_owned = rv; cap_text = rv; cap_len = strlen(rv); }
     }
     ts_part_capture(part, LD64(part), cap_text, cap_len, c->x[2], c->x[3], (uint32_t)c->x[4], 0, 0, true, 0x700057c810ull);
     if (!on && canon_owned)  // cached target-language text while off: display the boot string
@@ -1474,6 +1496,9 @@ static char *ts_resolve_guest_table(uint64_t table_va, uint32_t id, char *name_o
     uint16_t row_size = LD16(table_va + 8), key = LD16(table_va + 22);
     uint16_t mem_off = LD16(table_va + 32), nmem = LD16(table_va + 34);
     uint32_t str_off = LD32(table_va + 24), str_len = LD32(table_va + 28);
+    uint16_t base = LD16(table_va + 0x12);  // row ids are absolute: the guest resolver subtracts base_id (menu tables: 21569) - without this every struct capture on such tables silently failed to resolve
+    if (id < base) return NULL;
+    id -= base;
     if (id >= nrows) return NULL;
     size_t meta_end = hash_off > rows_off ? hash_off : rows_off;
     uint8_t *meta = malloc(meta_end ? meta_end : 1);
@@ -1741,7 +1766,7 @@ static void ts_patch_undisp_cell(uint64_t boot_va, uint64_t gb, uint32_t row) {
         if (strstr(cur, "undisp")) LOG("[textswap] undisp row %u: cell reads \"%s\" (not the marker)\n", row, cur);
         return;
     }
-    char *jp = ts_resolve_guest_table(boot_va, idx, NULL, 0);
+    char *jp = ts_resolve_guest_table(boot_va, row, NULL, 0);  // row id (resolver subtracts base_id itself)
     if (!jp) { LOG("[textswap] undisp row %u: boot row resolve failed\n", row); return; }
     uint32_t synth_len = 0;
     char *synth = ts_translate_copy(jp, strlen(jp), &synth_len);
@@ -2113,6 +2138,7 @@ typedef struct {
     uint64_t cap_owner;
     uint32_t cap_gen;
     bool cap_stamped;
+    uint32_t reg_idx;  // snapshot only: registry slot index for O(1) currency checks
 } TsSnap;
 
 // After a controller replay the dialogue Msg part holds a fresh string
@@ -2186,6 +2212,13 @@ static void ts_q_free_all(void) {
 static bool ts_q_setter_current(TsSnap *e) {
     pthread_mutex_lock(&ts_reg_lock);
     bool ok = false;
+    if (e->reg_idx < ts_reg_count) {  // O(1) slot check (linear scan over 8192 slots per entry made toggles crawl)
+        TsReg *r = &ts_reg[e->reg_idx];
+        if (r->layout == e->layout && r->group == e->group && r->part && e->part && !strcmp(r->part, e->part))
+            ok = r->text && e->text && !strcmp(r->text, e->text) && r->from_struct == e->from_struct &&
+                 r->table_va == e->table_va && r->row == e->row;
+        if (ok || (r->layout == e->layout && r->group == e->group)) { pthread_mutex_unlock(&ts_reg_lock); return ok; }
+    }
     for (unsigned i = 0; i < ts_reg_count; i++) {
         TsReg *r = &ts_reg[i];
         if (r->layout == e->layout && r->group == e->group && r->part && e->part && !strcmp(r->part, e->part)) {
@@ -2201,6 +2234,14 @@ static bool ts_q_setter_current(TsSnap *e) {
 static bool ts_q_part_current(TsPartReg *e) {
     pthread_mutex_lock(&ts_reg_lock);
     bool ok = false;
+    if (e->reg_idx < ts_part_count && ts_part_reg[e->reg_idx].partobj == e->partobj) {  // O(1) slot check
+        TsPartReg *r = &ts_part_reg[e->reg_idx];
+        ok = r->text && e->text && !strcmp(r->text, e->text) && r->have_args == e->have_args &&
+             r->sink == e->sink && r->x2 == e->x2 && r->x3 == e->x3 && r->x4 == e->x4 &&
+             r->x5 == e->x5 && r->x6 == e->x6;
+        pthread_mutex_unlock(&ts_reg_lock);
+        return ok;
+    }
     for (unsigned i = 0; i < ts_part_count; i++) {
         TsPartReg *r = &ts_part_reg[i];
         if (r->partobj == e->partobj) {
@@ -2257,14 +2298,20 @@ static bool ts_exec_setter(Cpu *cpu, TsSnap *e, bool on) {
             if (!part_va || ts_read_guest_str(part_va, check, sizeof check) != strlen(e->part) ||
                 strcmp(check, e->part))
                 part_va = ts_guest_copy(&ts_scratch_part, &ts_scratch_part_cap, e->part, strlen(e->part));
-            ST64(ts_scratch_handle, e->layout);
-            ST32(ts_scratch_handle + 8, e->group);
             ST64(ts_scratch_struct, e->table_va);
             ST32(ts_scratch_struct + 8, e->row);
-            cpu->x[0] = ts_scratch_handle;
-            cpu->x[1] = part_va;
-            cpu->x[2] = ts_scratch_struct;
-            guest_call(cpu, TS_SETTER2);
+            if (e->partobj) {  // resolved at capture (validity checked above): call c160 directly, bypassing setter2's a830 name scan (loops forever on dying layouts - freeze under F6 spam)
+                cpu->x[0] = e->partobj;
+                cpu->x[1] = ts_scratch_struct;
+                guest_call(cpu, 0x700057c160ull);
+            } else {
+                ST64(ts_scratch_handle, e->layout);
+                ST32(ts_scratch_handle + 8, e->group);
+                cpu->x[0] = ts_scratch_handle;
+                cpu->x[1] = part_va;
+                cpu->x[2] = ts_scratch_struct;
+                guest_call(cpu, TS_SETTER2);
+            }
             return true;
         }
         if (!on && ts_is_numeric(e->text, e->text_len) && !ts_map_has(e->text, e->text_len)) return false;  // formatted number: never substituted, replay only risks scratch over-reads
@@ -2287,19 +2334,25 @@ static bool ts_exec_setter(Cpu *cpu, TsSnap *e, bool on) {
             tlen = (uint32_t)strlen(owned);
             txt = owned;
         }
-        uint64_t text_va = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, txt, tlen);
+        uint64_t text_va = ts_fresh_text_va(txt, tlen);  // fresh VA per replay: bb60's descriptor cache keys on the text pointer and skips the glyph rebuild for a reused scratch VA
         free(owned);
         uint64_t part_va = e->part_va;
         char check[TS_MAX_PART];
         if (!part_va || ts_read_guest_str(part_va, check, sizeof check) != strlen(e->part) ||
             strcmp(check, e->part))
             part_va = ts_guest_copy(&ts_scratch_part, &ts_scratch_part_cap, e->part, strlen(e->part));
-        ST64(ts_scratch_handle, e->layout);
-        ST32(ts_scratch_handle + 8, e->group);
-        cpu->x[0] = ts_scratch_handle;
-        cpu->x[1] = part_va;
-        cpu->x[2] = text_va;
-        guest_call(cpu, TS_SETTER);
+        if (e->partobj) {  // resolved at capture: call c210 directly, bypassing setter1's a830 name scan (freeze on dying layouts, see struct branch)
+            cpu->x[0] = e->partobj;
+            cpu->x[1] = text_va;
+            guest_call(cpu, 0x700057c210ull);
+        } else {
+            ST64(ts_scratch_handle, e->layout);
+            ST32(ts_scratch_handle + 8, e->group);
+            cpu->x[0] = ts_scratch_handle;
+            cpu->x[1] = part_va;
+            cpu->x[2] = text_va;
+            guest_call(cpu, TS_SETTER);
+        }
         return true;
     return false;
 }
@@ -2390,7 +2443,7 @@ static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                     tlen = (uint32_t)strlen(owned);
                     txt = owned;
                 }
-                uint64_t text_va = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, txt, tlen);
+                uint64_t text_va = ts_fresh_text_va(txt, tlen);  // fresh VA per replay: bb60's descriptor cache keys on the text pointer and skips the glyph rebuild for a reused scratch VA
                 free(owned);
                 cpu->x[0] = e->partobj;
                 cpu->x[1] = text_va;
@@ -2400,7 +2453,13 @@ static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                 cpu->x[5] = e->x5;
                 cpu->x[6] = e->x6;
                 if (e->sink == 0x700057c810ull) {
-                    guest_call(cpu, 0x700057c810ull);  // broadcast setter: re-setting the part re-sets its children too
+                    guest_call(cpu, 0x700057bb60ull);  // guest set order is bb60 then c810 broadcast; bb60 carries the displayed text, c810 alone did not move it
+                    cpu->x[0] = e->partobj;
+                    cpu->x[1] = text_va;
+                    cpu->x[2] = e->x2;
+                    cpu->x[3] = e->x3;
+                    cpu->x[4] = e->x4;
+                    guest_call(cpu, 0x700057c810ull);
                     return true;
                 }
                 guest_call(cpu, 0x700057bb60ull);
@@ -2527,7 +2586,7 @@ static void ts_replay_pump(Cpu *game) {
         if (ts_q_stage == 2) {
             while (ts_q_idx < ts_q_part_n) {
                 if (done_now && plat_now_ns() / 1000000ull >= deadline) { atomic_store(&ts_replaying, false); return; }
-                TsPartReg *e = &ts_q_part[ts_q_idx];
+                TsPartReg *e = &ts_q_part[ts_q_part_n - 1 - ts_q_idx];  // reverse order: most recently captured (menu entries) replay first, so spam supersession cannot starve them
                 bool cur = !ts_q_part_done(e->partobj) && ts_q_part_current(e);
                 if (cur && ts_exec_part(&cpu, e, ts_q_on))
                     ts_q_replayed++;
@@ -2560,16 +2619,22 @@ static void ts_replay(Cpu *game, bool on) {
     ts_q_free_all();  // a fresh toggle supersedes any in-flight spread
     // Deferred stage 0 snapshot: setter-registry labels (pumped per tick).
     pthread_mutex_lock(&ts_reg_lock);
-    ts_q_snap_n = ts_reg_count;
-    ts_q_snap = malloc((ts_q_snap_n ? ts_q_snap_n : 1) * sizeof *ts_q_snap);
+    unsigned reg_cap = ts_reg_count;
+    ts_q_snap = malloc((reg_cap ? reg_cap : 1) * sizeof *ts_q_snap);
+    ts_q_snap_n = 0;
     if (ts_q_snap) {
-        for (unsigned i = 0; i < ts_q_snap_n; i++) {
-            ts_q_snap[i] = (TsSnap){ts_reg[i].layout, ts_reg[i].vtable, ts_reg[i].part_va, ts_reg[i].group,
+        for (unsigned i = 0; i < reg_cap; i++) {
+            // Live entries only: snapshot/pump cost must stay proportional to
+            // visible labels, not the (8192-slot) registry history.
+            if (!ts_reg[i].text || !ts_reg[i].layout || !LD32(ts_reg[i].layout + 0x18) ||
+                LD64(ts_reg[i].layout) != ts_reg[i].vtable ||
+                ts_is_digit_text(ts_reg[i].text, ts_reg[i].text_len)) continue;
+            ts_q_snap[ts_q_snap_n++] = (TsSnap){ts_reg[i].layout, ts_reg[i].vtable, ts_reg[i].part_va, ts_reg[i].group,
                                ts_reg[i].part ? strdup(ts_reg[i].part) : NULL,
-                               ts_reg[i].text ? strdup(ts_reg[i].text) : NULL, ts_reg[i].text_len,
+                               strdup(ts_reg[i].text), ts_reg[i].text_len,
                                ts_reg[i].from_struct, ts_reg[i].table_va, ts_reg[i].row,
                                ts_reg[i].partobj, ts_reg[i].partobj_vt, ts_reg[i].cap_owner, ts_reg[i].cap_gen,
-                               ts_reg[i].cap_stamped};
+                               ts_reg[i].cap_stamped, i};
         }
     }
     pthread_mutex_unlock(&ts_reg_lock);
@@ -2862,12 +2927,20 @@ static void ts_replay(Cpu *game, bool on) {
     if (!ts_q_pill) ts_q_pill_n = 0;
     // Deferred stage 2 snapshot: final-sink (bb60) labels.
     pthread_mutex_lock(&ts_reg_lock);
-    ts_q_part_n = ts_part_count;
-    ts_q_part = malloc((ts_q_part_n ? ts_q_part_n : 1) * sizeof *ts_q_part);
+    unsigned part_cap = ts_part_count;
+    ts_q_part = malloc((part_cap ? part_cap : 1) * sizeof *ts_q_part);
+    ts_q_part_n = 0;
     if (ts_q_part) {
-        for (unsigned i = 0; i < ts_q_part_n; i++) {
-            ts_q_part[i] = ts_part_reg[i];
-            ts_q_part[i].text = ts_part_reg[i].text ? strdup(ts_part_reg[i].text) : NULL;
+        for (unsigned i = 0; i < part_cap; i++) {
+            // Live entries only (see stage 0): dead/digit/no-arg slots would
+            // fail exec validation anyway and only slow the pump spread.
+            if (!ts_part_reg[i].text || !ts_part_reg[i].have_args || !ts_part_reg[i].partobj ||
+                LD64(ts_part_reg[i].partobj) != ts_part_reg[i].vtable ||
+                ts_is_digit_text(ts_part_reg[i].text, ts_part_reg[i].text_len)) continue;
+            ts_q_part[ts_q_part_n] = ts_part_reg[i];
+            ts_q_part[ts_q_part_n].text = strdup(ts_part_reg[i].text);
+            ts_q_part[ts_q_part_n].reg_idx = i;
+            ts_q_part_n++;
         }
     }
     pthread_mutex_unlock(&ts_reg_lock);
