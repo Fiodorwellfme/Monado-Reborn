@@ -1002,13 +1002,25 @@ void textswap_pill_enter(Cpu *c) {
 typedef struct {
     uint64_t widget_handle[2], text_handle[2];
     uint64_t part1, part2;  // text part / bubble part, resolved at capture
+    uint64_t part1_vt, part2_vt;
 } TsMapLabelReg;
 
 static TsMapLabelReg ts_maplabel_reg[8];
 static unsigned ts_maplabel_count, ts_maplabel_next;
 
 static uint64_t ts_map_lookup_part(Cpu *c, uint64_t layout, uint32_t group, uint64_t name_va) {
-    if (!layout || !LD32(layout + 0x18)) return 0;  // dead layout: the a830 child-scan can block for seconds on stale layouts
+    // Dead/reused layouts must never reach the a830 child-scan: freed guest
+    // memory reads back 0xFF..., which passes a plain nonzero alive check and
+    // then faults (or blocks for seconds) inside a8a0 on a -1 session ptr.
+    // Require a plausible layout vtable (guest rodata), the alive flag set
+    // (and not the freed pattern), and a sane session pointer at +0x38.
+    if (!layout || layout < 0x7000000000ull || layout >= 0x8000000000ull) return 0;
+    uint64_t lvt = LD64(layout);
+    if (lvt < 0x7000000000ull || lvt >= 0x7100000000ull) return 0;
+    uint32_t alive = LD32(layout + 0x18);
+    if (!alive || alive == 0xFFFFFFFFu) return 0;
+    uint64_t sess = LD64(layout + 0x38);
+    if (sess < 0x7000000000ull || sess >= 0x8000000000ull) return 0;
     Cpu tmp = *c;
     tmp.x[0] = layout;
     tmp.x[1] = group;
@@ -1049,6 +1061,8 @@ void textswap_maplabel_enter(Cpu *c) {
     slot->text_handle[1] = LD64(c->x[1] + 8);
     slot->part1 = part1;
     slot->part2 = part2;
+    slot->part1_vt = LD64(part1);
+    slot->part2_vt = LD64(part2);
     pthread_mutex_unlock(&ts_reg_lock);
 }
 
@@ -2375,6 +2389,8 @@ static void ts_replay(Cpu *game, bool on) {
         if (msnap) {
             for (unsigned i = 0; i < mn; i++) {
                 TsMapLabelReg *e = &msnap[i];
+                if (!e->widget_handle[0] || !e->part1 || !e->part2) continue;
+                if (LD64(e->part1) != e->part1_vt || LD64(e->part2) != e->part2_vt) continue;  // part gone/reused
                 uint32_t group = (uint32_t)e->widget_handle[1];
                 if (ts_map_lookup_part(&cpu, e->widget_handle[0], group, 0x70009b1fb7ull) != e->part1) continue;
                 if (ts_map_lookup_part(&cpu, e->widget_handle[0], group, 0x70009b1fccull) != e->part2) continue;
