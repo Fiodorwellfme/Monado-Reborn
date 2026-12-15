@@ -212,6 +212,17 @@ static char *ts_translate_copy(const char *s, size_t n, uint32_t *out_len) {
     return copy;
 }
 
+// Stock target-language rows the game itself hides ([ML:undisp ]): the same
+// (table, row) has no displayed text in the target language (its content is
+// carried by a neighbouring merged row). The pair map repeats that
+// row for this beat; the resolve hook points the hidden
+// row's cell in our guest table copy at that repeated line, so fresh lines and
+// replays (be50, struct setter, controller) all resolve to it.
+static bool ts_is_undisp(const char *s, size_t n) {
+    static const char marker[] = "[ML:undisp ]";
+    return s && n == sizeof marker - 1 && !memcmp(s, marker, n);
+}
+
 static bool ts_map_has(const char *s, size_t n) {
     pthread_mutex_lock(&ts_map_lock);
     bool hit = ts_map_find(s, n, ts_hash(s, n)) != NULL;
@@ -284,6 +295,20 @@ static TsTableInfo *ts_tables;
 static size_t ts_tables_n, ts_tables_cap;
 static uint8_t *ts_gb_bufs[sizeof ts_files / sizeof *ts_files];
 
+// Pair insertion shared by the plain pairing loop and undisp synthesis below.
+static void ts_add_pair(const char *sa, const char *sb) {
+    if (!strcmp(sa, sb)) ts_pairs_append(sa, strlen(sa), sb, strlen(sb));  // identical in both languages: keep for whole-string reverse hits
+    else ts_map_insert(sa, strlen(sa), sb, strlen(sb));
+}
+
+// Flush one run: every beat in the run pairs with the full merged target
+// text. Skipped ([ML:undisp ]) beats repeat the neighbouring line whole -
+// proportional fragments ("really helped.") read as broken lines.
+static void ts_flush_undisp_run(const int *run, size_t n, const char **sas, const char *leader_sb) {
+    if (!n || !leader_sb) return;
+    for (size_t i = 0; i < n; i++) ts_add_pair(sas[run[i]], leader_sb);
+}
+
 // Pairs every string cell of one file pair, by aligned (table, row, column),
 // and records the target file's tables for struct-setter substitution.
 static void ts_add_file(const char *boot_folder, const char *target_folder, const char *name, int file_idx) {
@@ -351,8 +376,14 @@ static void ts_add_file(const char *boot_folder, const char *target_folder, cons
                     int off = xbdat_u16(ta.meta + ia + 2);
                     int count = kind == 2 ? xbdat_u16(ta.meta + ia + 4) : 1;
                     if (off != xbdat_u16(tb.meta + ib + 2)) continue;
-                    for (int r = 0; r < ta.nrows; r++) {
-                        for (int k = 0; k < count; k++) {
+                    for (int k = 0; k < count; k++) {
+                        const char **sas = calloc(ta.nrows ? ta.nrows : 1, sizeof *sas);
+                        const char **sbs = calloc(ta.nrows ? ta.nrows : 1, sizeof *sbs);
+                        int *run = malloc((ta.nrows ? ta.nrows : 1) * sizeof *run);
+                        size_t run_n = 0;
+                        const char *leader_sb = NULL;
+                        if (!sas || !sbs || !run) { free(sas); free(sbs); free(run); continue; }
+                        for (int r = 0; r < ta.nrows; r++) {
                             size_t ca = (size_t)ta.rows_off + (size_t)r * ta.row_size + (size_t)off + 4u * (size_t)k;
                             size_t cb = (size_t)tb.rows_off + (size_t)r * tb.row_size + (size_t)off + 4u * (size_t)k;
                             if (ca + 4 > ta.limit || cb + 4 > tb.limit) continue;
@@ -362,9 +393,26 @@ static void ts_add_file(const char *boot_folder, const char *target_folder, cons
                             if (ra >= sla || rb >= slb) continue;
                             const char *sa = ba + ra, *sb = bb + rb;
                             if (!*sa || !memchr(sa, 0, sla - ra) || !memchr(sb, 0, slb - rb)) continue;
-                            if (!strcmp(sa, sb)) { ts_pairs_append(sa, strlen(sa), sb, strlen(sb)); continue; }  // identical in both languages (e.g. title strings): keep for whole-string reverse hits, or capture canonicalization substring-mangles them ("Button" -> JP for "Butt")
-                            ts_map_insert(sa, strlen(sa), sb, strlen(sb));
+                            sas[r] = sa;
+                            sbs[r] = sb;
                         }
+                        for (int r = 0; r < ta.nrows; r++) {
+                            const char *sa = sas[r], *sb = sbs[r];
+                            if (!sa) continue;  // empty/invalid boot row: not a beat, and does not break a run (pause rows sit between beats of a run)
+                            if (ts_is_undisp(sb, strlen(sb))) {
+                                if (!leader_sb) { ts_add_pair(sa, sb); continue; }  // no preceding merged row to repeat: keep the marker pair as before
+                                run[run_n++] = r;
+                                continue;
+                            }
+                            ts_flush_undisp_run(run, run_n, sas, leader_sb);
+                            run_n = 0;
+                            leader_sb = NULL;
+                            if (!*sb) { ts_add_pair(sa, sb); continue; }  // boot beat with empty target text
+                            leader_sb = sb;
+                            run[run_n++] = r;
+                        }
+                        ts_flush_undisp_run(run, run_n, sas, leader_sb);
+                        free(sas); free(sbs); free(run);
                     }
                 }
             }
@@ -387,6 +435,9 @@ static unsigned ts_va_next;
 typedef struct { uint64_t va; uint32_t row; char *boot, *target; } TsPairCache;
 static TsPairCache ts_pair_cache[1024];
 static unsigned ts_pair_next;
+typedef struct { uint64_t gb; uint32_t row; uint64_t synth_va; } TsSynthCache;
+static TsSynthCache ts_synth_cache[512];
+static unsigned ts_synth_next;
 
 static void ts_rescache_clear(void) {  // caller holds ts_map_lock
     memset(ts_va_cache, 0, sizeof ts_va_cache);
@@ -394,6 +445,8 @@ static void ts_rescache_clear(void) {  // caller holds ts_map_lock
     for (unsigned i = 0; i < 1024; i++) free(ts_pair_cache[i].boot), free(ts_pair_cache[i].target);
     memset(ts_pair_cache, 0, sizeof ts_pair_cache);
     ts_pair_next = 0;
+    memset(ts_synth_cache, 0, sizeof ts_synth_cache);
+    ts_synth_next = 0;
 }
 
 static void ts_ensure_map(int target) {
@@ -1073,7 +1126,7 @@ void textswap_maplabel_enter(Cpu *c) {
 }
 
 typedef struct {
-    uint64_t obj, vtable, inner;
+    uint64_t obj, vtable, inner, inner_vt;
     uint64_t handle[3];  // widget handle struct copied from arg1 (24 bytes: owner, layout, group)
     uint64_t index;      // arg2 (landmark index)
 } TsMapToolReg;
@@ -1106,6 +1159,7 @@ void textswap_maptooltip_enter(Cpu *c) {
     }
     slot->vtable = LD64(obj);
     slot->inner = inner;
+    slot->inner_vt = LD64(inner);
     slot->handle[0] = LD64(c->x[1]);
     slot->handle[1] = LD64(c->x[1] + 8);
     slot->handle[2] = LD64(c->x[1] + 16);
@@ -1542,6 +1596,65 @@ static bool ts_table_name(uint64_t table_va, char *name_out, size_t name_cap) {
 // language's table so every downstream consumer (including the dialogue
 // controller's bubble measuring) sees the target string. The (text, len)
 // form of the overload is untouched (first arg is not a BDAT table).
+// Point a hidden ([ML:undisp ]) row's string cell in our guest copy of the
+// target table at the neighbouring merged row repeated for this
+// beat (pair map), allocated just
+// past the copy (the resolver returns table + cell offset unchecked). Runs on
+// the resolve pair-cache miss only; the patched cell then serves fresh lines
+// and be50/controller replays alike, with their own fresh argument setup.
+static void ts_patch_undisp_cell(uint64_t boot_va, uint64_t gb, uint32_t row) {
+    uint16_t base = LD16(gb + 0x12);
+    if (row < base) return;
+    uint32_t idx = row - base;  // the guest resolver subtracts base_id
+    if (idx >= LD16(gb + 0x10)) return;
+    uint16_t row_size = LD16(gb + 8), rows_off = LD16(gb + 14), mem_off = LD16(gb + 32), nmem = LD16(gb + 34);
+    char tag[64];
+    ts_read_guest_str(0x70009ab7eaull, tag, sizeof tag);  // column-name tag f_70005108e0 resolves by
+    int coloff = -1, fallback = -1;
+    for (int m = 0; m < nmem; m++) {
+        uint16_t info = LD16(gb + mem_off + 6u * (unsigned)m);
+        uint16_t nameo = LD16(gb + mem_off + 6u * (unsigned)m + 4);
+        int kind = LD8(gb + info), vt = LD8(gb + info + 1);
+        if (vt != XBDAT_VT_STR || kind != 1) continue;  // the resolver only reads kind-1 string cells
+        int off = LD16(gb + info + 2);
+        if (fallback < 0) fallback = off;
+        if (tag[0] && nameo && !strcmp((const char *)(uintptr_t)(gb + nameo), tag)) { coloff = off; break; }
+    }
+    if (coloff < 0) coloff = fallback;
+    if (coloff < 0) return;
+    // Read the cell's current string directly: our guest copy is already
+    // descrambled, so ts_resolve_guest_table on it would descramble a second
+    // time and read garbage (the marker check could never match).
+    uint64_t cell_va = gb + rows_off + (size_t)idx * row_size + coloff;
+    char cur[64];
+    size_t curlen = ts_read_guest_str(gb + LD32(cell_va), cur, sizeof cur);
+    if (!ts_is_undisp(cur, curlen)) return;
+    char *jp = ts_resolve_guest_table(boot_va, idx, NULL, 0);
+    if (!jp) return;
+    uint32_t synth_len = 0;
+    char *synth = ts_translate_copy(jp, strlen(jp), &synth_len);
+    free(jp);
+    if (!synth || ts_is_undisp(synth, strlen(synth))) { LOG("[textswap] undisp row %u: no repeated line\n", row); free(synth); return; }
+    LOG("[textswap] undisp row %u: repeated line \"%s\"\n", row, synth);
+    uint64_t synth_va = 0;
+    pthread_mutex_lock(&ts_map_lock);
+    for (unsigned i = 0; i < 512; i++)
+        if (ts_synth_cache[i].gb == gb && ts_synth_cache[i].row == row) { synth_va = ts_synth_cache[i].synth_va; break; }
+    if (!synth_va) {
+        synth_va = (uint64_t)(uintptr_t)hle_alloc(strlen(synth) + 1);
+        memcpy((void *)(uintptr_t)synth_va, synth, strlen(synth) + 1);
+        TsSynthCache *slot = &ts_synth_cache[ts_synth_next];
+        ts_synth_next = (ts_synth_next + 1) & 511;
+        slot->gb = gb;
+        slot->row = row;
+        slot->synth_va = synth_va;
+    }
+    pthread_mutex_unlock(&ts_map_lock);
+    free(synth);
+    if (synth_va < gb || synth_va - gb > 0xffffff00ull) return;  // cell offset is 32-bit from the table base
+    ST32(cell_va, (uint32_t)(synth_va - gb));
+}
+
 void textswap_resolve_enter(Cpu *c) {
     if (!ts_is_active()) return;  // boot-disabled: fully inert, exactly as if no textswap code existed
     if (!atomic_load(&ts_on)) return;  // (also during replay: controller replays re-resolve)
@@ -1596,6 +1709,7 @@ void textswap_resolve_enter(Cpu *c) {
             slot->row = row;
             pthread_mutex_unlock(&ts_map_lock);
         }
+        ts_patch_undisp_cell(va, gb, row);  // hidden target row: point its cell at the repeated merged line in our guest copy
     } else if (jp && en) {
         ts_rev_insert(en, jp);  // pair-cache hit: refresh the reverse entry too (it may have been evicted; without this the sink/setter capture misses and invalidates the label, so restore cannot replay it)
     }
@@ -1965,6 +2079,7 @@ static void ts_q_note_set(Cpu *cpu, TsSnap *e) {
 static bool ts_exec_setter(Cpu *cpu, TsSnap *e, bool on) {
         if (!e->layout || !e->part || !e->text) return false;
         if (!LD32(e->layout + 0x18) || LD64(e->layout) != e->vtable) return false;  // layout gone
+        if (e->partobj && e->partobj_vt && LD64(e->partobj) != e->partobj_vt) return false;  // part gone/reused since capture: replaying can block ~9.5s in the guest part scan (f_700057a830) on a stale layout
         if (ts_is_digit_text(e->text, e->text_len)) return false;  // digit debug/formatted text: never replay (descriptor remnant risk)
         if (e->from_struct && e->table_va &&
             !memcmp((const void *)(uintptr_t)e->table_va, "BDAT", 4)) {
@@ -1995,6 +2110,7 @@ static bool ts_exec_setter(Cpu *cpu, TsSnap *e, bool on) {
             owned = ts_translate_copy(e->text, e->text_len, &tlen);
             if (!owned) owned = ts_may_substitute(e->text, e->text_len) ? ts_substitute_dir(e->text, e->text_len, true) : NULL;  // composed label: swap its parts
             if (!owned) return false;  // no pair: the label stays in the boot language
+            if (ts_is_undisp(owned, strlen(owned))) { free(owned); return false; }  // hidden in target language: leave the on-screen label as-is
             tlen = (uint32_t)strlen(owned);
             txt = owned;
         }
@@ -2055,6 +2171,7 @@ static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                     owned = ts_translate_copy(e->text, e->text_len, &tlen);
                     if (!owned) owned = ts_may_substitute(e->text, e->text_len) ? ts_substitute_dir(e->text, e->text_len, true) : NULL;  // composed label: swap its parts
                     if (!owned) return false;  // no pair: stays in the boot language
+                    if (ts_is_undisp(owned, strlen(owned))) { free(owned); return false; }  // hidden in target language: leave the on-screen line as-is
                     tlen = (uint32_t)strlen(owned);
                     txt = owned;
                 }
@@ -2276,6 +2393,7 @@ static void ts_replay(Cpu *game, bool on) {
                     uint32_t olen = 0;
                     owned = ts_translate_copy(e->text, strlen(e->text), &olen);
                     if (!owned) continue;
+                    if (ts_is_undisp(owned, olen)) { free(owned); continue; }  // hidden in target language: leave the on-screen line as-is
                     txt = owned;
                     tlen = olen;
                 }
@@ -2320,6 +2438,7 @@ static void ts_replay(Cpu *game, bool on) {
                         owned = ts_translate_copy(e->text, tlen, &tlen);
                         if (!owned) owned = ts_may_substitute(e->text, strlen(e->text)) ? ts_substitute_dir(e->text, strlen(e->text), true) : NULL;
                         if (!owned) continue;  // no pair: the name stays in the boot language
+                        if (ts_is_undisp(owned, strlen(owned))) { free(owned); continue; }  // hidden in target language: leave the on-screen name as-is
                         tlen = (uint32_t)strlen(owned);
                         txt = owned;
                     }
@@ -2431,6 +2550,19 @@ static void ts_replay(Cpu *game, bool on) {
                 TsMapToolReg *e = &tsnap[i];
                 if (LD64(e->obj) != e->vtable) continue;
                 if (LD64(e->obj + 8) != e->inner) continue;
+                // The wrapper dereferences the inner object and the handle's layout:
+                // a reused inner or dead layout reached a vcall through a null slot
+                // (FATAL: no function at 0 via f_7000579860). Same plausibility
+                // checks as ts_map_lookup_part, minus its guest-call lookup.
+                if (LD64(e->inner) != e->inner_vt) continue;
+                uint64_t layout = e->handle[1];
+                if (layout < 0x7000000000ull || layout >= 0x8000000000ull) continue;
+                uint64_t lvt = LD64(layout);
+                if (lvt < 0x7000000000ull || lvt >= 0x7100000000ull) continue;
+                uint32_t alive = LD32(layout + 0x18);
+                if (!alive || alive == 0xFFFFFFFFu) continue;
+                uint64_t sess = LD64(layout + 0x38);
+                if (sess < 0x7000000000ull || sess >= 0x8000000000ull) continue;
                 uint64_t h_va = ts_guest_copy(&ts_scratch_map, &ts_scratch_map_cap, (const char *)e->handle, 24);
                 cpu.x[0] = e->obj;
                 cpu.x[1] = h_va;
