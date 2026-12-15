@@ -69,7 +69,16 @@ static PFN_vkGetDeviceProcAddr p_proxyDeviceProcAddr;
 static sl::FeatureRequirements reqs;
 
 static void sl_log(sl::LogType type, const char *msg) {
-    if (type != sl::LogType::eInfo) DLOG("[dlss] %s", msg);
+    if (type == sl::LogType::eInfo || !msg) return;
+    // [XCDE] #455: Streamline's Vulkan backend logs "isFormatSupported] Cannot have undefined format"
+    // 12 times per frame for untagged optional DLSS slots, causing 720 fflush/s and 10+ MB logs.
+    if (strstr(msg, "Cannot have undefined format")) {
+        static int undef_count;
+        if (++undef_count > 1) return;
+        DLOG("[dlss] %s[dlss] (suppressing further 'Cannot have undefined format' Streamline messages)\n", msg);
+        return;
+    }
+    DLOG("[dlss] %s", msg);
 }
 
 // Before the Vulkan instance: load Streamline with the DLSS plugin (only when DLSS is the chosen upscaler).
