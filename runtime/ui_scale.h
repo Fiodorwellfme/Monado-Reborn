@@ -28,6 +28,12 @@ static inline HudScaleGroup hud_edge_group(HudScaleGroup group, bool party_spell
     return group == HUD_SCALE_SPELL_TARGET && party_spell ? HUD_SCALE_PARTY : group;
 }
 
+// #405: The title menu shares its font passes with the right-edge labels.
+// Only move text whose layout starts to the right of clip-space centre.
+static inline bool ui_title_text_at_right(const float *transform) {
+    return transform && transform[3] > 0.0f;
+}
+
 // Preserve authored spacing by moving each static side group as a unit.
 // The discovery banner is the exception: place its entire 16:9 layout on the right.
 static inline float hud_edge_offset(bool enabled, HudScaleGroup group, float gutter, float anchor_x, float frame_w) {

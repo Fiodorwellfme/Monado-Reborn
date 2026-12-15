@@ -14816,12 +14816,14 @@ static void draw_(CmdRec *r, bool indexed, bool save_thumbnail) {
             }
             bool loading_logo = loading_logo_draw(r, indexed, pr->fi, ui_frame);
             uint64_t prompt_vs = st.program->stages[0].code_hash, prompt_fs = st.program->stages[1].code_hash;
-            bool title_prompt = edge_hud && title_prompt_frame == ui_frame &&
+            bool title_edge_text = edge_hud && title_prompt_frame == ui_frame &&
                 indexed && mode == 7 && r->x[2] == 4 && draw_inst > 1 && pr->fi->ntex == 1 &&
                 ((prompt_vs == 0x6e9cb8abbdb6526aull && prompt_fs == 0xa273bfef2c460957ull) ||
                  (prompt_vs == 0x1ab787fcb8842a77ull &&
-                  (prompt_fs == 0x01d12398c94b9eefull || prompt_fs == 0x8cb487e7c14cf9bbull)));
-            if (edge_hud && (loading_logo || title_prompt)) hud_shift_x = box_ox;
+                  (prompt_fs == 0x01d12398c94b9eefull || prompt_fs == 0x8cb487e7c14cf9bbull))) &&
+                st.ubuf[0][0].size >= 4 * sizeof(float) &&
+                ui_title_text_at_right((const float *)(uintptr_t)st.ubuf[0][0].addr);
+            if ((edge_hud && loading_logo) || title_edge_text) hud_shift_x = box_ox;
             // [XCDE] #121: the HUD only - menus are whole-screen layouts and stay as the game draws them
             if (!loading_logo && ((ui_s != 1.0f || g_settings.hide_hud || preview || edge_hud || live_subtitles) && (!ui_menu || live_subtitles))) {
                 bool party_spell_draw;
