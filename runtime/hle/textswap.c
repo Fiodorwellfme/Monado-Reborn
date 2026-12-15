@@ -566,6 +566,8 @@ static _Atomic bool ts_replaying;
 static uint64_t ts_scratch_struct;
 static uint64_t ts_scratch_be50;
 static size_t ts_scratch_be50_cap;
+static uint64_t ts_scratch_itemname;
+static size_t ts_scratch_itemname_cap;
 
 // Final-sink captures: every label path ends at the plain text setter
 // (f_700057c210) or the struct setter's target (f_700057baa0), keyed by the
@@ -864,6 +866,58 @@ void textswap_art_enter(Cpu *c) {
     pthread_mutex_unlock(&ts_reg_lock);
 }
 
+// Item-name box captures: f_70002990a0(obj, arg1, arg2) sets the item-name
+// text parts (plain setter), measures, and repositions the item icon beside
+// the text (f_7000232030). Replaying only the setter leaves the icon at its
+// boot-language offset, so longer target text slides underneath it (trade
+// screen "Item Offered" box). Replaying the wrapper redoes set + measure +
+// icon position for the toggled language.
+typedef struct {
+    uint64_t obj, f0, arg1;
+    uint32_t ctr;      // *(u32*)(obj+8) at capture: the wrapper's dead-object gate value
+    uint8_t arg2_copy[0x200];  // arg2 is a caller-stack struct (address changes per call): replay passes a fresh copy
+    uint64_t part1, part2, part1_vt, part2_vt;  // resolved text parts (paths 0x898/0x877) for reuse validation
+} TsItemNameReg;
+
+static uint64_t ts_map_lookup_part(Cpu *c, uint64_t layout, uint32_t group, uint64_t name_va);
+
+static TsItemNameReg ts_itemname_reg[8];
+static unsigned ts_itemname_count, ts_itemname_next;
+
+void textswap_itemname_enter(Cpu *c) {
+    if (!g_settings.textswap) return;  // master off: fully inert (no capture, no guest-call lookups, no substitution)
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t obj = c->x[0], arg1 = c->x[1], arg2 = c->x[2];
+    if (!obj || !arg1 || !arg2) return;
+    uint8_t arg2_copy[0x200];
+    for (unsigned i = 0; i < sizeof arg2_copy; i++) arg2_copy[i] = LD8(arg2 + i);
+    pthread_mutex_lock(&ts_reg_lock);
+    TsItemNameReg *slot = NULL;
+    for (unsigned i = 0; i < ts_itemname_count; i++)
+        if (ts_itemname_reg[i].obj == obj) {
+            slot = &ts_itemname_reg[i];
+            break;
+        }
+    if (!slot) {
+        if (ts_itemname_count < 8)
+            slot = &ts_itemname_reg[ts_itemname_count++];
+        else {
+            slot = &ts_itemname_reg[ts_itemname_next];
+            ts_itemname_next = (ts_itemname_next + 1) % 8;
+        }
+        slot->obj = obj;
+    }
+    slot->f0 = LD64(obj);
+    slot->ctr = LD32(obj + 8);
+    slot->arg1 = arg1;
+    memcpy(slot->arg2_copy, arg2_copy, sizeof arg2_copy);
+    slot->part1 = LD64(obj) ? ts_map_lookup_part(c, LD64(obj), LD32(obj + 8), 0x70009bc898ull) : 0;
+    slot->part2 = LD64(obj) ? ts_map_lookup_part(c, LD64(obj), LD32(obj + 8), 0x70009bc877ull) : 0;
+    slot->part1_vt = slot->part1 ? LD64(slot->part1) : 0;
+    slot->part2_vt = slot->part2 ? LD64(slot->part2) : 0;
+    pthread_mutex_unlock(&ts_reg_lock);
+}
+
 // Shop compare pill captures: f_700020c620(obj, arg1, handle16) sets the pill
 // text (struct setter), measures it (d120) and scales the pill rect (9aa0).
 // Replaying through it redoes the guest measure+scale for the toggled language.
@@ -881,6 +935,7 @@ static uint64_t ts_scratch_pill_sess;
 static size_t ts_scratch_pill_sess_cap;
 
 void textswap_pill_enter(Cpu *c) {
+    if (!g_settings.textswap) return;  // master off: fully inert (no capture, no guest-call lookups, no substitution)
     if (atomic_load(&ts_replaying)) return;
     uint64_t obj = c->x[0];
     if (!obj || !c->x[2]) return;
@@ -941,6 +996,7 @@ static uint64_t ts_map_lookup_part(Cpu *c, uint64_t layout, uint32_t group, uint
 }
 
 void textswap_maplabel_enter(Cpu *c) {
+    if (!g_settings.textswap) return;  // master off: fully inert (no capture, no guest-call lookups, no substitution)
     if (atomic_load(&ts_replaying)) return;
     if (!c->x[0] || !c->x[1]) return;
     uint64_t layout = LD64(c->x[0]);
@@ -1029,6 +1085,53 @@ typedef struct {
 
 static TsHelpReg ts_help_reg[8];
 static unsigned ts_help_count, ts_help_next;
+
+// Sort/filter bar captures: f_70002925d0(outer) re-lays-out the bar widget
+// at *(outer+0x12a8) - measuring every entry (via f_7000291e00), then scaling
+// and positioning the value pill for the selected entry. Our setter/sink
+// replays swap the words but leave the pill sized for the boot language, so
+// long target values ("Most Recent") clip under the neighbouring panel.
+typedef struct {
+    uint64_t obj, bar, arg1, layout, bar_vt;   // bar = LD64(obj+0x12a8); layout = LD64(bar+0x11f0)
+    uint32_t group;                    // LD32(bar+0x11f8)
+    uint64_t count;                    // LD64(bar+0x11e8): entry count (0x28-byte entries at bar+0x7e8)
+} TsSortBarReg;
+
+static TsSortBarReg ts_sortbar_reg[8];
+static unsigned ts_sortbar_count, ts_sortbar_next;
+
+void textswap_sortbar_enter(Cpu *c) {
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t obj = c->x[0];
+    if (!obj) return;
+    uint64_t bar = LD64(obj + 0x12a8);
+    if (!bar) return;
+    uint64_t layout = LD64(bar + 0x11f0);
+    if (!layout) return;
+    pthread_mutex_lock(&ts_reg_lock);
+    TsSortBarReg *slot = NULL;
+    for (unsigned i = 0; i < ts_sortbar_count; i++)
+        if (ts_sortbar_reg[i].obj == obj) {
+            slot = &ts_sortbar_reg[i];
+            break;
+        }
+    if (!slot) {
+        if (ts_sortbar_count < 8)
+            slot = &ts_sortbar_reg[ts_sortbar_count++];
+        else {
+            slot = &ts_sortbar_reg[ts_sortbar_next];
+            ts_sortbar_next = (ts_sortbar_next + 1) % 8;
+        }
+        slot->obj = obj;
+    }
+    slot->bar = bar;
+    slot->bar_vt = LD64(bar);
+    slot->arg1 = c->x[1];
+    slot->layout = layout;
+    slot->group = LD32(bar + 0x11f8);
+    slot->count = LD64(bar + 0x11e8);
+    pthread_mutex_unlock(&ts_reg_lock);
+}
 
 void textswap_helpbar_enter(Cpu *c) {
     if (atomic_load(&ts_replaying)) return;
@@ -1393,6 +1496,7 @@ static bool ts_table_name(uint64_t table_va, char *name_out, size_t name_cap) {
 // controller's bubble measuring) sees the target string. The (text, len)
 // form of the overload is untouched (first arg is not a BDAT table).
 void textswap_resolve_enter(Cpu *c) {
+    if (!g_settings.textswap) return;  // master off: fully inert (no capture, no guest-call lookups, no substitution)
     if (!atomic_load(&ts_on)) return;  // (also during replay: controller replays re-resolve)
     uint64_t va = c->x[0];
     if (!va || memcmp((const void *)(uintptr_t)va, "BDAT", 4)) return;
@@ -1487,6 +1591,7 @@ static void ts_reg_invalidate(uint64_t layout, uint32_t group, const char *part)
 // in x4 instead of a length; those arrive already substituted via the
 // resolution hook above and take the canonicalize-and-return path, so the
 // adjustment does not distort them, and capx4 is always stored verbatim.)
+
 static void ts_sink_common(Cpu *c, uint64_t sink) {
     if (atomic_load(&ts_replaying)) return;
     uint64_t part = c->x[0], text_va = c->x[1];
@@ -1643,6 +1748,10 @@ RT_ON_RESET(textswap_reset) {
     ts_name_count = ts_name_next = 0;
     memset(ts_art_reg, 0, sizeof ts_art_reg);
     ts_art_count = ts_art_next = 0;
+    memset(ts_itemname_reg, 0, sizeof ts_itemname_reg);
+    ts_itemname_count = ts_itemname_next = 0;
+    memset(ts_sortbar_reg, 0, sizeof ts_sortbar_reg);
+    ts_sortbar_count = ts_sortbar_next = 0;
     memset(ts_pill_reg, 0, sizeof ts_pill_reg);
     ts_pill_count = ts_pill_next = 0;
     memset(ts_maplabel_reg, 0, sizeof ts_maplabel_reg);
@@ -2008,6 +2117,7 @@ static void ts_replay_pump(Cpu *game) {
             }
             ts_q_stage = 1;
             ts_q_idx = 0;
+            deadline = plat_now_ns() / 1000000ull + 5;  // layout stages follow in the same tick: swapped text at boot layout reads as a visible pop otherwise
             continue;
         }
         if (ts_q_stage == 1) {
@@ -2031,6 +2141,8 @@ static void ts_replay_pump(Cpu *game) {
                 done_now++;
             }
             ts_q_stage = 3;
+            ts_q_idx = 0;
+            deadline = plat_now_ns() / 1000000ull + 5;
             continue;
         }
         break;
@@ -2187,6 +2299,44 @@ static void ts_replay(Cpu *game, bool on) {
         }
     }
 
+    {  // item-name boxes: replay through the name-box wrapper (set + measure + icon position)
+        pthread_mutex_lock(&ts_reg_lock);
+        unsigned in_n = ts_itemname_count;
+        TsItemNameReg *isnap = malloc((in_n ? in_n : 1) * sizeof *isnap);
+        if (isnap) memcpy(isnap, ts_itemname_reg, in_n * sizeof *isnap);
+        pthread_mutex_unlock(&ts_reg_lock);
+        if (isnap) {
+            for (unsigned i = 0; i < in_n; i++) {
+                TsItemNameReg *e = &isnap[i];
+                // Strong reuse validation: the wrapper dereferences obj-derived
+                // pointers immediately (a stale entry after leaving the trade
+                // screen faulted in f_7000579860 via a reused object).
+                if (!e->f0 || LD64(e->obj) != e->f0) continue;          // layout ptr changed
+                if (LD32(e->obj + 8) != e->ctr) continue;               // group changed
+                if (!LD32(e->f0 + 0x18)) continue;                      // layout gone
+                if (!e->part1 || !e->part2) continue;                   // parts never resolved at capture
+                if (LD64(e->part1) != e->part1_vt || LD64(e->part2) != e->part2_vt) continue;
+                if (ts_map_lookup_part(&cpu, e->f0, e->ctr, 0x70009bc898ull) != e->part1) continue;
+                if (ts_map_lookup_part(&cpu, e->f0, e->ctr, 0x70009bc877ull) != e->part2) continue;
+                uint64_t arg2_va = ts_guest_copy(&ts_scratch_itemname, &ts_scratch_itemname_cap,
+                                                 (const char *)e->arg2_copy, sizeof e->arg2_copy - 1);
+                cpu.x[0] = e->obj;
+                cpu.x[1] = e->arg1;
+                cpu.x[2] = arg2_va;
+                // The wrapper sets the name from the arg2 copy's boot-text pointer and
+                // then measures it to place the icon. Hooks must substitute during
+                // this call (they normally stand down while replaying, which would
+                // make it measure the boot text) - inner captures just re-store the
+                // same canonical boot strings.
+                atomic_store(&ts_replaying, false);
+                guest_call(&cpu, 0x70002990a0ull);
+                atomic_store(&ts_replaying, true);
+                replayed++;
+            }
+            free(isnap);
+        }
+    }
+
     {  // map labels: replay through the label wrapper (set + measure + bubble scale/pos)
         pthread_mutex_lock(&ts_reg_lock);
         unsigned mn = ts_maplabel_count;
@@ -2253,6 +2403,41 @@ static void ts_replay(Cpu *game, bool on) {
             free(hsnap);
         }
     }
+    {  // sort/filter bars: replay their layout routine (entry measure + pill scale/position)
+        // The routine also measures the bar's label parts, so first replay the
+        // setter entries on the bar's own layout (labels + values) to swap those
+        // texts before measuring; the queued stage replays them again later,
+        // which is harmless. Running it in the pump instead left a few frames
+        // of target text at boot pill sizes.
+        pthread_mutex_lock(&ts_reg_lock);
+        unsigned sb_n = ts_sortbar_count;
+        TsSortBarReg *sbsnap = malloc((sb_n ? sb_n : 1) * sizeof *sbsnap);
+        if (sbsnap) memcpy(sbsnap, ts_sortbar_reg, sb_n * sizeof *sbsnap);
+        pthread_mutex_unlock(&ts_reg_lock);
+        if (sbsnap) {
+            for (unsigned i = 0; i < sb_n; i++) {
+                TsSortBarReg *e = &sbsnap[i];
+                if (LD64(e->obj + 0x12a8) != e->bar) continue;      // bar widget reinitialized/reused
+                if (LD64(e->bar) != e->bar_vt) continue;            // bar object reused
+                if (LD64(e->bar + 0x11f0) != e->layout) continue;   // bar layout changed since capture
+                if (LD64(e->bar + 0x11e8) != e->count) continue;    // entry set changed since capture
+                for (unsigned k = 0; k < ts_q_snap_n; k++) {
+                    TsSnap *se = &ts_q_snap[k];
+                    if (se->layout != e->layout) continue;
+                    if (ts_q_setter_current(se)) ts_exec_setter(&cpu, se, on);
+                }
+                cpu.x[0] = e->obj;
+                cpu.x[1] = e->arg1;
+                // Inner sets must substitute so the routine measures the target
+                // text (hooks stand down while replaying; see the item-name stage).
+                atomic_store(&ts_replaying, false);
+                guest_call(&cpu, 0x70002925d0ull);
+                atomic_store(&ts_replaying, true);
+                replayed++;
+            }
+            free(sbsnap);
+        }
+    }
     // Deferred stage 1 snapshot: shop compare pill tails.
     pthread_mutex_lock(&ts_reg_lock);
     ts_q_pill_n = ts_pill_count;
@@ -2315,7 +2500,7 @@ const char *textswap_target_language(void) {
 
 void textswap_tick(Cpu *c, uint64_t frame) {
     (void)frame;
-    static bool init_done, applied_on;
+    static bool init_done, applied_on, prev_master;
     static int applied_target = -1;
     if (!init_done) {
         init_done = true;  // the swap latch is session-only: a restart shows the boot language
@@ -2326,6 +2511,8 @@ void textswap_tick(Cpu *c, uint64_t frame) {
         else
             LOG("[textswap] disabled by settings (textswap = 0)\n");
     }
+    if (init_done && g_settings.textswap && !prev_master) { pthread_t th; if (!pthread_create(&th, NULL, ts_map_thread, NULL)) pthread_detach(th); }  // enabled mid-session: build the pair map in the background too
+    prev_master = g_settings.textswap;
     if (!g_settings.textswap && atomic_load(&ts_on))
         textswap_set_enabled(false);  // [XCDE] turned off mid-swap: restore the boot language (replay below)
     bool on = atomic_load(&ts_on);

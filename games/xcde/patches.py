@@ -2070,3 +2070,7 @@ PATCHES[0x70001de230] = SyncedOpPatch(0xd10103ff, 'textswap_maptooltip_enter', '
                                       'f_70001de230 entry: live text swap map tooltip/list wrapper capture')
 PATCHES[0x70002660e0] = SyncedOpPatch(0xd10683ff, 'textswap_helpbar_enter', 'T-TEXTSWAP',
                                       'f_70002660e0 entry: live text swap help-bar layout capture (set + measure + position)')
+PATCHES[0x70002990a0] = SyncedOpPatch(0xd10283ff, 'textswap_itemname_enter', 'T-TEXTSWAP',
+                                      'f_70002990a0 entry: live text swap item-name box wrapper capture (set + icon position)')
+PATCHES[0x70002925d0] = SyncedOpPatch(0xd10303ff, 'textswap_sortbar_enter', 'T-TEXTSWAP',
+                                      'f_70002925d0 entry: live text swap sort/filter bar layout capture (measure + pill scale)')

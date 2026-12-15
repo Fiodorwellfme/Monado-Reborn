@@ -1213,8 +1213,6 @@ static void ui(void) {
             if (overlay_checkbox(T("Enable text language swap"), &g_settings.textswap) && !g_settings.textswap)
                 textswap_set_enabled(false);  // [XCDE] master off: boot text restores next tick, latch/hotkey stay inert
             ImGui::BeginDisabled(!g_settings.textswap);
-            if (overlay_checkbox(T("Swap text language"), &g_settings.text_swap))
-                textswap_set_enabled(g_settings.text_swap);
             { int l2 = g_settings.language2; if (overlay_choices(T("Second language"), &l2, g_language_names, N_LANGUAGES)) g_settings.language2 = l2; }
             ImGui::EndDisabled();
             overlay_checkbox(T("Show text swap notification"), &g_settings.textswap_notify);
