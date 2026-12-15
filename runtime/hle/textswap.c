@@ -1381,6 +1381,34 @@ void textswap_final_plain_enter(Cpu *c) {  // f_700057c210: (part, char*)
     free(canon_owned);
 }
 
+void textswap_c810_enter(Cpu *c) {  // f_700057c810: (part, char* text, styleA, styleB, len) broadcast setter (forwards to children)
+    if (!ts_is_active()) return;  // boot-disabled: inert
+    if (atomic_load(&ts_replaying)) return;
+    uint64_t part = c->x[0], text_va = c->x[1];
+    if (!part || !text_va) return;
+    char text[TS_MAX_TEXT];
+    size_t tlen = ts_read_guest_str(text_va, text, sizeof text);
+    if (!ts_plausible_text(text, tlen)) return;
+    bool on = atomic_load(&ts_on);
+    if (on) ts_ensure_map(ts_target_index());
+    const char *cap_text = text;
+    size_t cap_len = tlen;
+    char *canon_owned = NULL;
+    if ((on || ts_map_built()) && !ts_map_has(text, tlen) && ts_from_swap_copy(text_va)) {
+        canon_owned = ts_canonicalize(text, tlen);  // as in textswap_final_plain_enter
+        if (!canon_owned && on) { ts_part_invalidate(part); return; }
+        if (canon_owned) {
+            cap_text = canon_owned;
+            cap_len = strlen(canon_owned);
+        }
+    }
+    ts_part_capture(part, LD64(part), cap_text, cap_len, c->x[2], c->x[3], (uint32_t)c->x[4], 0, 0, true, 0x700057c810ull);
+    if (!on && canon_owned)  // cached target-language text while off: display the boot string
+        c->x[1] = ts_guest_copy(&ts_scratch_text, &ts_scratch_text_cap, cap_text, cap_len);
+    ts_final_substitute(cap_text, cap_len, &c->x[1], NULL);
+    free(canon_owned);
+}
+
 void textswap_event_setter_enter(Cpu *c) {  // f_70003b36a0 entry: (owner, req{table@+0x10, row@+0x18, nameTable@+0x20, nameRow@+0x28})
     if (!ts_is_active()) return;
     if (atomic_load(&ts_replaying)) return;
@@ -2243,8 +2271,16 @@ static bool ts_exec_setter(Cpu *cpu, TsSnap *e, bool on) {
         char *owned = NULL;
         const char *txt = e->text;
         uint32_t tlen = e->text_len;
+        if (!on && ts_map_built() && !ts_map_has(txt, tlen)) {
+            owned = ts_rev_lookup(txt);  // stored text is the target string (capture raced a toggle spam): restore its boot pair
+            if (owned) { LOG("[textswap] setter replay: target-captured label restored to boot text: %.40s\n", owned); txt = owned; tlen = (uint32_t)strlen(owned); }
+        }
         if (on) {
             owned = ts_translate_copy(e->text, e->text_len, &tlen);
+            if (!owned && ts_map_built() && !ts_map_has(e->text, e->text_len)) {
+                char *can = ts_canonicalize(e->text, e->text_len);  // stored text is already the target string: translate its boot pair instead
+                if (can) { owned = ts_translate_copy(can, strlen(can), &tlen); free(can); }
+            }
             if (!owned) owned = ts_may_substitute(e->text, e->text_len) ? ts_substitute_dir(e->text, e->text_len, true) : NULL;  // composed label: swap its parts
             if (!owned) return false;  // no pair: the label stays in the boot language
             if (ts_is_undisp(owned, strlen(owned))) { free(owned); return false; }  // hidden in target language: leave the on-screen label as-is
@@ -2327,9 +2363,12 @@ static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                     }
                     return true;
                 }
+                char *owned = NULL;
+                const char *txt = e->text;
+                uint32_t tlen = e->text_len;
                 if (!on && !ts_map_has(e->text, e->text_len)) {
-                    char *rv = ts_rev_lookup(e->text);
-                    if (!rv) {
+                    owned = ts_rev_lookup(e->text);  // stored text is the target string (capture raced a toggle spam): restore its boot pair instead of replaying it as-is
+                    if (!owned) {
                         // Composed canonical text (e.g. art name + description) is in neither
                         // whole-string map: when it contains boot-language parts it was
                         // canonicalized at capture and must replay as-is on restore.
@@ -2337,13 +2376,14 @@ static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                         char *sub = ts_substitute_dir(e->text, e->text_len, true);
                         if (!sub) return false;  // no pair in either cache: never substituted
                         free(sub);
-                    } else free(rv);
+                    } else { txt = owned; tlen = (uint32_t)strlen(owned); }
                 }
-                char *owned = NULL;
-                const char *txt = e->text;
-                uint32_t tlen = e->text_len;
                 if (on) {
                     owned = ts_translate_copy(e->text, e->text_len, &tlen);
+                    if (!owned && ts_map_built() && !ts_map_has(e->text, e->text_len)) {
+                        char *can = ts_canonicalize(e->text, e->text_len);  // stored text is already the target string: translate its boot pair instead
+                        if (can) { owned = ts_translate_copy(can, strlen(can), &tlen); free(can); }
+                    }
                     if (!owned) owned = ts_may_substitute(e->text, e->text_len) ? ts_substitute_dir(e->text, e->text_len, true) : NULL;  // composed label: swap its parts
                     if (!owned) return false;  // no pair: stays in the boot language
                     if (ts_is_undisp(owned, strlen(owned))) { free(owned); return false; }  // hidden in target language: leave the on-screen line as-is
@@ -2359,6 +2399,10 @@ static bool ts_exec_part(Cpu *cpu, TsPartReg *e, bool on) {
                 cpu->x[4] = e->x4;  // captured verbatim: for direct bb60 labels x4 is a style parameter, not a text length (adjusting it by the length delta produced oversized fonts)
                 cpu->x[5] = e->x5;
                 cpu->x[6] = e->x6;
+                if (e->sink == 0x700057c810ull) {
+                    guest_call(cpu, 0x700057c810ull);  // broadcast setter: re-setting the part re-sets its children too
+                    return true;
+                }
                 guest_call(cpu, 0x700057bb60ull);
                 return true;
     return false;
