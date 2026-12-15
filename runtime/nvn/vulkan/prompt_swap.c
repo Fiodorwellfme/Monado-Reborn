@@ -152,7 +152,9 @@ static uint8_t *read_disk_file(const char *path, size_t *out_len) {
     return buf;
 }
 
-static uint8_t *decompress_wilay(uint8_t *raw, size_t raw_len, size_t *out_len) {
+// Read the size after the file reader has returned, regardless of argument evaluation order.
+static uint8_t *decompress_wilay(uint8_t *raw, size_t *len) {
+    const size_t raw_len = *len;
     if (!raw) return NULL;
     if (raw_len >= 0x30 && !memcmp(raw, "xbc1", 4)) {
         uint32_t dsz, csz;
@@ -171,10 +173,9 @@ static uint8_t *decompress_wilay(uint8_t *raw, size_t raw_len, size_t *out_len) 
             return NULL;
         }
         free(raw);
-        *out_len = (size_t)out;
+        *len = (size_t)out;
         return dst;
     }
-    *out_len = raw_len;
     return raw;
 }
 
@@ -281,9 +282,9 @@ static void scan_icon_mod(const char *mod_name, int mode) {
         snprintf(base_full, sizeof base_full, "%s/%s", g_romfs_dir, rel);
         snprintf(mod_full, sizeof mod_full, "%s/%s", dir_path, name);
         size_t bn = 0, mn = 0;
-        uint8_t *bd = decompress_wilay(gf_read(base_full, &bn), bn, &bn);
+        uint8_t *bd = decompress_wilay(gf_read(base_full, &bn), &bn);
         if (!bd) continue;
-        uint8_t *md = decompress_wilay(read_disk_file(mod_full, &mn), mn, &mn);
+        uint8_t *md = decompress_wilay(read_disk_file(mod_full, &mn), &mn);
         if (!md) { free(bd); continue; }
         uint32_t bcnt = 0, mcnt = 0;
         if (wilay_tex_count(bd, bn, &bcnt) && wilay_tex_count(md, mn, &mcnt)) {
@@ -327,7 +328,7 @@ static void prompt_swap_init(void) {
             cached_buf = NULL;
             cached_len = 0;
             snprintf(full, sizeof full, "%s/%s", g_romfs_dir, rel);
-            cached_buf = decompress_wilay(gf_read(full, &cached_len), cached_len, &cached_len);
+            cached_buf = decompress_wilay(gf_read(full, &cached_len), &cached_len);
             snprintf(cached_file, sizeof cached_file, "%s", targets[i].file);
         }
         if (!cached_buf) continue;
@@ -531,7 +532,7 @@ static TexBackend *build_alt_for_entry(PromptEntry *e, int mode, int srgb) {
         if (e->has_xbox_mod) {
             char mb[1024], mod_full[1400];
             snprintf(mod_full, sizeof mod_full, "%s/icons_xbox/romfs/%s", mods_base(mb, sizeof mb), e->rel_path);
-            buf = decompress_wilay(read_disk_file(mod_full, &len), len, &len);
+            buf = decompress_wilay(read_disk_file(mod_full, &len), &len);
         } else if (e->has_xbox_gen && g_romfs_dir && *g_romfs_dir) {
             char full[1200];
             snprintf(full, sizeof full, "%s/%s", g_romfs_dir, e->rel_path);
@@ -544,7 +545,7 @@ static TexBackend *build_alt_for_entry(PromptEntry *e, int mode, int srgb) {
         if (e->has_ps_mod) {
             char mb[1024], mod_full[1400];
             snprintf(mod_full, sizeof mod_full, "%s/icons_playstation/romfs/%s", mods_base(mb, sizeof mb), e->rel_path);
-            buf = decompress_wilay(read_disk_file(mod_full, &len), len, &len);
+            buf = decompress_wilay(read_disk_file(mod_full, &len), &len);
         } else if (e->has_ps_gen && g_romfs_dir && *g_romfs_dir) {
             char full[1200];
             snprintf(full, sizeof full, "%s/%s", g_romfs_dir, e->rel_path);
