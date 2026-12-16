@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "grass_lod.h"
+#include "autosave_history.h"
 #include "graphics_options.h"
 #include "fps_limiter.h"
 #include "audio_options.h"  // [XCDE] audio output channel mode (auto / stereo / 5.1)
@@ -169,7 +170,7 @@ typedef struct {
     bool overflow_inventory_stash; // [XCDE] GH-379: store overflow crystals, gems, and equipment in a per-save stash with auto-refill
     bool quickstep_slot; // [XCDE] dedicated character-owned Quick Step gem slot (Monado II port, runtime/hle/quickstep_*.c), opt-in
     bool monado_autosave, manual_save_delete;
-    int monado_autosave_minutes;
+    int monado_autosave_minutes, monado_autosave_count;
     bool save_slots_99;  // [XCDE] 99 manual save slots (Monado II port, runtime/hle/expanded_saves.c): false = three manual slots, both autosaves remain
     bool skip_launcher;  // [XCDE] Launch the game directly instead of the launcher (xcde.ini skip_launcher)
 } Settings;

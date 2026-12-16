@@ -145,10 +145,13 @@ int main(int argc, char **argv) {
           "cheat_valuables = 1\ncheat_valuables_percent = 300\ncheat_noponstones = true\ncheat_noponstones_percent = 50\ncheat_mine_no_delay = 1\n"
           "grass_lod = extreme\n"
           "audio_channels = 5.1\n"
+          "monado_autosave_count = 999\n"
           "future_plugin = preserve this\n", f); fclose(f);
     g_settings.hud_screen_edges = true;
     settings_load();
     assert(g_settings.battle_overworld_subtitles && subtitles_enabled);
+    assert(g_settings.monado_autosave_count == MONADO_AUTOSAVE_MAX);
+    g_settings.monado_autosave_count = 4;
     assert(!g_settings.hud_screen_edges);  // Missing key keeps the original placement.
     assert(g_cheats_reported == 1);  // [XCDE] damage dealt at 250 %: the achievements session goes Casual
     // [XCDE] RecompLauncher: button_icons is auto (not in the file), so RECOMPLAUNCHER_PAD picks the prompt pack; other
@@ -221,7 +224,9 @@ int main(int argc, char **argv) {
     g_settings.gpu_uuid[0] = 0; g_settings.gpu_index = -1; g_settings.fps_overlay_style = FPS_OVERLAY_DETAILED;
     g_settings.cheat_damage_dealt = false; g_settings.cheat_damage_dealt_percent = 100; g_settings.cheat_enemy_health = false;
     g_settings.cheat_sp = false; g_settings.cheat_sp_percent = 0; g_settings.cheat_no_fall_damage = false;
+    g_settings.monado_autosave_count = 1;
     g_settings.cheat_high_jump = false; g_settings.camera_follow_jump = false; settings_load();
+    assert(g_settings.monado_autosave_count == 4);
     assert(g_settings.fps_overlay_style == FPS_OVERLAY_SIMPLE);  // [XCDE] GitHub #39
     assert(g_settings.gpu_uuid[0] && g_settings.gpu_index == 1 && g_settings.stick_deadzone == 0);
     assert(xcde_prop_lod_percent() == 530);

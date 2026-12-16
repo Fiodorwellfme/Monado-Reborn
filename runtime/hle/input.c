@@ -842,6 +842,17 @@ bool input_save_delete_down(void) {
     return delete_down || ((pad_buttons | script_buttons) & (1ull << BIND_Y));
 }
 
+// Use the configured D-pad and horizontal left-stick bindings, including
+// keyboard and scripted input. A diagonal vertical move takes priority.
+int input_save_history_direction(void) {
+    uint64_t buttons = key_buttons | pad_buttons | script_buttons;
+    int x = key_lx + pad_lx + script_lx, y = key_ly + pad_ly + script_ly;
+    if ((buttons & ((1ull << BIND_UP) | (1ull << BIND_DOWN))) || abs(y) > 16000) return 0;
+    bool left = (buttons & (1ull << BIND_LEFT)) || x < -16000;
+    bool right = (buttons & (1ull << BIND_RIGHT)) || x > 16000;
+    return right - left;
+}
+
 uint64_t input_buttons_now(void) { return (key_buttons | pad_buttons | lt_pulse() | wheel_buttons() | rclick_pulse()) | script_buttons; }
 
 static int32_t clamp_axis(int32_t v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }

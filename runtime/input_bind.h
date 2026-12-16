@@ -16,6 +16,7 @@ typedef union SDL_Event SDL_Event;
 // Last deliberate input device for menu prompts and cursor switching.
 bool input_using_gamepad(void);
 bool input_save_delete_down(void);
+int input_save_history_direction(void);
 // Spare cell in the plain, 8 by 4 button atlas. Keep the shared Y binding intact.
 enum { XCDE_KEYCAP_DELETE = 31 };
 void input_consume_menu_back(uint32_t device);

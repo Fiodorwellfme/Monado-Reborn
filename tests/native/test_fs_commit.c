@@ -375,12 +375,55 @@ static void test_save_write_and_unjournaled_commit(void) {
     CHECK(qs_committed_calls == 1);
 }
 
+static void save_header(const char *name, uint64_t stamp) {
+    char path[1200];
+    path_join(path, sizeof path, root, name);
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (!f) return;
+    uint64_t header[] = {10, stamp};
+    CHECK(fwrite(header, sizeof header, 1, f) == 1);
+    CHECK(fseek(f, QUICKSTEP_SAVE_BYTES - 1, SEEK_SET) == 0);
+    CHECK(fputc(0, f) == 0);
+    CHECK(fclose(f) == 0);
+}
+
+static void test_autosave_history(void) {
+    const char *old = g_save_dir;
+    g_save_dir = base;
+    save_header("bfsgame00a.sav", 900);
+    save_header("bfsgame00.sav", 800);
+    save_header("bfsmeria01a.sav", 700);
+    AutosaveHistory h = xcde_autosave_history(0, 3);
+    CHECK(!h.count && h.next == 1);
+    save_header("bfsgame03a.sav", 200);
+    save_header("bfsgame01a.sav", 100);
+    h = xcde_autosave_history(0, 3);
+    CHECK(h.count == 2 && h.ids[0] == 3 && h.ids[1] == 1 && h.next == 2);
+    save_header("bfsgame02a.sav", 300);
+    h = xcde_autosave_history(0, 3);
+    CHECK(h.count == 3 && h.ids[0] == 2 && h.ids[1] == 3 && h.next == 1);
+    h = xcde_autosave_history(0, 1);
+    CHECK(h.count == 1 && h.ids[0] == 2 && h.next == 2);
+    h = xcde_autosave_history(1, 3);
+    CHECK(h.count == 1 && h.ids[0] == 1 && h.next == 2);
+    for (unsigned id = 4; id <= MONADO_AUTOSAVE_MAX; ++id) {
+        char name[32];
+        snprintf(name, sizeof name, "bfsgame%02ua.sav", id);
+        save_header(name, 100 * id);
+    }
+    h = xcde_autosave_history(0, 100);
+    CHECK(h.count == MONADO_AUTOSAVE_MAX && h.ids[0] == MONADO_AUTOSAVE_MAX && h.next == 1);
+    g_save_dir = old;
+}
+
 int main(void) {
     reset_tree();
     test_pwrite_all();
     test_file_write();
     test_journal_commit();
     test_save_write_and_unjournaled_commit();
+    test_autosave_history();
     rm_rf(base, false);
     printf(fails ? "FAILED (%d)\n" : "OK\n", fails);
     return fails ? 1 : 0;

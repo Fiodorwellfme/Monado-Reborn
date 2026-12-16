@@ -29,7 +29,6 @@ void quickstep_save_header_copy(Cpu *c);
 // Checked completed native typed copies, preserving raw-file provenance.
 void quickstep_save_cache_copy(Cpu *c); //39A424: destination=x19, source=x20
 void quickstep_save_selected_copy(Cpu *c); //3992B4: destination=x21, source=*[x19]
-void quickstep_save_continue_intent(Cpu *c); // after035 corrected logical selection
 void quickstep_save_new_game(uint64_t playing_data, uint32_t story);
 void quickstep_save_newgame_begin(Cpu *c); // ADCC0 entry: suspend and clear intent
 void quickstep_save_newgame_end(Cpu *c); // AE860: finalized root=x19

@@ -183,6 +183,7 @@ static std::vector<Record> load_preview_art() {
         {"mnu026_cont01", 43, 12, 12, 56, 56},
         {"mnu026_cont01", 44, 12, 12, 56, 56},
         {"icon_arts", 0, 1164, 1329, 65, 63},
+        {"common_cursor_arrow", 0, 0, 0, 0, 0},
     };
     static_assert(IM_ARRAYSIZE(sources) == SubtitleFaces - OverlayArtCount);
     std::vector<Record> result;

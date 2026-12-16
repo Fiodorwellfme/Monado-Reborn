@@ -94,16 +94,26 @@ Open **Quality of life → Save** in the launcher or F1 menu. Monado autosave is
 
 * **Monado autosave** shows an interval slider from 1 to 60 minutes in one-minute steps. The default is
   5 minutes. The timer starts over when you load a save or start a game. If saving is unavailable when
-  the interval expires, Monado waits until the game permits it. Turning the timer off keeps your last
-  Monado autosave available in **Load**. The game keeps its own autosave triggers and file.
+  the interval expires, Monado waits until the game permits it. The game keeps its own autosave triggers and file.
+* **Autosaves to keep** sets the number of Monado saves per story from 1 to 10. The default is 1.
+  When the history fills up, the next timed save replaces its oldest entry. Reducing the limit hides
+  older entries without deleting them. Reopen **Load** after changing the limit to refresh the list.
+  Turning the timer off leaves the saved history available.
 * **Allow manual save deletion** is on by default. Both autosaves are protected.
+
+In **Load**, highlight **Monado autosave**. Green arrows appear when more than one save is available.
+Press **Left** or **Right** on the D-pad,
+left stick or keyboard to cycle through the available saves. The newest is first. For example,
+**2/3** shows the second newest of three saves. The list wraps in both directions. The **Save**
+menu shows only the newest Monado save.
 
 The launcher’s **99 manual save slots** setting is on by default. Turn it off
 before starting the game to use three manual slots. Slots 4–99 stay on disk and reappear when you
 re-enable them. Both autosaves remain available in either mode, and **Continue** checks the available saves.
 
-In `xcde.ini`, use `monado_autosave`, `monado_autosave_minutes`, `manual_save_delete` and `save_slots_99`.
-The two automatic files use the suffixes `00a.sav` and `01a.sav`. Manual files keep their original names.
+In `xcde.ini`, use `monado_autosave`, `monado_autosave_minutes`, `monado_autosave_count`,
+`manual_save_delete` and `save_slots_99`. The game uses `00a.sav`. Monado uses `01a.sav` through
+`10a.sav`, sorted by the timestamp inside each save. Manual files keep their original names.
 
 ## Dedicated Quick Step gem slot (launcher → Controls)
 

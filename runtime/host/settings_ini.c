@@ -34,7 +34,7 @@ Settings g_settings = {.fps = 30, .fps_overlay = true, .upscaler_auto = true, .v
     .cheat_quest_material_drops_percent = 100, .cheat_party_affinity_percent = 100,
     .cheat_collectibles_percent = 100, .cheat_materials_percent = 100, .cheat_collect_range_percent = 100,
     .cheat_affinity_coins_percent = 100, .cheat_arts_coins_percent = 100,
-    .cheat_valuables_percent = 100, .cheat_noponstones_percent = 100, .manual_save_delete = true, .monado_autosave_minutes = 5, .save_slots_99 = true,
+    .cheat_valuables_percent = 100, .cheat_noponstones_percent = 100, .manual_save_delete = true, .monado_autosave_minutes = 5, .monado_autosave_count = 1, .save_slots_99 = true,
     .graphics = {.value = {[GFX_SHADOW_MASK] = 1, [GFX_MOTION_BLUR] = 1}}};
 int g_window_w = 1280, g_window_h = 720;  // windowed size (settings.h)
 
@@ -356,6 +356,7 @@ void settings_load(void) {
         else if (!strcmp(k, "save_slots_99")) g_settings.save_slots_99 = xcde_cheat_enabled(v);  // [XCDE] 99 manual save slots, applied at the next start
         else if (!strcmp(k, "monado_autosave")) g_settings.monado_autosave = xcde_cheat_enabled(v);
         else if (!strcmp(k, "manual_save_delete")) g_settings.manual_save_delete = xcde_cheat_enabled(v);
+        else if (!strcmp(k, "monado_autosave_count")) g_settings.monado_autosave_count = monado_autosave_limit(strtol(v, NULL, 10));
         else if (!strcmp(k, "monado_autosave_minutes")) {
             long minutes = strtol(v, NULL, 10);
             g_settings.monado_autosave_minutes = minutes < 1 ? 1 : minutes > 60 ? 60 : (int)minutes;
@@ -508,8 +509,8 @@ void settings_save(void) {
     fprintf(f, "overflow_inventory_stash = %d\n", g_settings.overflow_inventory_stash);  // [XCDE] GH-379
     fprintf(f, "quickstep_slot = %d\n", g_settings.quickstep_slot);
     fprintf(f, "save_slots_99 = %d\n", g_settings.save_slots_99);
-    fprintf(f, "monado_autosave = %d\nmonado_autosave_minutes = %d\nmanual_save_delete = %d\n",
-            g_settings.monado_autosave, g_settings.monado_autosave_minutes, g_settings.manual_save_delete);
+    fprintf(f, "monado_autosave = %d\nmonado_autosave_minutes = %d\nmonado_autosave_count = %d\nmanual_save_delete = %d\n",
+            g_settings.monado_autosave, g_settings.monado_autosave_minutes, g_settings.monado_autosave_count, g_settings.manual_save_delete);
     fprintf(f, "hud_scale_overrides = %u\n", (unsigned)g_settings.hud_scale_disabled);
     fprintf(f, "hud_screen_edges = %d\n", g_settings.hud_screen_edges);
     fprintf(f, "ui_scale = %d\n", ui_scale_percent(g_settings.ui_scale));  // [XCDE] GitHub #121

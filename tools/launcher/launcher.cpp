@@ -39,6 +39,7 @@
 #include "../../runtime/window_size.h"  // [XCDE] window size presets, shared with the F1 menu
 #include "../../runtime/perf_overlay_opts.h"  // GitHub #147
 #include "../../runtime/grass_lod.h"
+#include "../../runtime/autosave_history.h"
 #include "../../runtime/graphics_options.h"
 #include "../../runtime/audio_options.h"  // [XCDE] audio output channel policy (auto / stereo / 5.1)
 #include "../../runtime/hotkeys.h"        // [XCDE] customizable overlay / party / screenshot / HUD hotkeys
@@ -306,7 +307,7 @@ struct Cfg {
     int dpad_right_action = XCDE_DPAD_ACTION_NONE;  // [XCDE] GitHub #375: D-pad Right during exploration
     bool quickstep_slot = false; // dedicated Quick Step gem slot (Monado II port), runtime/hle/quickstep_*.c
     bool monado_autosave = false, manual_save_delete = true;
-    int monado_autosave_minutes = 5;
+    int monado_autosave_minutes = 5, monado_autosave_count = 1;
     bool save_slots_99 = true;   // 99 manual save slots (Monado II port), runtime/hle/expanded_saves.c; false = native
     float run_speed = 1.0f;     // GitHub #100: player movement multiplier (1, 1.5, 2), runtime/hle/party.c
     bool run_speed_combat_default = false; // GitHub #365: keep 1x movement speed during combat
@@ -622,6 +623,7 @@ static void load() {
         else if (!strcmp(k, "save_slots_99")) g.save_slots_99 = !strcmp(v, "1") || !strcmp(v, "true");
         else if (!strcmp(k, "monado_autosave")) g.monado_autosave = xcde_cheat_enabled(v);
         else if (!strcmp(k, "manual_save_delete")) g.manual_save_delete = xcde_cheat_enabled(v);
+        else if (!strcmp(k, "monado_autosave_count")) g.monado_autosave_count = monado_autosave_limit(strtol(v, NULL, 10));
         else if (!strcmp(k, "monado_autosave_minutes")) {
             long minutes = strtol(v, NULL, 10);
             g.monado_autosave_minutes = minutes < 1 ? 1 : minutes > 60 ? 60 : (int)minutes;
@@ -785,8 +787,8 @@ static bool save() {
             xcde_dpad_action_ini_name(g.dpad_right_action));  // [XCDE] GitHub #375
     fprintf(f, "quickstep_slot = %d\n", g.quickstep_slot);
     fprintf(f, "save_slots_99 = %d\n", g.save_slots_99);
-    fprintf(f, "monado_autosave = %d\nmonado_autosave_minutes = %d\nmanual_save_delete = %d\n",
-            g.monado_autosave, g.monado_autosave_minutes, g.manual_save_delete);
+    fprintf(f, "monado_autosave = %d\nmonado_autosave_minutes = %d\nmonado_autosave_count = %d\nmanual_save_delete = %d\n",
+            g.monado_autosave, g.monado_autosave_minutes, g.monado_autosave_count, g.manual_save_delete);
     fprintf(f, "skip_launcher = %d\n", g.skip_launcher);
     fprintf(f, "run_speed = %.2f\n", g.run_speed);
     fprintf(f, "run_speed_combat_default = %d\n", g.run_speed_combat_default);  // [XCDE] GitHub #365
@@ -2668,8 +2670,10 @@ static void tab_qol() {
     ImGui::Checkbox(T("99 manual save slots"), &g.save_slots_99);
     ImGui::SetItemTooltip("%s", T("The game shows four cards and allows 99 manual saves. Off, it goes back to\n3 manual slots. Both autosaves stay available.\nApplies when the game starts. Saves in slots 04-99 stay in save/ but\nare not listed until it is turned back on."));
     ImGui::Checkbox(T("Monado autosave"), &g.monado_autosave);
-    if (g.monado_autosave)
+    if (g.monado_autosave) {
         ImGui::SliderInt(T("Autosave interval"), &g.monado_autosave_minutes, 1, 60, "%d min", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SliderInt(T("Autosaves to keep"), &g.monado_autosave_count, 1, MONADO_AUTOSAVE_MAX, "%d", ImGuiSliderFlags_AlwaysClamp);
+    }
     ImGui::Checkbox(T("Allow manual save deletion"), &g.manual_save_delete);
     ImGui::SeparatorText(T("Exploration"));
     monado_qol_controls(&g.cheats, g.ui_lang);

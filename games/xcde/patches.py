@@ -1328,7 +1328,7 @@ def _save_auto_image(gen, addr):
     _plain(gen, addr)
     word = gen.word(addr)
     destination, source = word & 31, (word >> 5) & 31
-    return f'c->x[{destination}] = (uint32_t)((uint32_t)c->x[{source}] + 99u);'
+    return f'c->x[{destination}] = (uint32_t)(99u + ((uint32_t)c->x[{source}] != 0));'
 
 
 def _save_initial_max(gen, addr):
@@ -1389,7 +1389,7 @@ for _low in (0x70002821b8, 0x70002834d4, 0x70002835b0):
     EXPANDED_SAVE_PATCHES[_low] = (0x52918002, _save_constant(2, 0x4f00), '101-thumbnail arena fill, low half')
     EXPANDED_SAVE_PATCHES[_low + 4] = (0x72a00142, _save_constant(2, 0x10a4f00), '101-thumbnail arena fill extent')
 
-# [XCDE] LINUX-035: the game and timed autosaves use IDs 0 and 1.
+# [XCDE] LINUX-035: the game uses ID 0. Only one timed save is visible at a time.
 # Their thumbnail buffers follow the 99 manual pictures.
 for _site, _word in ((0x70002827c8, 0x11000d2a), (0x70002829d4, 0x11000d09),
                      (0x7000282a9c, 0x11000d2a), (0x7000283384, 0x11000d48)):
@@ -1613,15 +1613,6 @@ PATCHES[0x70000bdf40] = Patch(0xd100c3ff, _stash_consume, 'GH-428',
 
 # [XCDE] LINUX-039: native payloads remain unchanged; optional character-slot
 # metadata binds to exact serialized bytes and confirmed load intent.
-_QUICKSTEP_CONTINUE_BASE = PATCHES[0x700039a048].emit
-
-
-def _quickstep_continue_intent(gen, addr):
-    return (_QUICKSTEP_CONTINUE_BASE(gen, addr)
-            + ' { extern void quickstep_save_continue_intent(Cpu *c); '
-            'quickstep_save_continue_intent(c); }')
-
-
 QUICKSTEP_SAVE_PATCHES = {
     0x70000af760: (0xd10203ff, _quickstep_prefix('quickstep_save_serializing'), 'reconcile active character references before actual save serialization'),
     0x70000afa80: (0xfd400be8, _quickstep_prefix('quickstep_save_serialized'), 'bind optional metadata to completed native serialized payload'),
@@ -1632,7 +1623,6 @@ QUICKSTEP_SAVE_PATCHES = {
     0x70005c4234: (0xb9402a88, _quickstep_prefix('quickstep_save_header_copy'), 'LINUX-044 R2 bind actual split-read header copy to raw buffer; retain original loader field load'),
     0x700039a424: (0xaa1303e0, _quickstep_prefix('quickstep_save_cache_copy'), 'LINUX-044 R2 preserve validated save provenance after completed typed cache copy'),
     0x70003992b4: (0xb9400a68, _quickstep_prefix('quickstep_save_selected_copy'), 'LINUX-044 R2 preserve exact selected save provenance after typed constructor copy'),
-    0x700039a048: (0xb82a6928, _quickstep_continue_intent, 'confirmed Continue; compose after extended-slot logical correction'),
     0x70000adcc0: (0xd10243ff, _quickstep_prefix('quickstep_save_newgame_begin'), 'actual New Game reset; suspend old references and load intent'),
     0x70000ae860: (0xa9487bfd, _quickstep_prefix('quickstep_save_newgame_end'), 'actual New Game completion; adopt empty slot state after story setup'),
 }

@@ -41,6 +41,7 @@ extern "C" {
 #include "../services/voice_subtitles.h"
 #include "../hle/textswap.h"  // [XCDE] live text-language swap
 float vk_subtitle_portrait_opacity(void);
+int xcde_save_history_row(void);
 const char *vk_subtitle_plate_caption(unsigned row);
 float vk_subtitle_hud_scale(void);
 int party_subtitle_speaker_slot(const char *caption);
@@ -1326,6 +1327,9 @@ static void ui(void) {
                 __atomic_store_n(&g_settings.monado_autosave, timed, __ATOMIC_RELAXED);
             if (timed && overlay_slider(T("Autosave interval"), &minutes, 1, 60, "%d min", ImGuiSliderFlags_AlwaysClamp))
                 __atomic_store_n(&g_settings.monado_autosave_minutes, minutes, __ATOMIC_RELAXED);
+            int count = g_settings.monado_autosave_count;
+            if (timed && overlay_slider(T("Autosaves to keep"), &count, 1, int(MONADO_AUTOSAVE_MAX), "%d", ImGuiSliderFlags_AlwaysClamp))
+                __atomic_store_n(&g_settings.monado_autosave_count, count, __ATOMIC_RELAXED);
             if (overlay_checkbox(T("Allow manual save deletion"), &deletion))
                 __atomic_store_n(&g_settings.manual_save_delete, deletion, __ATOMIC_RELAXED);
             ImGui::SeparatorText(T("Exploration"));
@@ -2010,6 +2014,26 @@ static void draw_voice_subtitles(const char *const *text, const float *opacity, 
     }
 }
 
+static void draw_save_history_arrows(ImVec2 logical, int row, uint64_t now) {
+    const OverlaySprite &sprite = overlay_art[SaveHistoryArrow];
+    if (!sprite.width || !sprite.height) return;
+    // common_cursor_arrow's sel_loop spans frames 16..31 at 24 Hz, moving
+    // ten pixels outward and back. Mirror the same texture on the left.
+    // Sample between keys on every present. The last and first keys both
+    // sit at rest, so hold the inner position across the loop boundary.
+    const float frame = float(fmod(double(now) * 24.0 / 1e9, 16.0));
+    const float travel = frame <= 8.f ? frame / 8.f : fmaxf(0.f, (15.f - frame) / 7.f);
+    const float gap = 14.f + 10.f * travel;
+    const float cx = logical.x * .5f - 3.f;
+    const float cy = logical.y * .5f - 208.5f + row * 142.f;
+    const float x = 446.f + gap;
+    ImDrawList *draw = ImGui::GetBackgroundDrawList();
+    draw->AddImage(ImGui::GetIO().Fonts->TexID, ImVec2(cx - x - 48, cy - 16), ImVec2(cx - x, cy + 16),
+                   ImVec2(sprite.max.x, sprite.min.y), ImVec2(sprite.min.x, sprite.max.y),
+                   IM_COL32_A_MASK | overlay_sprite_rgb);
+    overlay_image(draw, SaveHistoryArrow, cx + x, cy - 16, 48, 32);
+}
+
 extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
     static ImGuiContext *ctx;
     static float font_h;
@@ -2055,7 +2079,8 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
         voice_opacity[voice_count++] = voice_opacity[i];
     }
     const bool show_voice = voice_count > 0;
-    if (!open_ && !show_counter && hint_done && !show_toast && !show_voice) { perf_overlay_draw(false, 1, w, h, w, h); return; }  // (stops its GPU timing / sampling)
+    const int history_row = open_ ? -1 : xcde_save_history_row();
+    if (!open_ && !show_counter && hint_done && !show_toast && !show_voice && history_row < 0) { perf_overlay_draw(false, 1, w, h, w, h); return; }  // (stops its GPU timing / sampling)
     if (!ctx) {
         ctx = ImGui::CreateContext();
         ImGui::SetCurrentContext(ctx);
@@ -2146,6 +2171,7 @@ extern "C" void menu_render(void *cmd, uint32_t w, uint32_t h) {
     perf_overlay_draw(counter_visible, font_h / 16.0f, logical.x, logical.y, w, h);  // [XCDE] GitHub #39: simple / detailed (perf_overlay.h)
     if (!hint_done && !open_ && !show_toast) launch_hint(font_h / 16.0f, now);
     if (show_toast) draw_toast(font_h / 16.0f, now);
+    if (history_row >= 0) draw_save_history_arrows(logical, history_row, now);
     if (show_voice) draw_voice_subtitles(voice_text, voice_opacity, voice_count, logical);
     ImGui::Render();
     ImDrawData *draw_data = ImGui::GetDrawData();

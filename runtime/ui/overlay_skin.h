@@ -97,6 +97,7 @@ enum OverlayArt {
     PreviewArtCooldownBase,
     PreviewArtCooldownArc,
     PreviewArtRun,
+    SaveHistoryArrow,
     SubtitleFaces,
     SubtitleCards = SubtitleFaces + 22,
     OverlayArtWithPreviewCount = SubtitleCards + 22

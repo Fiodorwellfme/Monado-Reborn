@@ -173,7 +173,7 @@ static bool identity(const char *name,uint32_t *story,uint32_t *file,uint32_t *a
     if(name[prefix]<'0'||name[prefix]>'9'||name[prefix+1]<'0'||name[prefix+1]>'9')return false;
     *file=(unsigned)(name[prefix]-'0')*10+(unsigned)(name[prefix+1]-'0');
     *automatic=n==prefix+7;
-    return *file<99 && (!*automatic || (*file<2 && name[prefix+2]=='a'))
+    return *file<99 && (!*automatic || (*file<=MONADO_AUTOSAVE_MAX && name[prefix+2]=='a'))
         && !strcmp(name+prefix+2+*automatic,".sav");
 }
 static const char *relative(const char *root,const char *path) {
@@ -601,7 +601,7 @@ void quickstep_save_serialized(Cpu *c) {
     item.age=++age;captures[slot]=item;pthread_mutex_unlock(&lock);
 }
 void quickstep_save_intent(uint32_t value,uint16_t file,bool automatic) {
-    if(value>1||file>=99||(automatic&&file>1)) {
+    if(value>1||file>=99||(automatic&&file>MONADO_AUTOSAVE_MAX)) {
         pthread_mutex_lock(&lock);has_intent=false;pthread_mutex_unlock(&lock);return;
     }
     char name[32];snprintf(name,sizeof name,"%s%02u%s.sav",value?"bfsmeria":"bfsgame",file,automatic?"a":"");
@@ -622,7 +622,7 @@ void quickstep_save_read_intent(Cpu *c) {
     // Reserve before the native story helper can yield. A newer read of this
     // task, or a load/newgame/reset, invalidates this exact pending publication.
     read_intents[slot]=(ReadIntent){.address=address,.age=token};pthread_mutex_unlock(&lock);
-    if(range(task,0x150)&&range(address,QUICKSTEP_SAVE_BYTES)&&file<99&&(!automatic||file<2)) {
+    if(range(task,0x150)&&range(address,QUICKSTEP_SAVE_BYTES)&&file<99&&(!automatic||file<=MONADO_AUTOSAVE_MAX)) {
         ReadIntent item={.address=address,.story=story(c,LD64(task+8))};
         snprintf(item.name,sizeof item.name,"%s%02u%s.sav",item.story?"bfsmeria":"bfsgame",file,automatic?"a":"");
         pthread_mutex_lock(&lock);
@@ -630,26 +630,6 @@ void quickstep_save_read_intent(Cpu *c) {
             item.age=token;read_intents[slot]=item;
         }
         pthread_mutex_unlock(&lock);
-    }
-    *c=saved;rt_set_fpcr(fpcr);rt_set_fpsr(fpsr);
-}
-void quickstep_save_continue_intent(Cpu *c) {
-    Cpu saved=*c;uint64_t fpcr=rt_get_fpcr(),fpsr=rt_get_fpsr();uint64_t owner=c->x[19];
-    pthread_mutex_lock(&lock);uint64_t epoch=lifecycle;has_intent=false;pthread_mutex_unlock(&lock);
-    if(range(owner,0xb0)) {
-        uint64_t holder=LD64(owner+0x10),context=range(holder,0x30)?LD64(holder+0x28):0;
-        if(range(context,0x18de4)) {
-            uint32_t index=LD32(context+0x18de0);
-            if(index<=100) {
-                uint32_t value=story(c,LD64(owner+0xa8));
-                pthread_mutex_lock(&lock);
-                if(lifecycle==epoch) {
-                    snprintf(intent,sizeof intent,"%s%02u%s.sav",value?"bfsmeria":"bfsgame",index<2?index:index-2,index<2?"a":"");
-                    intent_story=value;has_intent=true;
-                }
-                pthread_mutex_unlock(&lock);
-            }
-        }
     }
     *c=saved;rt_set_fpcr(fpcr);rt_set_fpsr(fpsr);
 }

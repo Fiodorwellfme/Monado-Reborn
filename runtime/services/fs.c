@@ -13,6 +13,7 @@
 #include "../hle.h"
 #include "../platform.h"
 #include "../rando.h"
+#include "../autosave_history.h"
 #include "../ipc.h"
 #include "../host/utf8_path.h"  // [XCDE] T278: UTF-8 paths through the wide APIs
 #include "romfs_virtual.h"  // [XCDE]
@@ -859,6 +860,50 @@ static int journal_commit(int j) {
     int rc = journal_commit_locked(j);
     pthread_mutex_unlock(&g_journal_lock);
     return rc;
+}
+
+// Use the same timestamp as Continue, not the host mtime (which changes on
+// import or journal recovery). Only the header is needed to choose a file.
+// The guest still validates full payloads and writes each save and its own
+// thumbnail and metadata through the normal journal.
+AutosaveHistory xcde_autosave_history(unsigned story, int limit) {
+    AutosaveHistory history = {0};
+    uint64_t stamps[MONADO_AUTOSAVE_MAX];
+    if (story > 1) return history;
+    unsigned keep = monado_autosave_limit(limit);
+    pthread_mutex_lock(&g_journal_lock);
+    for (unsigned id = 1; id <= MONADO_AUTOSAVE_MAX; ++id) {
+        char path[1200];
+        int n = snprintf(path, sizeof path, "%s/save_0/%s%02ua.sav", g_save_dir,
+                         story ? "bfsmeria" : "bfsgame", id);
+        if (n < 0 || n >= (int)sizeof path) break;
+        struct stat sb;
+        if (xcde_utf8_stat(path, &sb)) {
+            if (errno == ENOENT && !history.next) history.next = id;
+            continue;
+        }
+        if (!S_ISREG(sb.st_mode) || sb.st_size != QUICKSTEP_SAVE_BYTES) continue;
+        FILE *f = xcde_utf8_fopen(path, "rb");
+        if (!f) continue;
+        uint64_t header[2];
+        bool read_ok = fread(header, sizeof header, 1, f) == 1;
+        fclose(f);
+        if (!read_ok || !header[1]) continue;
+        unsigned i = history.count++;
+        while (i && stamps[i - 1] < header[1]) {
+            stamps[i] = stamps[i - 1];
+            history.ids[i] = history.ids[i - 1];
+            --i;
+        }
+        stamps[i] = header[1];
+        history.ids[i] = id;
+    }
+    pthread_mutex_unlock(&g_journal_lock);
+    if (history.count >= keep) {
+        history.count = keep;
+        history.next = history.ids[keep - 1];
+    }
+    return history;
 }
 
 // Save/Load owns the selection. Accept only numeric manual IDs and operate

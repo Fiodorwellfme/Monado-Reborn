@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "../cpu.h"
+#include "../autosave_history.h"
 
 enum {
     XCDE_SAVE_MANUAL_COUNT = 99,
@@ -20,6 +21,7 @@ enum {
     XCDE_SAVE_NATIVE_RECORD_COUNT = 4,
 };
 
+AutosaveHistory xcde_save_history(unsigned story);
 unsigned xcde_save_manual_count(void);
 void xcde_save_timer_reset(void);
 void xcde_save_playing(uint64_t context);
