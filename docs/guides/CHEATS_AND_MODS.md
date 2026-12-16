@@ -84,17 +84,26 @@ stays open underneath and is still there when the overlay closes.
   at once without scrolling, falling back to native `ListCursor` scrolling if cloning is unavailable
   (`runtime/hle/system_exit.c`).
 
-## 99 manual save slots
+## Save files
 
-On by default. The Save and Load lists hold 99 manual slots plus the autosave. The game keeps its four-card view. Only
-the logical record list and the separate CPU thumbnail arena are larger. Title *Continue* and the title's save-presence
-check scan the extra files too. Files keep the game's own names and format.
+The in-game **Save** and **Load** menus show four cards at a time. **Game autosave** and **Monado autosave**
+appear first, followed by **Manual Save 1**, **Manual Save 2** and the remaining manual slots. You can load
+either autosave. Only manual slots accept manual saves.
 
-Turn it off in the launcher (Quality of life → Save files) or with `save_slots_99 = 0` in `xcde.ini`, before starting the game.
-The game's own list returns: the autosave plus three manual slots (files `00`–`02`), and *Continue* and the save-presence
-check only look at those. Saves in slots 4–99 stay in `save/` but are not listed until the option is turned back on;
-while it is off, new saves use the native slots. The larger buffers stay reserved, but every save-list, sort and
-title-scan path uses the native records.
+Open **Quality of life → Save** in the launcher or F1 menu. Monado autosave is off by default.
+
+* **Monado autosave** shows an interval slider from 1 to 60 minutes in one-minute steps. The default is
+  5 minutes. The timer starts over when you load a save or start a game. If saving is unavailable when
+  the interval expires, Monado waits until the game permits it. Turning the timer off keeps your last
+  Monado autosave available in **Load**. The game keeps its own autosave triggers and file.
+* **Allow manual save deletion** is on by default. Both autosaves are protected.
+
+The launcher’s **99 manual save slots** setting is on by default. Turn it off
+before starting the game to use three manual slots. Slots 4–99 stay on disk and reappear when you
+re-enable them. Both autosaves remain available in either mode, and **Continue** checks the available saves.
+
+In `xcde.ini`, use `monado_autosave`, `monado_autosave_minutes`, `manual_save_delete` and `save_slots_99`.
+The two automatic files use the suffixes `00a.sav` and `01a.sav`. Manual files keep their original names.
 
 ## Dedicated Quick Step gem slot (launcher → Controls)
 

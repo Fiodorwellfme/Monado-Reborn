@@ -6,26 +6,23 @@
 
 enum {
     XCDE_SAVE_MANUAL_COUNT = 99,
-    XCDE_SAVE_RECORD_COUNT = 100,
+    XCDE_SAVE_RECORD_COUNT = XCDE_SAVE_MANUAL_COUNT + 2,
     XCDE_SAVE_VISIBLE_COUNT = 4,
     XCDE_SAVE_RECORD_BASE = 0x1541e8,
     XCDE_SAVE_RECORD_STRIDE = 0x50,
-    XCDE_SAVE_RECORD_END = 0x156128,
+    XCDE_SAVE_RECORD_END = 0x156178,
     XCDE_SAVE_COUNT_OFFSET = 0x1fcf28,
     XCDE_SAVE_FLAGS_OFFSET = 0x1fcf2c,
     XCDE_SAVE_THUMB_BASE = 0x587150,
     XCDE_SAVE_THUMB_STRIDE = 0x2a300,
-    XCDE_SAVE_THUMB_BYTES = 0x107ac00,
-    XCDE_SAVE_STATE_BYTES = 0x1601d50,
-    // [XCDE] xcde.ini save_slots_99 = 0 restores the game's own list: the autosave plus three
-    // manual slots (records 0..3). The patched allocation and thumbnail arena stay, but the
-    // logical record count, sort end and every extra adapter step follow the native values.
+    XCDE_SAVE_THUMB_BYTES = 0x10a4f00,
+    XCDE_SAVE_STATE_BYTES = 0x162c050,
     XCDE_SAVE_NATIVE_RECORD_COUNT = 4,
-    XCDE_SAVE_NATIVE_RECORD_END = XCDE_SAVE_RECORD_BASE + XCDE_SAVE_NATIVE_RECORD_COUNT * XCDE_SAVE_RECORD_STRIDE,
-    XCDE_SAVE_NATIVE_SELECTED_MAX = XCDE_SAVE_NATIVE_RECORD_COUNT - 1,
 };
 
-bool xcde_expanded_saves_enabled(void);
+unsigned xcde_save_manual_count(void);
+void xcde_save_timer_reset(void);
+void xcde_save_playing(uint64_t context);
 
 void xcde_expanded_saves_initialize(Cpu *c);
 void xcde_expanded_saves_forget(uint64_t state);

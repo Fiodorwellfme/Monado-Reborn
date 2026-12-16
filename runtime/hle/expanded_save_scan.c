@@ -8,7 +8,7 @@
 #include <string.h>
 
 enum {
-    MANUAL_LAST = 98, EXTRA_FIRST = 3, SCAN_OWNERS = 8,
+    TIMED = 2, SCAN_OWNERS = 8,
     SAVE_BYTES = 0x153f30,
     CONTINUE_TASK = 0xa0, CONTINUE_DATA = 0x154140,
     CONTINUE_VALID = 0x6a3e00, CONTINUE_SIZE = 0x6a3e04,
@@ -52,7 +52,7 @@ static bool snapshot(uint64_t owner, ScanKind kind, Scan *result) {
 }
 
 static Scan create(uint64_t owner, ScanKind kind) {
-    Scan result = { .owner = owner, .kind = kind, .next_file = EXTRA_FIRST };
+    Scan result = { .owner = owner, .kind = kind, .next_file = TIMED };
     bool inserted = false;
     pthread_mutex_lock(&scan_lock);
     for (unsigned i = 0; i < SCAN_OWNERS; ++i)
@@ -136,24 +136,22 @@ static void queue(Cpu *c, uint64_t task, uint16_t file, uint8_t story) {
     ST64(state + 0x150, (old & ~8ull) | (story ? 8ull : 0ull));
     // The normal native call formats/captures its filename before queuing IO,
     // exactly as the existing Future Connected availability scan does.
-    call(c, 0x7000087040ull, task, file, 0, 0);
+    // Cursor 2 precedes the optional manual range 03..98.
+    call(c, 0x7000087040ull, task, file == TIMED ? 1 : file, file == TIMED, 0);
     uint64_t now = LD64(state + 0x150);
     ST64(state + 0x150, (now & ~8ull) | (old & 8ull));
 }
 
 void xcde_expanded_scan_continue_begin(uint64_t sequence) {
-    if (!xcde_expanded_saves_enabled()) return;  // The native four-slot scan runs alone.
     owner_check(sequence, CONTINUE_SIZE);
     forget(sequence, SCAN_CONTINUE);
 }
 
 void xcde_expanded_scan_continue_drop(uint64_t sequence) {
-    if (!xcde_expanded_saves_enabled()) return;
     if (sequence) forget(sequence, SCAN_CONTINUE);
 }
 
 bool xcde_expanded_scan_continue_wait(Cpu *c) {
-    if (!xcde_expanded_saves_enabled()) return false;  // Let the native wait/selection run.
     uint64_t owner = c->x[19];
     owner_check(owner, CONTINUE_SIZE);
     if (LD8(owner + 0x98)) return false; // Native child/confirmation still busy.
@@ -191,15 +189,17 @@ bool xcde_expanded_scan_continue_wait(Cpu *c) {
                 call(c, 0x700039a100ull, dest, source, 0, 0);
                 if (!current(&state)) return true;
                 ST8(owner + CONTINUE_VALID + state.best_physical, 1);
-                state.best_time = stamp; state.winner_file = state.next_file;
-                state.winner_auto = false; state.found = true;
+                state.best_time = stamp;
+                state.winner_auto = state.next_file == TIMED;
+                state.winner_file = state.winner_auto ? 1 : state.next_file;
+                state.found = true;
             }
         }
         if (!current(&state)) return true;
         state.waiting = false;
         ++state.next_file;
     }
-    if (state.next_file > MANUAL_LAST) {
+    if (state.next_file >= xcde_save_manual_count()) {
         state.complete = true;
         return !publish(&state);
     }
@@ -211,7 +211,6 @@ bool xcde_expanded_scan_continue_wait(Cpu *c) {
 }
 
 void xcde_expanded_scan_continue_selected(Cpu *c) {
-    if (!xcde_expanded_saves_enabled()) return;  // The native winner was already stored by the original instruction.
     uint64_t owner = c->x[19];
     Scan state;
     if (!snapshot(owner, SCAN_CONTINUE, &state) || !state.complete || !state.found)
@@ -223,17 +222,16 @@ void xcde_expanded_scan_continue_selected(Cpu *c) {
     if (context != c->x[9] || !guest_range(context, 0x18de4)
             || (uint32_t)c->x[8] != state.best_physical)
         FATAL("[expanded-saves] native Continue winner changed during scan\n");
-    ST32(context + 0x18de0, state.winner_auto ? 0 : state.winner_file + 1);
+    ST32(context + 0x18de0, state.winner_auto ? state.winner_file : state.winner_file + 2);
     xcde_expanded_saves_remember(state.story, state.winner_file, state.winner_auto);
 }
 
 void xcde_expanded_scan_presence_drop(uint64_t checker) {
-    if (!xcde_expanded_saves_enabled()) return;
     if (checker) forget(checker, SCAN_PRESENCE);
 }
 
 void xcde_expanded_scan_presence_reset(uint64_t checker) {
-    if (!xcde_expanded_saves_enabled() || !checker) return;
+    if (!checker) return;
     pthread_mutex_lock(&scan_lock);
     for (unsigned i = 0; i < SCAN_OWNERS; ++i)
         if (scans[i].owner == checker && scans[i].kind == SCAN_PRESENCE) {
@@ -247,11 +245,6 @@ void xcde_expanded_scan_presence_reset(uint64_t checker) {
 
 void xcde_expanded_scan_presence(Cpu *c) {
     uint64_t owner = c->x[0];
-    if (!xcde_expanded_saves_enabled()) {
-        // This hook replaced the native BL: run that same title availability check.
-        (void)call(c, 0x70003c2880ull, owner, 0, 0, 0);
-        return;
-    }
     owner_check(owner, CHECK_SIZE);
     uint64_t task = owner + CHECK_TASK;
     Scan state;
@@ -302,11 +295,11 @@ void xcde_expanded_scan_presence(Cpu *c) {
         state.waiting = false;
         ++state.next_file;
     }
-    if (state.next_file > MANUAL_LAST && !state.story) {
+    if (state.next_file >= xcde_save_manual_count() && !state.story) {
         state.story = 1;
-        state.next_file = EXTRA_FIRST;
+        state.next_file = TIMED;
     }
-    if (state.next_file > MANUAL_LAST) {
+    if (state.next_file >= xcde_save_manual_count()) {
         state.complete = true;
         if (publish(&state)) ST32(owner + CHECK_FLAGS, LD32(owner + CHECK_FLAGS) | 2u);
         return;

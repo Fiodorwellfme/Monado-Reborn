@@ -795,9 +795,8 @@ static int journal_mount(const char *root) {
 }
 
 // a save file / directory is about to change; without a journal the change is refused (the committed save stays intact)
-static int journal_touch(int j) {
+static int journal_touch_locked(int j) {
     if (j < 0) return 0;
-    pthread_mutex_lock(&g_journal_lock);
     SaveJournal *sj = &g_journals[j];
     int rc = 0;
     if (!sj->dirty) {
@@ -818,13 +817,18 @@ static int journal_touch(int j) {
             sj->dirty = true;
         }
     }
+    return rc;
+}
+
+static int journal_touch(int j) {
+    pthread_mutex_lock(&g_journal_lock);
+    int rc = journal_touch_locked(j);
     pthread_mutex_unlock(&g_journal_lock);
     return rc;
 }
 
-static int journal_commit(int j) {
+static int journal_commit_locked(int j) {
     if (j < 0) return 0;
-    pthread_mutex_lock(&g_journal_lock);
     SaveJournal *sj = &g_journals[j];
     int rc = 0;
     if (sj->dirty) {
@@ -847,8 +851,65 @@ static int journal_commit(int j) {
             quickstep_save_committed(sj->root);
         }
     }
+    return rc;
+}
+
+static int journal_commit(int j) {
+    pthread_mutex_lock(&g_journal_lock);
+    int rc = journal_commit_locked(j);
     pthread_mutex_unlock(&g_journal_lock);
     return rc;
+}
+
+// Save/Load owns the selection. Accept only numeric manual IDs and operate
+// on the mounted user journal, including per-seed and redirected save roots.
+bool xcde_delete_manual_save(unsigned story, unsigned file) {
+    if (story > 1 || file >= 99) return false;
+    char root[1100], paths[4][1200], staged[4][1200];
+    int n = snprintf(root, sizeof root, "%s/save_0", g_save_dir);
+    if (n < 0 || n >= (int)sizeof root) return false;
+    const char *prefix = story ? "bfsmeria" : "bfsgame";
+    snprintf(paths[0], sizeof paths[0], "%s/%s%02u.sav", root, prefix, file);
+    snprintf(paths[1], sizeof paths[1], "%s/%s%02u.tmb", root, prefix, file);
+    snprintf(paths[2], sizeof paths[2], "%s/.monado-quickstep/%s%02u.sav", root, prefix, file);
+    snprintf(paths[3], sizeof paths[3], "%s/.monado-stash/%s%02u.sav.bin", root, prefix, file);
+
+    bool ok = false, moved[4] = {false};
+    pthread_mutex_lock(&g_journal_lock);
+    int j = 0;
+    while (j < g_njournals && strcmp(g_journals[j].root, root)) ++j;
+    if (j == g_njournals || g_journals[j].dirty || journal_touch_locked(j)) goto done;
+    // Keep originals outside the live tree until Commit succeeds. On a
+    // crash, the ordinary journal still contains the entire previous save.
+    char temp[1200];
+    snprintf(temp, sizeof temp, "%s.journal.tmp", root);
+    if (xcde_utf8_mkdir(temp)) goto rollback;
+    for (unsigned i = 0; i < 4; ++i) {
+        snprintf(staged[i], sizeof staged[i], "%s.journal.tmp/%u", root, i);
+        struct stat sb;
+        if (xcde_utf8_stat(paths[i], &sb)) {
+            if (i && errno == ENOENT) continue;
+            goto rollback;
+        }
+        if (!S_ISREG(sb.st_mode) || xcde_utf8_rename(paths[i], staged[i])) goto rollback;
+        moved[i] = true;
+    }
+    if (journal_commit_locked(j)) goto rollback;
+    ok = true;
+    rm_rf(temp, false);
+    goto done;
+
+rollback:
+    for (unsigned i = 0; i < 4; ++i)
+        if (moved[i] && xcde_utf8_rename(staged[i], paths[i])) {
+            LOG("[save] failed restoring %s after cancelled deletion\n", paths[i]);
+            goto done;
+        }
+    rm_rf(temp, false);
+    journal_commit_locked(j);
+done:
+    pthread_mutex_unlock(&g_journal_lock);
+    return ok;
 }
 
 static int journal_commit_unjournaled(const char *root) {

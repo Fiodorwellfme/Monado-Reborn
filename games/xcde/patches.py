@@ -1333,20 +1333,43 @@ def _save_auto_image(gen, addr):
 
 def _save_initial_max(gen, addr):
     _plain(gen, addr)
-    return '(void)subs32(c, (uint32_t)c->x[20], 99u);'
+    return '(void)subs32(c, (uint32_t)c->x[20], 100u);'
+
+
+def _save_finished(gen, addr):
+    # The native writer has committed. Its cooldown and last automatic file
+    # number belong to the game, so timed jobs finish at the common epilogue.
+    return ('{ extern _Bool xcde_save_timed_done(Cpu *c); '
+            'if (xcde_save_timed_done(c)) { c->x[0] = 1; goto L_7000537ae0; } } '
+            + _plain(gen, addr))
 
 
 EXPANDED_SAVE_PATCHES = {
-    0x7000282ddc: (0x528e2a00, _save_constant(0, 0x1d50), 'extended native state allocation, low half'),
-    0x7000282de0: (0x72a00b00, _save_constant(0, 0x1601d50), 'extended native state allocation, complete size'),
-    0x70002836f0: (0x321e03e9, _save_constant(9, 100), '100 logical records; four visible cards stay unchanged'),
+    0x7000536604: (0xaa1303e0, _save_prefix('xcde_save_tick', 'c'), 'after native save eligibility update'),
+    0x7000535450: (0xb9001a88, _save_prefix('xcde_save_queued', 'c'), 'identify the newly queued automatic job'),
+    0x70005377ec: (0x320003e3, _save_prefix('xcde_save_target', 'c'), 'automatic payload file ID'),
+    0x7000537814: (0x320003e3, _save_prefix('xcde_save_target', 'c'), 'automatic thumbnail file ID'),
+    0x70005378e8: (0xf9400668, _save_finished, 'successful automatic commit'),
+    0x7000537adc: (0x320003e0, _save_prefix('xcde_save_aborted', 'c'), 'automatic save declined or failed'),
+    0x70002660c8: (0xa9437bfd, _save_prefix('xcde_save_footer_tick', 'c'), 'refresh the active Save/Load footer'),
+    0x7000266134: (0x39422668, _save_prefix('xcde_save_footer_items', 'c'), 'append Delete to the native command list'),
+    0x7000266318: (0x2a1c03e2, _save_prefix('xcde_save_footer_icon', 'c'), 'select the keyboard Delete keycap'),
+    0x700026643c: (0x910063f5, _save_prefix('xcde_save_footer_label', 'c'), 'set Delete before native text measurement'),
+    0x70003981e8: (0xa91ad296, _save_prefix('xcde_save_delete_dialog', 'c'), 'customize the native overwrite prompt only for deletion'),
+    0x700039b610: (0x7100015f, _save_prefix('xcde_save_delete_reply', 'c'), 'return deletion answers to the list without overwriting'),
+    0x700039710c: (0xb9426008, _save_prefix('xcde_save_menu_input', 'c'), 'Save/Load list accepting input'),
+    0x7000283abc: (0xa9587bfd, _save_prefix('xcde_save_card', 'c'), 'label the bound physical save card'),
+    0x7000282ddc: (0x528e2a00, _save_constant(0, 0xc050), 'extended native state allocation, low half'),
+    0x7000282de0: (0x72a00b00, _save_constant(0, 0x162c050), 'extended native state allocation, complete size'),
+    0x70002836f0: (0x321e03e9, _save_constant(9, 101), '101 logical records; four visible cards stay unchanged'),
     0x7000283704: (0xaa1303e1, _save_initialize, 'initialize additional empty records and supply real record sort end'),
     0x70002822e0: (0xd100c3ff, _save_prefix('xcde_expanded_saves_forget', 'c->x[0]'), 'native state destructor; drop live ownership before free'),
     0x70002839e0: (0xb940a800, _save_prefix('xcde_expanded_saves_capture', 'c'), 'confirmed Save/Load selection; remember its stable logical identity'),
     0x700028286c: (0x97f7fc45, _save_legacy('xcde_expanded_saves_legacy_set', 0x7000081980), 'preserve original serialized slot nibble and neighboring flags'),
     0x7000396f18: (0x97f3aaae, _save_legacy('xcde_expanded_saves_default', 0x70000819d0), 'save dialog default; session extended selection or vanilla nibble'),
-    0x7000396f80: (0x71000e9f, _save_initial_max, 'native default selection upper clamp is logical99'),
-    0x7000396f84: (0x320007e9, _save_constant(9, 99), 'native default selection maximum is logical99'),
+    0x7000396ff8: (0x1a9f17e1, _save_constant(1, 2), 'first manual row after both protected autosaves'),
+    0x7000396f80: (0x71000e9f, _save_initial_max, 'native default selection upper clamp is logical 100'),
+    0x7000396f84: (0x320007e9, _save_constant(9, 100), 'native default selection maximum is logical 100'),
 }
 
 # [XCDE] LINUX-035: all seven old thumbnail-base constructions, including native
@@ -1363,14 +1386,14 @@ for _low, _register in ((0x70002821ac, 8), (0x70002827dc, 9),
 # [XCDE] LINUX-035: exactly the three whole-arena fills. Per-thumbnail transfer
 # and fallback fill sizes remain the original 320*180*3 bytes.
 for _low in (0x70002821b8, 0x70002834d4, 0x70002835b0):
-    EXPANDED_SAVE_PATCHES[_low] = (0x52918002, _save_constant(2, 0xac00), '100-thumbnail arena fill, low half')
-    EXPANDED_SAVE_PATCHES[_low + 4] = (0x72a00142, _save_constant(2, 0x107ac00), '100-thumbnail arena fill extent')
+    EXPANDED_SAVE_PATCHES[_low] = (0x52918002, _save_constant(2, 0x4f00), '101-thumbnail arena fill, low half')
+    EXPANDED_SAVE_PATCHES[_low + 4] = (0x72a00142, _save_constant(2, 0x10a4f00), '101-thumbnail arena fill extent')
 
-# [XCDE] LINUX-035: autosave remains logical row0 and filename00a; only its
-# independent CPU picture-buffer index moves after the99 manual pictures.
+# [XCDE] LINUX-035: the game and timed autosaves use IDs 0 and 1.
+# Their thumbnail buffers follow the 99 manual pictures.
 for _site, _word in ((0x70002827c8, 0x11000d2a), (0x70002829d4, 0x11000d09),
                      (0x7000282a9c, 0x11000d2a), (0x7000283384, 0x11000d48)):
-    EXPANDED_SAVE_PATCHES[_site] = (_word, _save_auto_image, 'autosave image follows99 manual thumbnail buffers')
+    EXPANDED_SAVE_PATCHES[_site] = (_word, _save_auto_image, 'autosave images follow 99 manual thumbnail buffers')
 
 for _site, (_word, _emit, _note) in EXPANDED_SAVE_PATCHES.items():
     assert _site not in PATCHES, f'Conflicting expanded save patch at {_site:#x}'

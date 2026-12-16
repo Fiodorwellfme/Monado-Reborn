@@ -4,6 +4,11 @@
 #include "../hle.h"
 #include "../settings.h"
 #include "expanded_saves.h"
+#include "quickstep_save.h"
+#include "../ui/menu.h"
+#include "../input_bind.h"
+
+extern bool xcde_delete_manual_save(unsigned story, unsigned file);
 
 enum { UI_STATE = 0x90, UI_VISIBLE = 0x88, UI_MODE = 0x8c,
        UI_TOTAL = 0x9c, UI_SELECTED = 0xa8, SEQUENCE_UI = 0x130 };
@@ -27,6 +32,12 @@ typedef struct SaveBinding {
 static pthread_mutex_t save_lock = PTHREAD_MUTEX_INITIALIZER;
 static SaveBinding *bindings;
 static int32_t remembered[2] = {-1, -1};
+static struct {
+    uint64_t state, sequence, failed_until;
+    unsigned row, mode, story, file;
+    bool held, enabled;
+    enum { DELETE_IDLE, DELETE_OPENING, DELETE_WAITING, DELETE_ACCEPTED } phase;
+} deletion;
 static uint64_t binding_generation; // LINUX-036: never reset; rejects stale reuse.
 
 _Static_assert(XCDE_SAVE_RECORD_BASE + XCDE_SAVE_RECORD_COUNT * XCDE_SAVE_RECORD_STRIDE
@@ -41,12 +52,12 @@ static bool range(uint64_t address, uint64_t bytes) {
     return address >= GUEST_LO && address < GUEST_HI && bytes <= GUEST_HI - address;
 }
 
-// xcde.ini save_slots_99: on keeps this adapter's 100-record list; off leaves the native
-// autosave + three manual records. Read at every native reset, so a launcher change applies
-// the next time the game starts.
-bool xcde_expanded_saves_enabled(void) {
-    return g_settings.save_slots_99;  // [XCDE] a Quality of life feature (its own tab and toggle), not gated by the cheats master switch
+// The second autosave stays loadable even after its timer is disabled.
+unsigned xcde_save_manual_count(void) {
+    return g_settings.save_slots_99 ? XCDE_SAVE_MANUAL_COUNT : 3;
 }
+
+static unsigned record_count(void) { return xcde_save_manual_count() + 2; }
 
 static uint64_t native_call(Cpu *c, uint64_t function, uint64_t x0, uint64_t x1) {
     Cpu saved = *c;
@@ -63,6 +74,82 @@ static uint64_t native_call(Cpu *c, uint64_t function, uint64_t x0, uint64_t x1)
     rt_set_fpcr(fpcr);
     rt_set_fpsr(fpsr);
     return result;
+}
+
+// The guest queues one automatic transaction at a time (manager bit 6).
+// Attribute both writes to its exact job, even if F1 is changed mid-save.
+// Load completion can run on a different guest thread. Publish the new
+// context and let the manager reset its clock even if the pointer is reused.
+static uint64_t play_context, clock_generation, seen_generation;
+static uint64_t last_tick, elapsed, retry_at, timed_job;
+static _Thread_local uint64_t requesting;
+
+void xcde_save_timer_reset(void) {
+    xcde_save_playing(0);
+}
+
+void xcde_save_playing(uint64_t context) {
+    __atomic_store_n(&play_context, context, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&clock_generation, 1, __ATOMIC_RELEASE);
+}
+
+void xcde_save_tick(Cpu *c) {
+    uint64_t manager = c->x[19];
+    uint64_t generation = __atomic_load_n(&clock_generation, __ATOMIC_ACQUIRE);
+    uint64_t context = __atomic_load_n(&play_context, __ATOMIC_RELAXED);
+    if (seen_generation != generation) {
+        seen_generation = generation;
+        last_tick = elapsed = retry_at = 0;
+    }
+    if (!context || !__atomic_load_n(&g_settings.monado_autosave, __ATOMIC_RELAXED)
+            || LD64(LD64(manager + 8) + 8) != context) {
+        last_tick = elapsed = 0;
+        return;
+    }
+    uint64_t now = plat_now_ns();
+    // Do not catch up time spent suspended or away from the field update.
+    if (menu_is_open()) { last_tick = 0; return; }
+    if (last_tick && now - last_tick < 1000000000ull) elapsed += now - last_tick;
+    last_tick = now;
+    int minutes = __atomic_load_n(&g_settings.monado_autosave_minutes, __ATOMIC_RELAXED);
+    if (elapsed < (uint64_t)minutes * 60000000000ull || now < retry_at
+            || requesting || (LD32(manager + 0x60c) & 0x40)) return;
+    retry_at = now + 1000000000ull;
+    if (!(native_call(c, 0x70005373e0ull, manager, 0) & 1)) return;
+
+    // Request kind zero. Ignore the game's event cooldown for this independent
+    // timer. The guest still checks its save restrictions before each stage.
+    uint64_t request = c->sp - 0x20;
+    ST64(request, 0);
+    ST64(request + 8, 1ull << 32);
+    requesting = manager;
+    native_call(c, 0x70005352f0ull, manager, request);
+    requesting = 0;
+}
+
+void xcde_save_queued(Cpu *c) {
+    uint64_t job = c->x[20] + 0x20;
+    if (requesting && requesting == c->x[19]) timed_job = job;
+    else if (timed_job == job) timed_job = 0;
+}
+
+void xcde_save_target(Cpu *c) {
+    if (timed_job && c->x[19] == timed_job) c->x[2] = 1;
+}
+
+bool xcde_save_timed_done(Cpu *c) {
+    if (!timed_job || c->x[19] != timed_job) return false;
+    timed_job = elapsed = 0;
+    LOG("[save] Monado autosave committed\n");
+    return true;
+}
+
+void xcde_save_aborted(Cpu *c) {
+    if (timed_job && c->x[19] == timed_job) {
+        timed_job = 0;
+        retry_at = plat_now_ns() + 5000000000ull;
+        LOG("[save] Monado autosave deferred\n");
+    }
 }
 
 uint32_t xcde_expanded_saves_story(Cpu *c, uint64_t reference) {
@@ -88,15 +175,14 @@ static uint64_t checked_ui(uint64_t ui, uint32_t *story) {
     uint64_t state = LD64(ui + UI_STATE);
     if (!find_state(state, story) || !range(state, XCDE_SAVE_STATE_BYTES)
             || LD64(ui) != LD64(state) || LD32(ui + UI_VISIBLE) != XCDE_SAVE_VISIBLE_COUNT
-            || LD32(ui + UI_TOTAL) != XCDE_SAVE_RECORD_COUNT || LD32(ui + UI_MODE) > 1
-            || LD32(state + XCDE_SAVE_COUNT_OFFSET) != XCDE_SAVE_RECORD_COUNT)
+            || LD32(ui + UI_TOTAL) != record_count() || LD32(ui + UI_MODE) > 1
+            || LD32(state + XCDE_SAVE_COUNT_OFFSET) != record_count())
         FATAL("[expanded-saves] native save UI ownership/layout mismatch\n");
     return state;
 }
 
 void xcde_expanded_saves_initialize(Cpu *c) {
     uint64_t state = c->x[20];
-    bool expanded = xcde_expanded_saves_enabled();
     if ((state & 15) || !range(state, XCDE_SAVE_STATE_BYTES)
             || c->x[0] != state + XCDE_SAVE_RECORD_BASE
             || LD32(state + XCDE_SAVE_COUNT_OFFSET) != XCDE_SAVE_RECORD_COUNT)
@@ -111,15 +197,7 @@ void xcde_expanded_saves_initialize(Cpu *c) {
                 || LD8(record + 0x48) || LD8(record + 0x49) != 1 || LD8(record + 0x4a))
             FATAL("[expanded-saves] native empty-record template changed\n");
     }
-    if (!expanded) {
-        // The checked constructor always reserves the larger state and writes 100.
-        // Turn that into the game's own list again: four logical records (autosave
-        // plus three manual) and the native sort end. Rows 0..3 are already the
-        // native ones; no extended row, binding or scan is created or touched.
-        ST32(state + XCDE_SAVE_COUNT_OFFSET, XCDE_SAVE_NATIVE_RECORD_COUNT);
-        c->x[1] = state + XCDE_SAVE_NATIVE_RECORD_END;
-        return;
-    }
+    ST32(state + XCDE_SAVE_COUNT_OFFSET, record_count());
     pthread_mutex_lock(&save_lock);
     SaveBinding *b;
     for (b = bindings; b; b = b->next) {
@@ -154,10 +232,13 @@ void xcde_expanded_saves_initialize(Cpu *c) {
         FATAL("[expanded-saves] native save initialization lost ownership\n");
     }
     const void *empty = (const void *)(uintptr_t)(state + XCDE_SAVE_RECORD_BASE + XCDE_SAVE_RECORD_STRIDE);
-    for (uint32_t i = 4; i < XCDE_SAVE_RECORD_COUNT; ++i) {
+    for (uint32_t i = XCDE_SAVE_NATIVE_RECORD_COUNT; i < record_count(); ++i) {
         uint64_t record = state + XCDE_SAVE_RECORD_BASE + i * XCDE_SAVE_RECORD_STRIDE;
         memcpy((void *)(uintptr_t)record, empty, XCDE_SAVE_RECORD_STRIDE);
-        ST16(record + 0x44, i - 1);
+        // The native sort orders automatic records first, then file ID.
+        bool timed = i == record_count() - 1;
+        ST16(record + 0x44, timed ? 1 : i - 1);
+        ST8(record + 0x46, timed);
     }
     b->story = story;
     b->initializing = false;
@@ -165,11 +246,11 @@ void xcde_expanded_saves_initialize(Cpu *c) {
     pthread_mutex_unlock(&save_lock);
     // Native reset's old thumbnail base also served as sort end. The relocated
     // thumbnail arena is no longer adjacent to records; supply the true end.
-    c->x[1] = state + XCDE_SAVE_RECORD_END;
+    c->x[1] = state + XCDE_SAVE_RECORD_BASE + record_count() * XCDE_SAVE_RECORD_STRIDE;
 }
 
 void xcde_expanded_saves_forget(uint64_t state) {
-    if (!xcde_expanded_saves_enabled()) return;  // Nothing was bound to this state.
+    if (deletion.state == state) memset(&deletion, 0, sizeof deletion);
     // LINUX-036: collect one bounded summary without retaining a guest pointer.
     SaveScanStats scan = {0};
     uint32_t story = 0;
@@ -231,18 +312,18 @@ static int scan_progress(uint64_t ui, uint64_t state, SaveScanProgress *p) {
     p->count = LD32(state + XCDE_SAVE_COUNT_OFFSET);
     p->flags = LD32(state + XCDE_SAVE_FLAGS_OFFSET);
     // The model is bound only AFTER the cold scan, in native f283730. During
-    // initialization these two model counts are zero, not100/four.
-    if (p->visible != 4 || p->mode > 1 || p->count != 100 || p->total || p->model_visible
+    // initialization these two model counts are zero, not the final counts.
+    if (p->visible != 4 || p->mode > 1 || p->count != record_count() || p->total || p->model_visible
             || !(p->ui_flags & 1)) return SCAN_UNSAFE;
     p->pending = LD32(state + 0x1541e0);
     p->phase = LD32(state + 0x1541e4);
     unsigned remaining = 0;
-    for (unsigned i = 0; i < XCDE_SAVE_RECORD_COUNT; ++i) {
+    for (unsigned i = 0; i < record_count(); ++i) {
         uint64_t record = state + XCDE_SAVE_RECORD_BASE + i * XCDE_SAVE_RECORD_STRIDE;
         for (unsigned f = 0; f < 4; ++f) p->records[i][f] = LD32(record + 0x3c + f * 4);
         uint32_t request = p->records[i][1], identity = p->records[i][2];
         if ((request != 1 && request != 4)
-                || (identity & 0xffffffu) != (i ? i - 1 : 0x10000u)) return SCAN_UNSAFE;
+                || (identity & 0xffffffu) != (i < 2 ? 0x10000u + i : i - 2)) return SCAN_UNSAFE;
         remaining += request == 1;
     }
     if (!remaining) return SCAN_COMPLETE;
@@ -266,9 +347,9 @@ static int scan_progress(uint64_t ui, uint64_t state, SaveScanProgress *p) {
     if (!p->phase) {
         if (file != 0x7fff || alternate) return SCAN_UNSAFE;
     } else {
-        if (p->phase > 2 || alternate > 1 || file >= XCDE_SAVE_MANUAL_COUNT || (alternate && file))
+        if (p->phase > 2 || alternate > 1 || file >= xcde_save_manual_count() || (alternate && file > 1))
             return SCAN_UNSAFE;
-        unsigned index = alternate ? 0 : file + 1;
+        unsigned index = alternate ? file : file + 2;
         if (p->records[index][1] != 1) return SCAN_UNSAFE;
     }
     return SCAN_READY;
@@ -370,7 +451,6 @@ static void scan_pump(Cpu *c, uint64_t ui, uint64_t state) {
 }
 
 void xcde_expanded_saves_pump(Cpu *c, uint64_t ui, uint64_t state) {
-    if (!xcde_expanded_saves_enabled()) return;  // Native cadence only.
     // LINUX-036: preserve even the original call's volatile results and FP state;
     // only native memory effects of approved extra metadata reads are retained.
     Cpu saved = *c;
@@ -381,41 +461,36 @@ void xcde_expanded_saves_pump(Cpu *c, uint64_t ui, uint64_t state) {
 }
 
 void xcde_expanded_saves_remember(uint32_t story, uint16_t file_id, bool autosave) {
-    if (story > 1 || file_id >= XCDE_SAVE_MANUAL_COUNT || (autosave && file_id))
+    if (story > 1 || file_id >= xcde_save_manual_count() || (autosave && file_id > 1))
         FATAL("[expanded-saves] invalid remembered save identity\n");
     pthread_mutex_lock(&save_lock);
-    remembered[story] = autosave ? 0 : (int32_t)file_id + 1;
+    remembered[story] = autosave ? -1 : (int32_t)file_id + 2;
     pthread_mutex_unlock(&save_lock);
 }
 
 void xcde_expanded_saves_capture(Cpu *c) {
-    if (!xcde_expanded_saves_enabled()) return;  // The native remembered slot stays authoritative.
     uint32_t story;
     uint64_t ui = c->x[0], state = checked_ui(ui, &story);
     int32_t selected = (int32_t)LD32(ui + UI_SELECTED);
-    if (selected < 0 || selected >= XCDE_SAVE_RECORD_COUNT)
+    if (selected < 0 || (unsigned)selected >= record_count())
         FATAL("[expanded-saves] selected save index is out of bounds\n");
     uint64_t record = state + XCDE_SAVE_RECORD_BASE + selected * XCDE_SAVE_RECORD_STRIDE;
     uint16_t file_id = LD16(record + 0x44);
     uint8_t alternate = LD8(record + 0x46);
     bool autosave = alternate != 0;
-    if (alternate > 1 || (autosave ? selected != 0 : selected != (int32_t)file_id + 1)
+    if (alternate > 1 || (autosave ? selected != file_id : selected != (int32_t)file_id + 2)
             || (autosave && LD32(ui + UI_MODE) == 0))
         FATAL("[expanded-saves] native selected save identity mismatch\n");
+    if (LD32(ui + UI_MODE) == 1) quickstep_save_intent(story, file_id, autosave);
     xcde_expanded_saves_remember(story, file_id, autosave);
 }
 
 void xcde_expanded_saves_legacy_set(Cpu *c) {
-    if (!xcde_expanded_saves_enabled()) {
-        // This hook replaced the native BL; keep its exact argument and effect.
-        (void)native_call(c, 0x7000081980ull, c->x[0], c->x[1]);
-        return;
-    }
     uint32_t story;
     uint64_t state = c->x[19];
     uint32_t slot = (uint32_t)c->x[1];
     if (!find_state(state, &story) || !range(state, XCDE_SAVE_STATE_BYTES)
-            || c->x[0] != LD64(state) || slot < 1 || slot > XCDE_SAVE_MANUAL_COUNT)
+            || c->x[0] != LD64(state) || slot < 1 || slot > xcde_save_manual_count())
         FATAL("[expanded-saves] invalid native remembered-slot write\n");
     // The vanilla field has only four bits. Keep original IDs exactly, and use
     // its documented zero/default for extended IDs rather than touching flags.
@@ -423,12 +498,6 @@ void xcde_expanded_saves_legacy_set(Cpu *c) {
 }
 
 void xcde_expanded_saves_default(Cpu *c) {
-    if (!xcde_expanded_saves_enabled()) {
-        // The native getter's nibble and the native 0..3 selection, as before the feature.
-        uint32_t legacy = (uint32_t)native_call(c, 0x70000819d0ull, c->x[0], 0);
-        c->x[0] = legacy > XCDE_SAVE_NATIVE_SELECTED_MAX ? XCDE_SAVE_NATIVE_SELECTED_MAX : legacy;
-        return;
-    }
     uint64_t sequence = c->x[19];
     if (!range(sequence, 0x138)) FATAL("[expanded-saves] invalid save sequence\n");
     uint32_t story;
@@ -440,10 +509,233 @@ void xcde_expanded_saves_default(Cpu *c) {
     pthread_mutex_lock(&save_lock);
     int32_t selected = remembered[story];
     pthread_mutex_unlock(&save_lock);
-    c->x[0] = selected >= 0 ? (uint32_t)selected : legacy;
+    c->x[0] = selected >= 0 ? (uint32_t)selected : legacy ? legacy + 1 : 0;
+}
+
+static uint64_t call3(Cpu *c, uint64_t fn, uint64_t a, uint64_t b, uint64_t d) {
+    uint64_t old = c->x[2];
+    c->x[2] = d;
+    uint64_t result = native_call(c, fn, a, b);
+    c->x[2] = old;
+    return result;
+}
+
+// Use the card's own text widgets. The four physical cards are rebound
+// as the player scrolls, so both full and empty labels follow the file ID.
+static uint64_t card_node(Cpu *c, uint64_t layout, unsigned card, const char *path) {
+    uint64_t scratch = c->sp - 0x80;
+    snprintf((char *)(uintptr_t)scratch, 96, "%s", path);
+    return call3(c, 0x700057a830ull, layout, card, scratch);
+}
+
+static void card_text(Cpu *c, uint64_t layout, unsigned card, const char *path, const char *label) {
+    uint64_t node = card_node(c, layout, card, path);
+    if (!range(node, 8) || !range(LD64(node), 0x18)
+            || native_call(c, LD64(LD64(node) + 0x10), node, 0) != 3) return;
+    uint64_t scratch = c->sp - 0x80;
+    snprintf((char *)(uintptr_t)scratch, 96, "%s", label);
+    native_call(c, 0x700057c210ull, node, scratch);
+}
+
+void xcde_save_card(Cpu *c) {
+    // At 283abc the caller's saved x20 is the visible card loop index.
+    uint64_t ui = c->x[19], layout = LD64(ui + 8), state = LD64(ui + UI_STATE);
+    unsigned visible = LD32(c->sp + 0x170);
+    if (visible >= XCDE_SAVE_VISIBLE_COUNT) return;
+    unsigned row = LD32(ui + 0xac) + visible;
+    if (row >= record_count()) return;
+    uint64_t record = state + XCDE_SAVE_RECORD_BASE + row * XCDE_SAVE_RECORD_STRIDE;
+    unsigned card = LD32(ui + 0x78 + visible * 4);
+    unsigned file = LD16(record + 0x44);
+    bool automatic = LD8(record + 0x46);
+    bool full = LD32(record + 0x3c) & 1;
+    char label[80];
+    if (automatic) snprintf(label, sizeof label, "%s autosave", file ? "Monado" : "Game");
+    else snprintf(label, sizeof label, "Manual Save %u", file + 1);
+    if (!full) {
+        char empty[96];
+        snprintf(empty, sizeof empty, "%s  -  %s", label,
+                 automatic || LD32(ui + UI_MODE) ? "No data" : "New save");
+        card_text(c, layout, card, "SubBase_mc/rect_text20_mc", empty);
+        card_text(c, layout, card, "SubBase_mc/rect_text21_mc", empty);
+        return;
+    }
+
+    // The guest normally hides this badge on manual rows.
+    if (!automatic) {
+        uint64_t scratch = c->sp - 0x80;
+        strcpy((char *)(uintptr_t)scratch, "MainBase_mc/Autosave_mc");
+        uint64_t clip = call3(c, 0x700057b4d0ull, layout, card, scratch);
+        if (!clip) return;
+        ST64(scratch, clip);
+        native_call(c, 0x700057ef50ull, scratch, 0x70009b169cull); // on
+    }
+    card_text(c, layout, card, "MainBase_mc/Autosave_mc/rect_text09_mc", label);
+}
+
+// Native operation guides 70 and 71 belong to Save and Load. The guest
+// positions each item immediately left of the previous item's measured text.
+enum { GUIDE_SAVE = 70, GUIDE_CURRENT = 0x1a0, GUIDE_PENDING = 0x1b0,
+       GUIDE_ITEMS = 0x18, GUIDE_STRIDE = 0x18, GUIDE_COUNT = 0xd8,
+       DELETE_NORMAL = 1, DELETE_FAILED, DELETE_KEYBOARD = 4 };
+static struct {
+    uint64_t owner, frame;
+    unsigned shown;
+} footer;
+
+static unsigned delete_prompt(unsigned guide) {
+    if (!deletion.enabled || guide != GUIDE_SAVE + deletion.mode) return 0;
+    bool keyboard = g_settings.prompts == PROMPTS_KEYBOARD ||
+                    (g_settings.prompts == PROMPTS_AUTO && !input_using_gamepad());
+    unsigned action = deletion.failed_until ? DELETE_FAILED : DELETE_NORMAL;
+    return action | (keyboard ? DELETE_KEYBOARD : 0);
+}
+
+void xcde_save_footer_tick(Cpu *c) {
+    uint64_t owner = c->x[19];
+    unsigned guide = LD16(owner + GUIDE_CURRENT);
+    if (guide < GUIDE_SAVE || guide > GUIDE_SAVE + 1 || LD16(owner + GUIDE_PENDING) != guide
+            || LD8(owner + 0x73)) return; // the game is still changing guides
+    unsigned desired = delete_prompt(guide);
+    if (desired != (footer.owner == owner ? footer.shown : 0))
+        native_call(c, 0x70002660e0ull, owner, 0);
+}
+
+void xcde_save_footer_items(Cpu *c) {
+    uint64_t owner = c->x[19];
+    unsigned guide = LD16(owner + GUIDE_PENDING);
+    if (footer.owner == owner) memset(&footer, 0, sizeof footer);
+    unsigned prompt = delete_prompt(guide);
+    if (!prompt || LD64(c->sp + GUIDE_COUNT) != 1) return;
+    // The local array holds eight descriptors. Borrow the first item's
+    // valid message reference for the second until its text node is bound.
+    uint64_t first = c->sp + GUIDE_ITEMS, second = first + GUIDE_STRIDE;
+    memcpy((void *)(uintptr_t)second, (const void *)(uintptr_t)first, GUIDE_STRIDE);
+    ST32(second + 0x10, 5); // native Y
+    ST64(c->sp + GUIDE_COUNT, 2);
+    footer.owner = owner;
+    footer.frame = c->sp;
+    footer.shown = prompt;
+}
+
+static bool delete_item(Cpu *c) {
+    // At both sites x19 points one past the item being populated.
+    return footer.frame == c->sp && footer.owner == LD64(c->sp + 0x10)
+        && c->x[19] == c->sp + GUIDE_ITEMS + 2 * GUIDE_STRIDE;
+}
+
+void xcde_save_footer_icon(Cpu *c) {
+    if (delete_item(c) && (footer.shown & DELETE_KEYBOARD))
+        c->x[28] = XCDE_KEYCAP_DELETE;
+}
+
+void xcde_save_footer_label(Cpu *c) {
+    if (!delete_item(c)) return;
+    footer.frame = 0;
+    if (!c->x[0]) { footer.shown = 0; return; }
+    unsigned action = footer.shown & ~DELETE_KEYBOARD;
+    const char *label = action == DELETE_FAILED ? "Delete failed" : "Delete";
+    uint64_t scratch = c->sp - 0x80;
+    strcpy((char *)(uintptr_t)scratch, label);
+    native_call(c, 0x700057c210ull, c->x[0], scratch);
+}
+
+// Save and Load both own the same message endpoint. Use the game's
+// overwrite dialog builder, retaining its native title, choices and controls.
+enum { SAVE_DIALOG = 0x158, SAVE_DIALOG_RESULT = 0x70 };
+
+void xcde_save_delete_dialog(Cpu *c) {
+    if (deletion.phase != DELETE_OPENING || c->x[20] != deletion.sequence) return;
+    uint64_t descriptor = c->x[1];
+    if (c->x[0] != deletion.sequence + SAVE_DIALOG || descriptor != c->sp + 0x10
+            || !range(descriptor, 0x80) || LD64(descriptor + 0x68) != 2
+            || LD32(descriptor + 0x74) != 1)
+        FATAL("[expanded-saves] unexpected overwrite dialog layout\n");
+
+    uint64_t message = c->sp - 0x80;
+    snprintf((char *)(uintptr_t)message, 96, "Delete Manual Save %u?", deletion.file + 1);
+    native_call(c, 0x7000591d90ull, descriptor + 0x28, 0);
+    native_call(c, 0x7000591c10ull, descriptor + 0x28, message);
+    ST8(descriptor + 0x70, 1); // Start on No. Back also returns No.
+    deletion.phase = DELETE_WAITING;
+}
+
+void xcde_save_delete_reply(Cpu *c) {
+    uint64_t callback = c->x[0];
+    if (deletion.phase != DELETE_WAITING || LD64(callback + 0x10) != deletion.sequence) return;
+    uint64_t dialog = LD64(callback + 8);
+    if (LD64(callback) != 0x7000b54678ull || dialog != deletion.sequence + SAVE_DIALOG)
+        FATAL("[expanded-saves] unexpected overwrite dialog owner\n");
+
+    // This callback has copied the answer and is about to choose its next
+    // state. Always take the native Cancel path back to the list. Only a
+    // positive answer authorizes deletion once the list regains control.
+    deletion.phase = (uint32_t)c->x[10] == 0 ? DELETE_ACCEPTED : DELETE_IDLE;
+    ST32(dialog + SAVE_DIALOG_RESULT, 1);
+    c->x[10] = 1;
+}
+
+void xcde_save_menu_input(Cpu *c) {
+    uint64_t sequence = c->x[0], ui = LD64(sequence + SEQUENCE_UI);
+    if (!range(ui, 0xb0)) return;
+    uint64_t state = LD64(ui + UI_STATE);
+    uint32_t story;
+    unsigned row = LD32(ui + UI_SELECTED);
+    if (!find_state(state, &story) || row >= record_count() || LD32(ui + UI_TOTAL) != record_count()) return;
+    uint64_t record = state + XCDE_SAVE_RECORD_BASE + row * XCDE_SAVE_RECORD_STRIDE;
+    unsigned file = LD16(record + 0x44), mode = LD32(ui + UI_MODE);
+    bool down = input_save_delete_down();
+    unsigned commands = LD32(sequence + 0x260);
+    bool allowed = __atomic_load_n(&g_settings.manual_save_delete, __ATOMIC_RELAXED)
+        && !menu_is_open() && !LD8(record + 0x46) && file < xcde_save_manual_count()
+        && row == file + 2 && (LD32(record + 0x3c) & 1) && LD32(record + 0x40) == 4;
+    bool same = sequence == deletion.sequence && state == deletion.state && mode == deletion.mode
+        && story == deletion.story && row == deletion.row && file == deletion.file;
+    bool ready = LD16(state + 0x1541e0) == 0x7fff && !(LD32(state + XCDE_SAVE_FLAGS_OFFSET) & 1);
+    uint64_t now = plat_now_ns();
+    if (!same || !allowed || (commands & 31) || now >= deletion.failed_until)
+        deletion.failed_until = 0;
+
+    if (deletion.phase == DELETE_ACCEPTED) {
+        deletion.phase = DELETE_IDLE;
+        if (allowed && same) {
+            if (!ready || !xcde_delete_manual_save(story, file)) {
+                deletion.failed_until = now + 4000000000ull;
+            } else {
+                // Invalidate only the selected metadata and thumbnail. The
+                // native presence bit controls both Load and overwrite prompts.
+                ST32(record + 0x3c, 0);
+                ST16(record + 0x48, 0x100);
+                memset((void *)(uintptr_t)(state + XCDE_SAVE_THUMB_BASE + file * XCDE_SAVE_THUMB_STRIDE),
+                       0, XCDE_SAVE_THUMB_STRIDE);
+                allowed = false;
+                native_call(c, 0x7000283810ull, ui, 0);
+            }
+        }
+    }
+
+    bool open = allowed && same && ready && deletion.phase == DELETE_IDLE && deletion.enabled
+        && !(commands & 31) && down && !deletion.held && footer.shown;
+    deletion.sequence = sequence;
+    deletion.state = state;
+    deletion.mode = mode;
+    deletion.story = story;
+    deletion.file = file;
+    deletion.row = row;
+    deletion.enabled = allowed && !(commands & 7) && !open;
+    deletion.held = down;
+    if (open) {
+        deletion.failed_until = 0;
+        deletion.phase = DELETE_OPENING;
+        native_call(c, 0x7000397f90ull, sequence, 0);
+    }
 }
 
 RT_ON_RESET(expanded_saves_reset) {
+    xcde_save_timer_reset();
+    timed_job = requesting = 0;
+    memset(&footer, 0, sizeof footer);
+    memset(&deletion, 0, sizeof deletion);
     pthread_mutex_lock(&save_lock);
     while (bindings) {
         SaveBinding *next = bindings->next;

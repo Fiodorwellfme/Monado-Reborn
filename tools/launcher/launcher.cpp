@@ -305,6 +305,8 @@ struct Cfg {
     int dpad_left_action = XCDE_DPAD_ACTION_NONE;   // [XCDE] GitHub #375: D-pad Left during exploration
     int dpad_right_action = XCDE_DPAD_ACTION_NONE;  // [XCDE] GitHub #375: D-pad Right during exploration
     bool quickstep_slot = false; // dedicated Quick Step gem slot (Monado II port), runtime/hle/quickstep_*.c
+    bool monado_autosave = false, manual_save_delete = true;
+    int monado_autosave_minutes = 5;
     bool save_slots_99 = true;   // 99 manual save slots (Monado II port), runtime/hle/expanded_saves.c; false = native
     float run_speed = 1.0f;     // GitHub #100: player movement multiplier (1, 1.5, 2), runtime/hle/party.c
     bool run_speed_combat_default = false; // GitHub #365: keep 1x movement speed during combat
@@ -618,6 +620,12 @@ static void load() {
         else if (!strcmp(k, "dpad_right_action")) g.dpad_right_action = xcde_dpad_action_parse(v);  // [XCDE] GitHub #375
         else if (!strcmp(k, "quickstep_slot")) g.quickstep_slot = !strcmp(v, "1") || !strcmp(v, "true");
         else if (!strcmp(k, "save_slots_99")) g.save_slots_99 = !strcmp(v, "1") || !strcmp(v, "true");
+        else if (!strcmp(k, "monado_autosave")) g.monado_autosave = xcde_cheat_enabled(v);
+        else if (!strcmp(k, "manual_save_delete")) g.manual_save_delete = xcde_cheat_enabled(v);
+        else if (!strcmp(k, "monado_autosave_minutes")) {
+            long minutes = strtol(v, NULL, 10);
+            g.monado_autosave_minutes = minutes < 1 ? 1 : minutes > 60 ? 60 : (int)minutes;
+        }
         else if (!strcmp(k, "run_speed")) { float x = (float)atof(v); g.run_speed = x < 1.0f ? 1.0f : x > 2.0f ? 2.0f : x; }
         else if (!strcmp(k, "run_speed_combat_default")) g.run_speed_combat_default = xcde_cheat_enabled(v);  // [XCDE] GitHub #365
         else if (!strcmp(k, "climb_speed")) { float x = (float)atof(v); g.climb_speed = x < 1.0f ? 1.0f : x > 2.0f ? 2.0f : x; }  // [XCDE] GitHub #402
@@ -777,6 +785,8 @@ static bool save() {
             xcde_dpad_action_ini_name(g.dpad_right_action));  // [XCDE] GitHub #375
     fprintf(f, "quickstep_slot = %d\n", g.quickstep_slot);
     fprintf(f, "save_slots_99 = %d\n", g.save_slots_99);
+    fprintf(f, "monado_autosave = %d\nmonado_autosave_minutes = %d\nmanual_save_delete = %d\n",
+            g.monado_autosave, g.monado_autosave_minutes, g.manual_save_delete);
     fprintf(f, "skip_launcher = %d\n", g.skip_launcher);
     fprintf(f, "run_speed = %.2f\n", g.run_speed);
     fprintf(f, "run_speed_combat_default = %d\n", g.run_speed_combat_default);  // [XCDE] GitHub #365
@@ -2654,9 +2664,13 @@ static void tab_cheats() {
 // the overflow stash). They are not gated by the cheats master switch and have their own toggles.
 static void tab_qol() {
     ImGui::TextDisabled(T("Options that are not part of the original game. They apply when the game starts."));
-    ImGui::SeparatorText(T("Save files"));
-    ImGui::Checkbox(T("99 manual save slots (plus the autosave)"), &g.save_slots_99);
-    ImGui::SetItemTooltip("%s", T("The game shows four cards and allows 99 manual saves. Off, it goes back to\nits native 3 manual slots plus the autosave.\nApplies when the game starts. Saves in slots 04-99 stay in save/ but\nare not listed until it is turned back on."));
+    ImGui::SeparatorText(T("Save"));
+    ImGui::Checkbox(T("99 manual save slots"), &g.save_slots_99);
+    ImGui::SetItemTooltip("%s", T("The game shows four cards and allows 99 manual saves. Off, it goes back to\n3 manual slots. Both autosaves stay available.\nApplies when the game starts. Saves in slots 04-99 stay in save/ but\nare not listed until it is turned back on."));
+    ImGui::Checkbox(T("Monado autosave"), &g.monado_autosave);
+    if (g.monado_autosave)
+        ImGui::SliderInt(T("Autosave interval"), &g.monado_autosave_minutes, 1, 60, "%d min", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::Checkbox(T("Allow manual save deletion"), &g.manual_save_delete);
     ImGui::SeparatorText(T("Exploration"));
     monado_qol_controls(&g.cheats, g.ui_lang);
 }
@@ -3274,7 +3288,7 @@ int main(int argc, char **argv) {
         return true;
     };
     static const int shot_section[] = {1, 2, 5, 6, 0, 7, 3, 4};  // --shot tab: graphics, controls, audio, mods, home, diagnostics, cheats, quality of life
-    int section=shot ? (shot_tab >= 0 && shot_tab < 8 ? shot_section[shot_tab] : 0) : 0;
+    int section=shot ? (shot_tab >= 0 && shot_tab < IM_ARRAYSIZE(shot_section) ? shot_section[shot_tab] : 0) : 0;
     uint64_t last_input=SDL_GetTicks(); bool got_event=false;
     // [XCDE] T282 review: answer "shaders prepared?" once before the window appears. The status walk measured 71-72 ms on
     // the full dump, but a cold / network drive can take seconds: do it before the first frame instead of freezing one,
@@ -3358,7 +3372,7 @@ int main(int argc, char **argv) {
         ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(.50f,.13f,.19f,1));  // the selected page: the crimson accent
         ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(.65f,.18f,.24f,1));
         ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(.75f,.20f,.26f,1));
-        for (int i=0;i<8;i++) if (ImGui::Selectable(T(en[i]),section==i,0,ImVec2(0,38*scale))) section=i;
+        for (int i=0;i<IM_ARRAYSIZE(en);i++) if (ImGui::Selectable(T(en[i]),section==i,0,ImVec2(0,38*scale))) section=i;
         ImGui::PopStyleColor(3);
         ImGui::EndChild(); ImGui::SameLine();
         if (shown_section != section) { ImGui::SetNextWindowScroll(ImVec2(0, 0)); shown_section = section; }
@@ -3366,7 +3380,7 @@ int main(int argc, char **argv) {
         ImGui::PushItemWidth(fminf(340*scale,ImGui::GetContentRegionAvail().x*0.60f));
         switch(section) {
         case 0: tab_home(); break; case 1: tab_graphics(); break; case 2: tab_controls(); break;
-        case 3: tab_cheats(); break; case 4: tab_qol(); break; case 5: tab_audio(); break; case 6: tab_mods(); break; default: tab_diagnostics(); break;
+        case 3: tab_cheats(); break; case 4: tab_qol(); break; case 5: tab_audio(); break; case 6: tab_mods(); break; case 7: tab_diagnostics(); break;
         }
         ImGui::PopItemWidth(); ImGui::EndChild();
         ImGui::Separator();

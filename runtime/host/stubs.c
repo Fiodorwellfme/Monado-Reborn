@@ -32,6 +32,8 @@ void menu_toast(const char *msg) __attribute__((weak));
 void menu_toast(const char *msg) { (void)msg; }
 void menu_open_request(void) __attribute__((weak));
 void menu_open_request(void) {}
+bool menu_is_open(void) __attribute__((weak));
+bool menu_is_open(void) { return false; }
 
 // LAS-only hooks that services/fs.c calls (save editor, flag extension, romfs read hook): nothing in XCDE.
 void romfs_file_read_hook(const char *path) { (void)path; }

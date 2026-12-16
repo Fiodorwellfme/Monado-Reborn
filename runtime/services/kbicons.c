@@ -152,6 +152,8 @@ static bool font_load(void) {
     // [XCDE] T-LINUX-UI: keyboard prompts use an installed, unbundled system font.
     static const char *const fonts[] = {
         "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
@@ -641,6 +643,7 @@ static void atlas_draw(Img *im, int n, const Layout *L) {
     char t[32];
     snprintf(t, sizeof t, "%s%s", slot_label(BIND_UP), slot_label(BIND_DOWN));
     key_draw(im, &k, L->updown, t, false);
+    if (L == &k_plain) key_draw(im, &k, XCDE_KEYCAP_DELETE, "DEL", false);
     snprintf(t, sizeof t, "%s%s", slot_label(BIND_LEFT), slot_label(BIND_RIGHT));
     key_draw(im, &k, L->leftright, t, false);
     bool arrows = slot_key(BIND_UP) == SDL_SCANCODE_UP && slot_key(BIND_DOWN) == SDL_SCANCODE_DOWN &&
@@ -864,7 +867,7 @@ done:
 // Drawn once per set of bindings: cache/kbicons/<file>_<key>.wilay, the key a hash of what the drawing depends on (the
 // key bindings, the mouse camera, the game's file, this code's version). A launch with the same bindings reads that
 // file; a change draws again (and removes that file's older copies).
-#define KBICONS_VERSION 5
+#define KBICONS_VERSION 6
 static uint64_t fnv(uint64_t h, const void *p, size_t n) {
     for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t *)p)[i]) * 0x100000001b3ull;
     return h;

@@ -27,6 +27,7 @@ enum {
 _Static_assert(BTN_DOWN == BIND_DOWN && BTN_ZL == BIND_ZL, "bindings follow the button bits");
 
 static _Atomic uint64_t key_buttons, pad_buttons;
+static _Atomic bool delete_down;
 static _Atomic int32_t key_lx, key_ly, key_rx, key_ry, pad_lx, pad_ly, pad_rx, pad_ry;
 static uint8_t keys_down[SDL_SCANCODE_COUNT];
 static SDL_Gamepad *pad;
@@ -119,6 +120,7 @@ static void recompute_keyboard(void) {
                      (click_alt != BIND_MOUSE_MIDDLE && held_key(click_alt));
     b &= ~(1ull << BTN_RSTICK);  // (the middle button comes through rclick_pulse; the other key as a held click)
     if (alternate) b |= 1ull << BTN_RSTICK;
+    delete_down = held_key(SDL_SCANCODE_DELETE);
     key_buttons = b;
     key_lx = (held_slot(BIND_LS_RIGHT) - held_slot(BIND_LS_LEFT)) * 32767;
     key_ly = (held_slot(BIND_LS_UP) - held_slot(BIND_LS_DOWN)) * 32767;
@@ -832,6 +834,12 @@ static uint64_t wheel_buttons(void) {
         for (int w = 0; w < 2; w++)
             if (now < wheel_until[w] && (g_bind_key[i] == BIND_WHEEL_UP + w || g_bind_key2[i] == BIND_WHEEL_UP + w)) b |= 1ull << i;
     return b;
+}
+
+// Del is local to the save list. A normal keyboard binding for Y must
+// never delete a save when the footer asks for the Delete key.
+bool input_save_delete_down(void) {
+    return delete_down || ((pad_buttons | script_buttons) & (1ull << BIND_Y));
 }
 
 uint64_t input_buttons_now(void) { return (key_buttons | pad_buttons | lt_pulse() | wheel_buttons() | rclick_pulse()) | script_buttons; }

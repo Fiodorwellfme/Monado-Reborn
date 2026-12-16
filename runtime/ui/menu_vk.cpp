@@ -1319,6 +1319,15 @@ static void ui(void) {
         }
         if (show_section(5)) {
             const int lang = g_settings.ui_lang;
+            ImGui::SeparatorText(T("Save"));
+            bool timed = g_settings.monado_autosave, deletion = g_settings.manual_save_delete;
+            int minutes = g_settings.monado_autosave_minutes;
+            if (overlay_checkbox(T("Monado autosave"), &timed))
+                __atomic_store_n(&g_settings.monado_autosave, timed, __ATOMIC_RELAXED);
+            if (timed && overlay_slider(T("Autosave interval"), &minutes, 1, 60, "%d min", ImGuiSliderFlags_AlwaysClamp))
+                __atomic_store_n(&g_settings.monado_autosave_minutes, minutes, __ATOMIC_RELAXED);
+            if (overlay_checkbox(T("Allow manual save deletion"), &deletion))
+                __atomic_store_n(&g_settings.manual_save_delete, deletion, __ATOMIC_RELAXED);
             ImGui::SeparatorText(T("Exploration"));
             if (monado_qol_controls(&g_settings, lang)) xcde_cheats_publish(&g_settings);  // [XCDE] Quality of life: own toggles, not gated by the cheats master switch
             // [XCDE] GH-379: Overflow Inventory Stash viewer & management
